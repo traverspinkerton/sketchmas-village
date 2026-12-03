@@ -1,0 +1,5 @@
+{
+  "extends": "./tsconfig.base.json",
+  "include": ["alchemy.run.ts", "worker/**/*.ts", "src/shared.ts"],
+  "compilerOptions": { "lib": ["ES2023"], "types": ["@cloudflare/workers-types", "node"] }
+}

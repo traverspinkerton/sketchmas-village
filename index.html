@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#6f8fd8" />
+    <title>Sketchmas Village</title>
+    <meta name="description" content="Draw something, hold it up to the camera, and watch it come to life in a cozy 3D world." />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <canvas id="scene"></canvas>
+    <div id="labels"></div>
+
+    <header class="hud-top">
+      <div class="brand">
+        <svg class="brand-mark" viewBox="0 0 40 40" aria-hidden="true">
+          <path d="M20 3l4.6 10.2L35 14.6l-7.9 7.2 2.3 11L20 27.3 10.6 32.8l2.3-11L5 14.6l10.4-1.4z" fill="#ffd54a" stroke="#fff" stroke-width="2.5" stroke-linejoin="round"/>
+        </svg>
+        <div>
+          <h1 id="title">Sketchmas Village</h1>
+          <button id="world-chip" class="world-chip" title="Copy a link to this world">world · <b id="world-code">…</b></button>
+        </div>
+      </div>
+      <nav class="hud-actions">
+        <button id="btn-friends" class="pill" title="Everyone in this world">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-7-4.4-9.3-8.6C.9 8.9 3 5 6.6 5c2.1 0 3.6 1.2 5.4 3.1C13.8 6.2 15.3 5 17.4 5 21 5 23.1 8.9 21.3 12.4 19 16.6 12 21 12 21z" fill="currentColor"/></svg>
+          <span id="count">0</span>
+        </button>
+        <button id="btn-invite" class="pill" title="Add drawings from another phone">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h3v3h-3zM18 18h3v3h-3zM18 14h3v2h-3zM14 18h2v3h-2z" fill="currentColor"/></svg>
+          <span class="hide-sm">Invite</span>
+        </button>
+        <button id="btn-music" class="pill icon" aria-pressed="false" title="Music">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18.5a2.5 2.5 0 1 1-2.5-2.5c.5 0 1 .1 1.5.4V5l11-2v12.5a2.5 2.5 0 1 1-2.5-2.5c.5 0 1 .1 1.5.4V6.2L9 7.8z" fill="currentColor"/></svg>
+        </button>
+      </nav>
+    </header>
+
+    <button id="add" class="add-btn">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4l-1.5 2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-2.5L15 4zm3 4.5a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9zm0 2a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z" fill="currentColor"/></svg>
+      Add a drawing
+    </button>
+
+    <div id="hint" class="hint"></div>
+    <div id="joy" class="joy"><div id="joy-knob"></div></div>
+    <button id="jump" class="jump" aria-label="Jump">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4l7 8h-4v7H9v-7H5z" fill="currentColor"/></svg>
+    </button>
+    <div id="toast" class="toast" role="status"></div>
+    <div id="flash" class="flash"></div>
+
+    <!-- Welcome -->
+    <div id="welcome" class="welcome">
+      <div class="welcome-card">
+        <div class="snowglobe" aria-hidden="true">
+          <svg viewBox="0 0 120 120">
+            <circle cx="60" cy="54" r="44" fill="#dff1ff" stroke="#fff" stroke-width="4"/>
+            <path d="M60 22l16 34H44z" fill="#2f7d5b"/><path d="M60 36l20 32H40z" fill="#3b8f67"/>
+            <rect x="56" y="68" width="8" height="10" fill="#7a4b2a"/>
+            <path d="M60 14l3 6.5 7 .8-5.2 4.7 1.5 7L60 29.5 53.7 33l1.5-7-5.2-4.7 7-.8z" fill="#ffd54a"/>
+            <circle cx="40" cy="40" r="2.2" fill="#fff"/><circle cx="82" cy="34" r="1.8" fill="#fff"/><circle cx="86" cy="62" r="2.4" fill="#fff"/><circle cx="34" cy="64" r="1.6" fill="#fff"/>
+            <path d="M24 92h72l-8 18H32z" fill="#e63946"/><rect x="20" y="88" width="80" height="8" rx="4" fill="#c0392b"/>
+          </svg>
+        </div>
+        <h2 id="welcome-title">Sketchmas Village</h2>
+        <p id="welcome-tagline" class="tagline">Draw something. Hold it up. Watch it come to life in the snow.</p>
+        <ol class="steps">
+          <li><span>1</span><div>Draw or colour something on paper</div></li>
+          <li><span>2</span><div>Tap <b>Add a drawing</b> and hold it up to the camera</div></li>
+          <li><span>3</span><div>Walk around and say hello to it!</div></li>
+        </ol>
+        <button id="start" class="big-btn">Let’s go!</button>
+      </div>
+    </div>
+
+    <!-- Capture sheet -->
+    <section id="capture" class="sheet" data-step="camera" aria-label="Add a drawing">
+      <div class="sheet-card">
+        <button id="capture-close" class="close" aria-label="Close">
+          <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg>
+        </button>
+
+        <div class="step step-camera">
+          <h3>Hold your drawing inside the frame</h3>
+          <div class="finder-wrap">
+            <canvas id="finder"></canvas>
+            <p id="camera-msg" class="camera-msg">Waking up the camera…</p>
+          </div>
+          <div class="row">
+            <label class="ghost-btn">
+              <input id="upload" type="file" accept="image/*" hidden />
+              Choose a photo
+            </label>
+            <button id="snap" class="snap" aria-label="Take picture"><span></span></button>
+            <button id="flip" class="ghost-btn" title="Switch camera">Flip camera</button>
+          </div>
+          <p class="tip">Tip: fill the frame with paper, and bright, even light works best.</p>
+        </div>
+
+        <div class="step step-review">
+          <h3>Here’s your cutout!</h3>
+          <div id="cutout-wrap" class="cutout-wrap">
+            <canvas id="cutout-view"></canvas>
+            <div id="brush" class="brush" aria-hidden="true"></div>
+          </div>
+          <div class="tools" role="toolbar" aria-label="Fix up the cutout">
+            <button id="erase-toggle" class="tool" aria-pressed="false" title="Rub out bits that aren’t part of the drawing">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.2 3.6a2 2 0 0 1 2.8 0l2.4 2.4a2 2 0 0 1 0 2.8L11.6 17.6H20v2H7.8l-4.2-4.2a2 2 0 0 1 0-2.8zm-5.3 5.3l-4.9 4.9 3.8 3.8h.4l4.6-4.6z" fill="currentColor"/></svg>
+              Eraser
+            </button>
+            <div id="brush-sizes" class="sizes" role="group" aria-label="Eraser size">
+              <button class="size" data-size="7" aria-label="Small eraser"><i style="width:8px;height:8px"></i></button>
+              <button class="size" data-size="15" aria-label="Medium eraser" aria-pressed="true"><i style="width:14px;height:14px"></i></button>
+              <button class="size" data-size="28" aria-label="Big eraser"><i style="width:22px;height:22px"></i></button>
+            </div>
+            <button id="undo" class="tool" disabled title="Undo the last rub-out">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5L3 10l6 5v-3.5h6a3.5 3.5 0 0 1 0 7H11v2.5h4a6 6 0 0 0 0-12H9z" fill="currentColor"/></svg>
+              <span class="tool-label">Undo</span>
+            </button>
+          </div>
+          <p id="review-msg" class="review-msg"></p>
+          <label class="slider">
+            <span>less</span>
+            <input id="sensitivity" type="range" min="0.55" max="0.9" step="0.005" />
+            <span>more</span>
+          </label>
+          <div class="fields">
+            <label class="field">
+              <span>What is it?</span>
+              <input id="what" class="hint-input" maxlength="40" placeholder="e.g. my dog Biscuit" autocomplete="off" />
+            </label>
+            <label class="field">
+              <span>Who drew it?</span>
+              <input id="artist" class="hint-input" maxlength="24" placeholder="Artist’s first name" autocomplete="off" />
+            </label>
+          </div>
+          <div class="row">
+            <button id="retake" class="ghost-btn">Retake</button>
+            <label class="ghost-btn">
+              <input id="upload2" type="file" accept="image/*" hidden />
+              Another photo
+            </label>
+            <button id="bring" class="big-btn">Bring it to life</button>
+          </div>
+        </div>
+
+        <div class="step step-busy">
+          <div class="magic" aria-hidden="true">
+            <svg viewBox="0 0 64 64"><g stroke="#8fb5ff" stroke-width="4" stroke-linecap="round"><path d="M32 6v52M9.5 19l45 26M9.5 45l45-26"/><path d="M26 10l6 6 6-6M26 54l6-6 6 6" fill="none"/></g></svg>
+          </div>
+          <h3>Sprinkling snow magic…</h3>
+          <p class="tip">Your drawing is getting puffed up and a name is being picked.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Friends panel -->
+    <aside id="friends" class="panel" aria-label="Drawings in this world">
+      <div class="panel-head">
+        <h3>Everyone in this world</h3>
+        <button class="close" data-close="friends" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg></button>
+      </div>
+      <ul id="friends-list" class="friends-list"></ul>
+      <p id="friends-empty" class="tip">No drawings yet. Add the very first one!</p>
+    </aside>
+
+    <!-- Invite panel -->
+    <aside id="invite" class="panel invite" aria-label="Invite">
+      <div class="panel-head">
+        <h3>Share this world</h3>
+        <button class="close" data-close="invite" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg></button>
+      </div>
+      <p class="tip">Scan with a phone to add drawings from there. They pop up here straight away!</p>
+      <canvas id="qr"></canvas>
+      <button id="copy-link" class="big-btn small">Copy link</button>
+      <button id="new-world" class="ghost-btn">Start a brand-new world</button>
+    </aside>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

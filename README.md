@@ -1,0 +1,63 @@
+# Sketchmas Village
+
+Draw something on paper, hold it up to your phone or laptop camera, and it comes to life in a cozy 3D village that you can walk around in as a little penguin.
+
+The world changes with the seasons. Right now it's **Christmas**: snow, a giant tree with twinkling lights, candy canes, presents, gingerbread-coloured cottages and a frozen pond. Other times of year it becomes a winter hollow, a spring meadow, a summer island, an autumn grove or a spooky Halloween town. To preview one, add `?theme=spring` (or `winter`, `summer`, `autumn`, `halloween`, `christmas`) to the URL.
+
+## How it works
+
+```
+ camera / photo ──► cutout.ts ──► inflate.ts ──► creatures.ts ──► 3D world (Three.js)
+                     │                               ▲
+                     ▼                               │ WebSocket
+                POST /api/worlds/:id/creations ──► World Durable Object ──► everyone in the world
+                     │
+                     ├─► R2 (cutout PNG)
+                     └─► Workers AI (names the drawing and picks how it moves)
+```
+
+1. **Cutout** (`src/cutout.ts`). The app models the paper's lighting with a quadratic fit to the photo's border and divides it out, so the paper turns white and crayon colours stand out. It scores every pixel's "inkiness" and picks a threshold automatically (Otsu). It then closes gaps in the outlines, fills enclosed areas so an outline-only snowman stays solid, keeps the main shapes and feathers the edge. A slider lets you adjust the result.
+   If something that isn't part of the drawing gets picked up, like a thumb, a pencil or the table edge, turn on the **Eraser** and rub it out. There are three brush sizes and Undo (or ⌘/Ctrl+Z). Rub-outs are kept when you move the slider.
+2. **Inflate** (`src/inflate.ts`). This turns the silhouette into a puffy plush-toy mesh. Height grows with the distance from the outline (an exact Euclidean distance transform), the outline is smoothed, and the drawing appears on both sides.
+3. **Bring it to life**. The Worker stores the PNG in R2 and asks a Workers AI vision model (`llama-4-scout`) what the drawing is. The model returns a cute name, a greeting, a size, which way it faces, and how it moves: `walker`, `hopper`, `flyer` (circles overhead), `vehicle` (drives the ring road) or `still`. If the vision model is unavailable, a captioning model is tried next, and after that friendly defaults are used.
+   You can add the **artist's first name** ("Who drew it?"). It shows under the drawing's name tag and in the ♥ list, the drawing may thank the child by name, and the name is remembered on that device for next time. Everyone with the world's link can see it, so first names only.
+4. **Shared worlds**. Each world code (`/w/jolly-elf-42`) is one SQLite-backed Durable Object. New drawings and other visitors' penguins are pushed live over hibernatable WebSockets. Use **Invite** to scan a QR code on a phone: draw on the phone and the drawing pops up on the laptop.
+
+Controls: WASD or arrow keys to walk, Shift to run, drag to look, scroll to zoom, Space to jump. On touch screens, drag the left side to walk and the right side to look. Tap a drawing to make it hop.
+
+## Infrastructure (Alchemy)
+
+Everything is declared in [`alchemy.run.ts`](./alchemy.run.ts):
+
+- `Cloudflare.Website.Vite`: serves the Vite-built client as static assets and runs [`worker/index.ts`](./worker/index.ts) for `/api/*`.
+- `Cloudflare.R2.Bucket("Drawings")`: stores the drawing cutouts.
+- `Cloudflare.DurableObject("World")`: [`worker/world.ts`](./worker/world.ts) holds each world's creations and live presence.
+- `Cloudflare.Workers.AI()`: names and classifies drawings.
+
+## Run it
+
+```bash
+pnpm install
+pnpm dev            # alchemy dev → http://localhost:1337
+```
+
+Local dev runs workerd, the Durable Object and R2 on your machine. Workers AI always runs on Cloudflare, so until you connect a Cloudflare account, drawings get friendly default names instead of AI-chosen ones.
+
+Phones only allow camera access over HTTPS, so test on a phone with the deployed URL, or use **Choose a photo**.
+
+## Deploy
+
+Live at **https://sketchmasvillage-website-prod-lgjnpndyjpwuhqkf.traversp.workers.dev** (stage `prod`).
+
+```bash
+pnpm exec alchemy profile edit --add Cloudflare   # one-time: connect your Cloudflare account
+pnpm deploy                                       # alchemy deploy --stage prod → prints the URL
+```
+
+To tear it down: `pnpm destroy`.
+
+Deploy state is kept locally in `.alchemy/`, so don't delete that folder. If you lose it, Alchemy can't update the existing Worker. To share state across machines or CI, deploy with `ALCHEMY_REMOTE_STATE=1`, which stores state in Cloudflare.
+
+```bash
+pnpm typecheck      # client + worker
+```

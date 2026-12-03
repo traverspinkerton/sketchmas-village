@@ -1,0 +1,41 @@
+import * as Cloudflare from "@alchemy.run/cloudflare";
+import * as Alchemy from "alchemy";
+import * as Effect from "effect/Effect";
+import type { World } from "./worker/world.ts";
+
+/** R2 bucket holding every drawing cutout (transparent PNGs). */
+export const Drawings = Cloudflare.R2.Bucket("Drawings", { forceDestroy: true });
+
+/**
+ * One Worker serves the Vite-built Three.js client as static assets and
+ * runs `worker/index.ts` for `/api/*`:
+ *  - WORLD:    SQLite Durable Object per world code (creations + live WebSocket presence)
+ *  - DRAWINGS: R2 bucket of cutout PNGs
+ *  - AI:       Workers AI vision model that names each drawing and picks how it moves
+ */
+export class Website extends Cloudflare.Website.Vite<Website>()("Website", {
+  main: "./worker/index.ts",
+  assets: {
+    runWorkerFirst: ["/api/*"],
+    notFoundHandling: "single-page-application",
+  },
+  env: {
+    DRAWINGS: Drawings,
+    WORLD: Cloudflare.DurableObject<World>("World"),
+    AI: Cloudflare.Workers.AI(),
+  },
+}) {}
+
+export type Env = Cloudflare.InferEnv<typeof Website>;
+
+export default Alchemy.Stack(
+  "SketchmasVillage",
+  {
+    providers: Cloudflare.providers(),
+    state: process.env.ALCHEMY_REMOTE_STATE === "1" ? Cloudflare.state() : Alchemy.localState(),
+  },
+  Effect.gen(function* () {
+    const website = yield* Website;
+    return { url: website.url.as<string>() };
+  }),
+);

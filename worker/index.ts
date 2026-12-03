@@ -1,0 +1,127 @@
+import type { Env } from "../alchemy.run.ts";
+import {
+  cleanName,
+  MAX_IMAGE_BYTES,
+  WORLD_ID_RE,
+  type Creation,
+} from "../src/shared.ts";
+import { identifyDrawing } from "./ai.ts";
+
+export { World } from "./world.ts";
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json", "cache-control": "no-store" },
+  });
+
+const error = (status: number, message: string) => json({ error: message }, status);
+
+const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47];
+const JPEG_MAGIC = [0xff, 0xd8, 0xff];
+const startsWith = (bytes: Uint8Array, magic: number[]) => magic.every((b, i) => bytes[i] === b);
+
+const num = (v: File | string | null, min: number, max: number, fallback: number) => {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
+};
+
+async function fileBytes(form: FormData, field: string): Promise<Uint8Array | null> {
+  const entry = form.get(field);
+  if (!entry || typeof entry === "string") return null;
+  const file = entry as Blob;
+  if (file.size === 0 || file.size > MAX_IMAGE_BYTES) return null;
+  return new Uint8Array(await file.arrayBuffer());
+}
+
+async function createCreation(request: Request, env: Env, world: string): Promise<Response> {
+  let form: FormData;
+  try {
+    form = await request.formData();
+  } catch {
+    return error(400, "Expected multipart form data.");
+  }
+  const png = await fileBytes(form, "image");
+  const jpeg = await fileBytes(form, "preview");
+  if (!png || !startsWith(png, PNG_MAGIC)) return error(400, "image must be a PNG under 1.5 MB.");
+  if (!jpeg || !startsWith(jpeg, JPEG_MAGIC)) return error(400, "preview must be a JPEG under 1.5 MB.");
+
+  const hint = String(form.get("hint") ?? "").slice(0, 60);
+  const artist = cleanName(form.get("artist"));
+  const holiday = String(form.get("holiday") ?? "Christmas").replace(/[^\w ']/g, "").slice(0, 24) || "Christmas";
+  const id = crypto.randomUUID();
+
+  const [identity] = await Promise.all([
+    identifyDrawing(env.AI, jpeg, { hint, holiday, artist }),
+    env.DRAWINGS.put(`${world}/${id}.png`, png, {
+      httpMetadata: { contentType: "image/png", cacheControl: "public, max-age=31536000, immutable" },
+    }),
+  ]);
+
+  const creation: Creation = {
+    id,
+    name: identity.name,
+    kind: identity.kind,
+    behavior: identity.behavior,
+    facing: identity.facing,
+    size: identity.size,
+    greeting: identity.greeting,
+    ...(artist ? { artist } : {}),
+    x: num(form.get("x"), -60, 60, 0),
+    z: num(form.get("z"), -60, 60, 0),
+    aspect: num(form.get("aspect"), 0.1, 10, 1),
+    createdAt: Date.now(),
+  };
+
+  const stub = env.WORLD.getByName(world);
+  const evicted = await stub.add(creation);
+  await Promise.all(evicted.map((old) => env.DRAWINGS.delete(`${world}/${old}.png`)));
+  return json({ creation, ai: identity.source }, 201);
+}
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    const url = new URL(request.url);
+    const path = url.pathname;
+    const method = request.method;
+
+    const m = path.match(/^\/api\/worlds\/([^/]+)(\/.*)?$/);
+    if (!m) return error(404, "Not found");
+    const world = decodeURIComponent(m[1]!);
+    const rest = m[2] ?? "";
+    if (!WORLD_ID_RE.test(world)) return error(400, "Invalid world code.");
+    const stub = env.WORLD.getByName(world);
+
+    if (rest === "/ws") return stub.fetch(request);
+
+    if (rest === "/creations" && method === "GET") {
+      return json({ creations: await stub.list() });
+    }
+    if (rest === "/creations" && method === "POST") {
+      return createCreation(request, env, world);
+    }
+
+    const del = rest.match(/^\/creations\/([0-9a-f-]{36})$/);
+    if (del && method === "DELETE") {
+      const removed = await stub.remove(del[1]!);
+      if (!removed) return error(404, "No such creation.");
+      await env.DRAWINGS.delete(`${world}/${del[1]}.png`);
+      return json({ ok: true });
+    }
+
+    const img = rest.match(/^\/images\/([0-9a-f-]{36})\.png$/);
+    if (img && method === "GET") {
+      const object = await env.DRAWINGS.get(`${world}/${img[1]}.png`);
+      if (!object) return error(404, "No such image.");
+      return new Response(object.body, {
+        headers: {
+          "content-type": "image/png",
+          "cache-control": "public, max-age=31536000, immutable",
+          etag: object.httpEtag,
+        },
+      });
+    }
+
+    return error(404, "Not found");
+  },
+};
