@@ -1,0 +1,32 @@
+{
+  "name": "Sketch Village",
+  "short_name": "Sketch Village",
+  "description": "Draw something on paper, snap a photo, and watch it come to life in a cozy 3D village.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#f1dbe8",
+  "theme_color": "#6f8fd8",
+  "categories": ["games", "kids", "entertainment"],
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

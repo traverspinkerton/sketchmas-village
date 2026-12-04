@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { Behavior, Creation } from "./shared.ts";
 import type { BodyAnatomy } from "./inflate.ts";
 
@@ -76,22 +77,59 @@ interface SharedCartoonResources {
   outlineMat: THREE.MeshBasicMaterial;
   sphereGeo: THREE.SphereGeometry;
   lowSphereGeo: THREE.SphereGeometry;
-  scleraMat: THREE.MeshToonMaterial;
-  pupilMat: THREE.MeshBasicMaterial;
-  inkMat: THREE.MeshBasicMaterial;
-  shineMat: THREE.MeshBasicMaterial;
+  eyeBaseGeo: THREE.BufferGeometry;
+  eyePupilGeo: THREE.BufferGeometry;
+  vertexBasicMat: THREE.MeshBasicMaterial;
   cheekMat: THREE.MeshToonMaterial;
-  tireGeo: THREE.CylinderGeometry;
-  hubGeo: THREE.CylinderGeometry;
-  spokeGeo: THREE.BoxGeometry;
-  tireMat: THREE.MeshToonMaterial;
-  hubMat: THREE.MeshToonMaterial;
-  spokeMat: THREE.MeshToonMaterial;
+  wheelGeo: THREE.BufferGeometry;
+  wheelMat: THREE.MeshToonMaterial;
   shadowGeo: THREE.PlaneGeometry;
   shadowMat: THREE.MeshBasicMaterial;
   flyerShadowMat: THREE.MeshBasicMaterial;
   toyMats: THREE.MeshToonMaterial[];
   wingMats: THREE.MeshToonMaterial[];
+}
+
+function paintGeoPart(
+  geo: THREE.BufferGeometry,
+  hex: string,
+  px = 0,
+  py = 0,
+  pz = 0,
+  sx = 1,
+  sy = 1,
+  sz = 1,
+): THREE.BufferGeometry {
+  let g = geo;
+  if (geo.index) {
+    g = geo.toNonIndexed();
+    geo.dispose();
+  }
+  const m = new THREE.Matrix4().compose(
+    new THREE.Vector3(px, py, pz),
+    new THREE.Quaternion(),
+    new THREE.Vector3(sx, sy, sz),
+  );
+  g.applyMatrix4(m);
+  const col = new THREE.Color(hex);
+  const n = g.attributes.position!.count;
+  const arr = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    const k = i * 3;
+    arr[k] = col.r;
+    arr[k + 1] = col.g;
+    arr[k + 2] = col.b;
+  }
+  g.setAttribute("color", new THREE.BufferAttribute(arr, 3));
+  g.deleteAttribute("uv");
+  return g;
+}
+
+function mergePainted(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
+  const merged = mergeGeometries(parts, false)!;
+  for (const p of parts) p.dispose();
+  merged.computeBoundingSphere();
+  return merged;
 }
 
 let shared: SharedCartoonResources | null = null;
@@ -160,18 +198,22 @@ function getShared(): SharedCartoonResources {
   if (shared) return shared;
   const toonGradient = makeSoftToonGradient();
   const outlineMat = makeOutlineMaterial();
-  const sphereGeo = new THREE.SphereGeometry(1, 14, 10);
-  const lowSphereGeo = new THREE.SphereGeometry(1, 8, 6);
+  const sphereGeo = new THREE.SphereGeometry(1, 10, 8);
+  const lowSphereGeo = new THREE.SphereGeometry(1, 7, 5);
 
-  const scleraMat = new THREE.MeshToonMaterial({
-    color: "#ffffff",
-    emissive: "#ffffff",
-    emissiveIntensity: 0.24,
-    gradientMap: toonGradient,
-  });
-  const pupilMat = new THREE.MeshBasicMaterial({ color: "#191628" });
-  const inkMat = new THREE.MeshBasicMaterial({ color: "#2b233a" });
-  const shineMat = new THREE.MeshBasicMaterial({ color: "#ffffff" });
+  // Merged eye base (ink rim + white sclera) and pupil (pupil + 2 catchlights)
+  // cuts eye draw calls from 5 per eye -> 2 per eye with identical look.
+  const eyeBaseGeo = mergePainted([
+    paintGeoPart(new THREE.SphereGeometry(1, 10, 8), "#2b233a", 0, 0, -0.05, 1.14, 1.24, 0.34),
+    paintGeoPart(new THREE.SphereGeometry(1, 10, 8), "#f8f9ff", 0, 0, 0, 1.0, 1.12, 0.54),
+  ]);
+  const eyePupilGeo = mergePainted([
+    paintGeoPart(new THREE.SphereGeometry(1, 10, 8), "#191628", 0, 0, 0.36, 0.52, 0.58, 0.32),
+    paintGeoPart(new THREE.SphereGeometry(1, 7, 5), "#ffffff", 0.17, 0.22, 0.56, 0.21, 0.21, 0.14),
+    paintGeoPart(new THREE.SphereGeometry(1, 6, 4), "#ffffff", -0.15, -0.14, 0.54, 0.095, 0.095, 0.08),
+  ]);
+  const vertexBasicMat = new THREE.MeshBasicMaterial({ vertexColors: true });
+
   const cheekMat = new THREE.MeshToonMaterial({
     color: "#ff8fab",
     emissive: "#ff8fab",
@@ -179,21 +221,20 @@ function getShared(): SharedCartoonResources {
     gradientMap: toonGradient,
   });
 
-  // Wheel pieces oriented with axle along Z (rotated per mount when needed).
-  const tireGeo = new THREE.CylinderGeometry(1, 1, 0.56, 16);
-  tireGeo.rotateX(Math.PI / 2);
-  const hubGeo = new THREE.CylinderGeometry(0.56, 0.56, 0.62, 12);
-  hubGeo.rotateX(Math.PI / 2);
-  const spokeGeo = new THREE.BoxGeometry(0.92, 0.18, 0.66);
-
-  const tireMat = new THREE.MeshToonMaterial({ color: "#2c2838", gradientMap: toonGradient });
-  const hubMat = new THREE.MeshToonMaterial({
-    color: "#faf4ea",
-    emissive: "#ffffff",
-    emissiveIntensity: 0.12,
+  // Merged wheel (tire + hub + spoke) cuts vehicle wheel draw calls 3x.
+  const tireRaw = new THREE.CylinderGeometry(1, 1, 0.56, 12);
+  tireRaw.rotateX(Math.PI / 2);
+  const hubRaw = new THREE.CylinderGeometry(0.56, 0.56, 0.62, 10);
+  hubRaw.rotateX(Math.PI / 2);
+  const wheelGeo = mergePainted([
+    paintGeoPart(tireRaw, "#2c2838"),
+    paintGeoPart(hubRaw, "#faf4ea"),
+    paintGeoPart(new THREE.BoxGeometry(0.92, 0.18, 0.66), "#ff7a6b"),
+  ]);
+  const wheelMat = new THREE.MeshToonMaterial({
+    vertexColors: true,
     gradientMap: toonGradient,
   });
-  const spokeMat = new THREE.MeshToonMaterial({ color: "#ff7a6b", gradientMap: toonGradient });
 
   const shadowGeo = new THREE.PlaneGeometry(1, 1);
   shadowGeo.rotateX(-Math.PI / 2);
@@ -238,17 +279,12 @@ function getShared(): SharedCartoonResources {
     outlineMat,
     sphereGeo,
     lowSphereGeo,
-    scleraMat,
-    pupilMat,
-    inkMat,
-    shineMat,
+    eyeBaseGeo,
+    eyePupilGeo,
+    vertexBasicMat,
     cheekMat,
-    tireGeo,
-    hubGeo,
-    spokeGeo,
-    tireMat,
-    hubMat,
-    spokeMat,
+    wheelGeo,
+    wheelMat,
     shadowGeo,
     shadowMat,
     flyerShadowMat,
@@ -275,27 +311,25 @@ function pickPaletteIndex(rgb: [number, number, number], avoidCream = false): nu
 
 /**
  * Creates a soft 3-step toon material with a gentle plush fresnel rim highlight
- * for a creature's inflated drawing body. Caller owns and disposes `material`
- * and `tex` (never `gradientMap`, which is shared).
+ * and self-illumination folded into the single map sample (avoids double texture
+ * sampling from emissiveMap). Caller owns and disposes `material` and `tex`
+ * (never `gradientMap`, which is shared).
  */
 export function createCartoonBodyMaterial(tex: THREE.Texture): THREE.MeshToonMaterial {
   const res = getShared();
   const mat = new THREE.MeshToonMaterial({
     map: tex,
     gradientMap: res.toonGradient,
-    emissive: "#ffffff",
-    emissiveMap: tex,
-    emissiveIntensity: 0.14,
   });
   mat.onBeforeCompile = (shader) => {
     shader.fragmentShader = shader.fragmentShader.replace(
       "#include <opaque_fragment>",
       `float cartoonRim = pow( 1.0 - max( dot( normalize( normal ), normalize( vViewPosition ) ), 0.0 ), 2.4 );
-      outgoingLight += mix( diffuseColor.rgb, vec3( 1.0, 0.98, 0.94 ), 0.52 ) * cartoonRim * 0.24;
+      outgoingLight += diffuseColor.rgb * 0.14 + mix( diffuseColor.rgb, vec3( 1.0, 0.98, 0.94 ), 0.52 ) * cartoonRim * 0.24;
       #include <opaque_fragment>`,
     );
   };
-  mat.customProgramCacheKey = () => "sketch-cartoon-body-rim-v1";
+  mat.customProgramCacheKey = () => "sketch-cartoon-body-rim-v2";
   return mat;
 }
 
@@ -335,10 +369,21 @@ export interface WheelUnit {
   spinDir: number;
 }
 
+export interface CartoonLodThresholds {
+  outlineDistSq: number;
+  faceDistSq: number;
+  limbDistSq: number;
+  shadowCastDistSq: number;
+}
+
 export interface CartoonRig {
   rig: THREE.Group;
   bodyGroup: THREE.Group;
   bodyMesh: THREE.Mesh;
+  outlineMesh: THREE.Mesh;
+  faceGroup: THREE.Group | null;
+  limbGroup: THREE.Group | null;
+  wingGroup: THREE.Group | null;
   shadow: THREE.Mesh;
   shadowBaseScaleX: number;
   shadowBaseScaleZ: number;
@@ -348,6 +393,10 @@ export interface CartoonRig {
   wings: WingUnit[];
   wheels: WheelUnit[];
   living: boolean;
+  outlineVisible: boolean;
+  faceVisible: boolean;
+  limbVisible: boolean;
+  castShadowOn: boolean;
   nextBlinkAt: number;
   blinkT: number;
   doubleBlink: boolean;
@@ -367,31 +416,11 @@ function makeEyeUnit(
   group.rotation.y = rotY;
   group.scale.setScalar(radius);
 
-  // Dark cartoon ink outline ring tucked behind sclera
-  const rim = new THREE.Mesh(res.sphereGeo, res.inkMat);
-  rim.scale.set(1.14, 1.24, 0.34);
-  rim.position.z = -0.05;
-
-  // Glossy white sclera
-  const sclera = new THREE.Mesh(res.sphereGeo, res.scleraMat);
-  sclera.scale.set(1.0, 1.12, 0.54);
-
-  // Movable pupil + twin specular catchlights
+  const base = new THREE.Mesh(res.eyeBaseGeo, res.vertexBasicMat);
   const pupilPivot = new THREE.Group();
-  const pupil = new THREE.Mesh(res.sphereGeo, res.pupilMat);
-  pupil.scale.set(0.52, 0.58, 0.32);
-  pupil.position.z = 0.36;
-
-  const shineBig = new THREE.Mesh(res.lowSphereGeo, res.shineMat);
-  shineBig.scale.set(0.21, 0.21, 0.14);
-  shineBig.position.set(0.17, 0.22, 0.56);
-
-  const shineSmall = new THREE.Mesh(res.lowSphereGeo, res.shineMat);
-  shineSmall.scale.set(0.095, 0.095, 0.08);
-  shineSmall.position.set(-0.15, -0.14, 0.54);
-
-  pupilPivot.add(pupil, shineBig, shineSmall);
-  group.add(rim, sclera, pupilPivot);
+  const pupil = new THREE.Mesh(res.eyePupilGeo, res.vertexBasicMat);
+  pupilPivot.add(pupil);
+  group.add(base, pupilPivot);
 
   const c = Math.cos(rotY), s = Math.sin(rotY);
   return {
@@ -424,22 +453,16 @@ function makeFoot(res: SharedCartoonResources, mat: THREE.MeshToonMaterial, faci
     nub.scale.set(0.092, 0.048, 0.068);
     rim.scale.set(0.092 * 1.14, 0.048 * 1.14, 0.068 * 1.14);
   }
-  nub.castShadow = true;
   g.add(nub, rim);
   return g;
 }
 
 function makeWheel(res: SharedCartoonResources, radius: number, faceAlongX: boolean): THREE.Group {
   const g = new THREE.Group();
-  const inner = new THREE.Group();
-  if (faceAlongX) inner.rotation.y = Math.PI / 2;
-  const tire = new THREE.Mesh(res.tireGeo, res.tireMat);
-  const hub = new THREE.Mesh(res.hubGeo, res.hubMat);
-  const spoke = new THREE.Mesh(res.spokeGeo, res.spokeMat);
-  tire.castShadow = true;
-  inner.add(tire, hub, spoke);
-  inner.scale.setScalar(radius);
-  g.add(inner);
+  const mesh = new THREE.Mesh(res.wheelGeo, res.wheelMat);
+  if (faceAlongX) mesh.rotation.y = Math.PI / 2;
+  mesh.scale.setScalar(radius);
+  g.add(mesh);
   return g;
 }
 
@@ -470,7 +493,7 @@ export function buildCartoonRig(
 
   const bodyMesh = new THREE.Mesh(geometry, bodyMat);
   bodyMesh.castShadow = true;
-  bodyMesh.receiveShadow = true;
+  bodyMesh.receiveShadow = false;
   bodyMesh.userData.creationId = data.id;
   bodyGroup.add(bodyMesh);
 
@@ -480,20 +503,23 @@ export function buildCartoonRig(
   outlineMesh.receiveShadow = false;
   bodyGroup.add(outlineMesh);
 
-  // --- Cartoon Eyes & Rosy Cheeks (living creatures only) ---
+  // --- Cartoon Eyes & Rosy Cheeks (living creatures only, grouped for LOD) ---
   const eyes: EyeUnit[] = [];
+  let faceGroup: THREE.Group | null = null;
   if (living) {
+    faceGroup = new THREE.Group();
+    bodyGroup.add(faceGroup);
     if (data.facing === "front") {
       const { left, right, radius } = anatomy.frontEyes;
       const eL = makeEyeUnit(res, new THREE.Vector3(left.x, left.y, left.z + radius * 0.12), -0.08, radius, bodyLift);
       const eR = makeEyeUnit(res, new THREE.Vector3(right.x, right.y, right.z + radius * 0.12), 0.08, radius, bodyLift);
-      bodyGroup.add(eL.group, eR.group);
+      faceGroup.add(eL.group, eR.group);
       eyes.push(eL, eR);
 
       // Cute blush cheeks tucked below and slightly outside each eye.
       const cheekY = Math.max(0.18, left.y - radius * 1.15);
       const cheekOffsetX = radius * 0.55;
-      bodyGroup.add(
+      faceGroup.add(
         makeCheek(res, left.x - cheekOffsetX, cheekY, left.z * 0.92 + radius * 0.06, -0.22, radius),
         makeCheek(res, right.x + cheekOffsetX, cheekY, right.z * 0.92 + radius * 0.06, 0.22, radius),
       );
@@ -505,12 +531,12 @@ export function buildCartoonRig(
       const rotBack = Math.PI - dir * 0.24;
       const ePos = makeEyeUnit(res, new THREE.Vector3(se.x, se.y, se.z + r * 0.12), rotFront, r, bodyLift);
       const eNeg = makeEyeUnit(res, new THREE.Vector3(se.x, se.y, -se.z - r * 0.12), rotBack, r, bodyLift);
-      bodyGroup.add(ePos.group, eNeg.group);
+      faceGroup.add(ePos.group, eNeg.group);
       eyes.push(ePos, eNeg);
 
       const cheekY = Math.max(0.18, se.y - r * 1.12);
       const cheekX = se.x - dir * r * 0.38;
-      bodyGroup.add(
+      faceGroup.add(
         makeCheek(res, cheekX, cheekY, se.z * 0.94 + r * 0.05, rotFront * 0.6, r),
         makeCheek(res, cheekX, cheekY, -se.z * 0.94 - r * 0.05, Math.PI - rotFront * 0.6, r),
       );
@@ -519,7 +545,10 @@ export function buildCartoonRig(
 
   // --- Little Nub Feet (living walkers & hoppers) ---
   const feet: FootUnit[] = [];
+  let limbGroup: THREE.Group | null = null;
   if (wantFeet) {
+    limbGroup = new THREE.Group();
+    rig.add(limbGroup);
     const footMat = res.toyMats[pickPaletteIndex(anatomy.dominantRgb, true)]!;
     const footY = 0.046;
     if (data.facing === "front") {
@@ -529,7 +558,7 @@ export function buildCartoonRig(
       const fR = makeFoot(res, footMat, "front");
       fL.position.set(cx - span, footY, 0.02);
       fR.position.set(cx + span, footY, 0.02);
-      rig.add(fL, fR);
+      limbGroup.add(fL, fR);
       feet.push(
         { group: fL, baseX: cx - span, baseY: footY, baseZ: 0.02, phaseOffset: 0, strideAxis: "z", strideSign: 1 },
         { group: fR, baseX: cx + span, baseY: footY, baseZ: 0.02, phaseOffset: Math.PI, strideAxis: "z", strideSign: 1 },
@@ -550,7 +579,7 @@ export function buildCartoonRig(
         for (const [fx, fz, po] of coords) {
           const f = makeFoot(res, footMat, data.facing);
           f.position.set(fx, footY, fz);
-          rig.add(f);
+          limbGroup.add(f);
           feet.push({ group: f, baseX: fx, baseY: footY, baseZ: fz, phaseOffset: po, strideAxis: "x", strideSign: dir });
         }
       } else {
@@ -559,7 +588,7 @@ export function buildCartoonRig(
         const f2 = makeFoot(res, footMat, data.facing);
         f1.position.set(cx + dir * 0.02, footY, spreadZ);
         f2.position.set(cx + dir * 0.02, footY, -spreadZ);
-        rig.add(f1, f2);
+        limbGroup.add(f1, f2);
         feet.push(
           { group: f1, baseX: cx + dir * 0.02, baseY: footY, baseZ: spreadZ, phaseOffset: 0, strideAxis: "x", strideSign: dir },
           { group: f2, baseX: cx + dir * 0.02, baseY: footY, baseZ: -spreadZ, phaseOffset: Math.PI, strideAxis: "x", strideSign: dir },
@@ -570,7 +599,10 @@ export function buildCartoonRig(
 
   // --- Tiny Fluttering Wings (living flyers) ---
   const wings: WingUnit[] = [];
+  let wingGroup: THREE.Group | null = null;
   if (wantWings) {
+    wingGroup = new THREE.Group();
+    bodyGroup.add(wingGroup);
     const wingMat = res.wingMats[pickPaletteIndex(anatomy.dominantRgb, false)]!;
     if (data.facing === "front") {
       // Wings attached on left & right shoulders, flapping around Z.
@@ -585,7 +617,7 @@ export function buildCartoonRig(
         rim.scale.set(0.16 * 1.13, 0.08 * 1.16, 0.036 * 1.25);
         rim.position.x = side * 0.125;
         pivot.add(blade, rim);
-        bodyGroup.add(pivot);
+        wingGroup.add(pivot);
         wings.push({ pivot, side, flapAxis: "z", baseAngle: side * 0.15 });
       }
     } else {
@@ -600,7 +632,7 @@ export function buildCartoonRig(
         rim.scale.set(0.105 * 1.15, 0.042 * 1.22, 0.165 * 1.13);
         rim.position.z = side * 0.125;
         pivot.add(blade, rim);
-        bodyGroup.add(pivot);
+        wingGroup.add(pivot);
         wings.push({ pivot, side, flapAxis: "x", baseAngle: -side * 0.18 });
       }
     }
@@ -609,6 +641,10 @@ export function buildCartoonRig(
   // --- Spinning Cartoon Wheels (wheeled vehicles) ---
   const wheels: WheelUnit[] = [];
   if (wantWheels) {
+    if (!limbGroup) {
+      limbGroup = new THREE.Group();
+      rig.add(limbGroup);
+    }
     const wheelR = 0.14;
     if (data.facing === "front") {
       // Vehicle drives along +Z: wheels on left & right flanks, spinning around X.
@@ -617,7 +653,7 @@ export function buildCartoonRig(
       for (const sx of [-1, 1]) {
         const w = makeWheel(res, wheelR, true);
         w.position.set(anatomy.bottom.centerX + sx * wx, wheelR, wz * 0.2);
-        rig.add(w);
+        limbGroup.add(w);
         wheels.push({ group: w, spinAxis: "x", spinDir: 1 });
       }
     } else {
@@ -629,7 +665,7 @@ export function buildCartoonRig(
         for (const sz of [-1, 1]) {
           const w = makeWheel(res, wheelR, false);
           w.position.set(anatomy.bottom.centerX + sx * spanX, wheelR, sz * wz);
-          rig.add(w);
+          limbGroup.add(w);
           wheels.push({ group: w, spinAxis: "z", spinDir });
         }
       }
@@ -648,6 +684,10 @@ export function buildCartoonRig(
     rig,
     bodyGroup,
     bodyMesh,
+    outlineMesh,
+    faceGroup,
+    limbGroup,
+    wingGroup,
     shadow,
     shadowBaseScaleX,
     shadowBaseScaleZ,
@@ -657,12 +697,58 @@ export function buildCartoonRig(
     wings,
     wheels,
     living,
+    outlineVisible: true,
+    faceVisible: true,
+    limbVisible: true,
+    castShadowOn: true,
     nextBlinkAt: performance.now() + 1800 + Math.random() * 3500,
     blinkT: 0,
     doubleBlink: false,
     lookX: 0,
     lookY: 0,
   };
+}
+
+/** Distance-based LOD for cartoon outline, eyes/cheeks, limbs, and shadow casting. */
+export function applyCartoonLod(crig: CartoonRig, distSq: number, lod: CartoonLodThresholds) {
+  const showOutline = distSq < lod.outlineDistSq;
+  if (showOutline !== crig.outlineVisible) {
+    crig.outlineVisible = showOutline;
+    crig.outlineMesh.visible = showOutline;
+  }
+  const showFace = distSq < lod.faceDistSq;
+  if (showFace !== crig.faceVisible) {
+    crig.faceVisible = showFace;
+    if (crig.faceGroup) crig.faceGroup.visible = showFace;
+  }
+  const showLimb = distSq < lod.limbDistSq;
+  if (showLimb !== crig.limbVisible) {
+    crig.limbVisible = showLimb;
+    if (crig.limbGroup) crig.limbGroup.visible = showLimb;
+    if (crig.wingGroup) crig.wingGroup.visible = showLimb;
+  }
+  const castShadow = lod.shadowCastDistSq > 0 && distSq < lod.shadowCastDistSq;
+  if (castShadow !== crig.castShadowOn) {
+    crig.castShadowOn = castShadow;
+    crig.bodyMesh.castShadow = castShadow;
+  }
+}
+
+/** Ensures all cartoon detail meshes are visible (e.g. before cloning for a share card). */
+export function setCartoonFullDetail(crig: CartoonRig) {
+  if (!crig.outlineVisible) {
+    crig.outlineVisible = true;
+    crig.outlineMesh.visible = true;
+  }
+  if (!crig.faceVisible) {
+    crig.faceVisible = true;
+    if (crig.faceGroup) crig.faceGroup.visible = true;
+  }
+  if (!crig.limbVisible) {
+    crig.limbVisible = true;
+    if (crig.limbGroup) crig.limbGroup.visible = true;
+    if (crig.wingGroup) crig.wingGroup.visible = true;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -682,12 +768,12 @@ export function animateCartoonRig(
   hopping: boolean,
   hopFrac: number,
   playerWorldPos: THREE.Vector3,
-  distToPlayer: number,
+  distToPlayerSq: number,
   creatureSize: number,
   wheelSpeed: number,
 ) {
-  // 1. Blinking + pupil tracking toward nearby player.
-  if (crig.eyes.length > 0) {
+  // 1. Blinking + pupil tracking toward nearby player (skipped when eyes are LOD-hidden).
+  if (crig.faceVisible && crig.eyes.length > 0) {
     if (crig.blinkT > 0) {
       crig.blinkT = Math.max(0, crig.blinkT - dt * 6.5);
       if (crig.blinkT === 0 && crig.doubleBlink) {
@@ -703,9 +789,9 @@ export function animateCartoonRig(
     const blinkClose = crig.blinkT > 0 ? Math.sin(crig.blinkT * Math.PI) : 0;
     const eyeScaleY = 1 - blinkClose * 0.92;
 
-    // Transform player eye-level into creature rig local space when nearby.
+    // Transform player eye-level into creature rig local space when nearby (11m -> 121 sq).
     let trackActive = false;
-    if (distToPlayer < 11) {
+    if (distToPlayerSq < 121) {
       crig.rig.updateWorldMatrix(true, false);
       _invMat.copy(crig.rig.matrixWorld).invert();
       _localPlayer.set(playerWorldPos.x, playerWorldPos.y + 1.15, playerWorldPos.z).applyMatrix4(_invMat);
@@ -741,6 +827,9 @@ export function animateCartoonRig(
       eye.pupilPivot.rotation.set(-p.y * 0.45, p.x * 0.45, 0);
     }
   }
+
+  // Skip feet/wings/wheels animation when limbs are LOD-hidden.
+  if (!crig.limbVisible) return;
 
   // 2. Little nub feet walk/hop animation.
   if (crig.feet.length > 0) {

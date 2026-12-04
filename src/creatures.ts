@@ -2,13 +2,68 @@ import * as THREE from "three";
 import { CSS2DObject } from "three/examples/jsm/renderers/CSS2DRenderer.js";
 import { imageUrl, type Creation } from "./shared.ts";
 import { cutoutTexture, inflate } from "./inflate.ts";
-import { animateCartoonRig, buildCartoonRig, createCartoonBodyMaterial, type CartoonRig } from "./cartoon.ts";
+import {
+  animateCartoonRig,
+  applyCartoonLod,
+  buildCartoonRig,
+  createCartoonBodyMaterial,
+  setCartoonFullDetail,
+  type CartoonLodThresholds,
+  type CartoonRig,
+} from "./cartoon.ts";
 import { angleLerp } from "./player.ts";
 import { glowTexture, groundHeight, POND, RING_RADIUS, WORLD_RADIUS, type Collider } from "./world.ts";
 
 /** Brings drawings to life: builds their cartoon plush rigs and moves them around. */
 
+export type CreatureQualityTier = "high" | "medium" | "low";
+
 const HOP_DURATION = 0.56;
+const GREET_DIST_SQ = 3.4 * 3.4;
+const NEAR_DIST_SQ = 14 * 14;
+
+interface TierConfig extends CartoonLodThresholds {
+  inflateRes: number;
+  texMaxSize: number;
+  bleedPasses: number;
+  labelDistSq: number;
+}
+
+const TIER_CONFIG: Record<CreatureQualityTier, TierConfig> = {
+  high: {
+    inflateRes: 56,
+    texMaxSize: 512,
+    bleedPasses: 6,
+    outlineDistSq: 30 * 30,
+    faceDistSq: 24 * 24,
+    limbDistSq: 28 * 28,
+    shadowCastDistSq: 24 * 24,
+    labelDistSq: 24 * 24,
+  },
+  medium: {
+    inflateRes: 50,
+    texMaxSize: 384,
+    bleedPasses: 6,
+    outlineDistSq: 18 * 18,
+    faceDistSq: 16 * 16,
+    limbDistSq: 20 * 20,
+    shadowCastDistSq: 16 * 16,
+    labelDistSq: 22 * 22,
+  },
+  low: {
+    inflateRes: 46,
+    texMaxSize: 320,
+    bleedPasses: 5,
+    outlineDistSq: 11 * 11,
+    faceDistSq: 12 * 12,
+    limbDistSq: 14 * 14,
+    shadowCastDistSq: 0,
+    labelDistSq: 18 * 18,
+  },
+};
+
+const SPARKLE_PALETTE = ["#ffd54a", "#ffffff", "#ff8fab", "#4cc9f0", "#c77dff"].map((c) => new THREE.Color(c));
+const _burstPos = new THREE.Vector3();
 
 interface Creature {
   data: Creation;
@@ -32,6 +87,9 @@ interface Creature {
   bubbleUntil: number;
   speed: number;
   orbit: number;
+  isNear: boolean;
+  isTalking: boolean;
+  labelVisible: boolean;
 }
 
 const FORWARD_OFFSET = { front: 0, right: -Math.PI / 2, left: Math.PI / 2 } as const;
@@ -40,22 +98,45 @@ function rand(min: number, max: number) {
   return min + Math.random() * (max - min);
 }
 
+const WORLD_LIMIT_SQ = (WORLD_RADIUS - 2) * (WORLD_RADIUS - 2);
+const POND_R_SQ = POND.r * POND.r;
+
 function blockedPoint(x: number, z: number, colliders: Collider[]) {
-  if (Math.hypot(x, z) > WORLD_RADIUS - 2) return true;
-  if (Math.hypot(x - POND.x, z - POND.z) < POND.r) return true;
-  return colliders.some((c) => Math.hypot(c.x - x, c.z - z) < c.r + 0.8);
+  if (x * x + z * z > WORLD_LIMIT_SQ) return true;
+  const pdx = x - POND.x, pdz = z - POND.z;
+  if (pdx * pdx + pdz * pdz < POND_R_SQ) return true;
+  for (let i = 0; i < colliders.length; i++) {
+    const c = colliders[i]!;
+    const dx = c.x - x, dz = c.z - z;
+    const min = c.r + 0.8;
+    if (dx * dx + dz * dz < min * min) return true;
+  }
+  return false;
 }
 
 export class Creatures {
   list = new Map<string, Creature>();
   private sparkles: Array<{ points: THREE.Points; vel: Float32Array; life: number }> = [];
+  private sparkleMatPool: THREE.PointsMaterial[] = [];
+  private _meshes: THREE.Object3D[] = [];
+  private _meshesDirty = true;
+  private tier: CreatureQualityTier;
+  private coarse: boolean;
 
   constructor(
     private scene: THREE.Scene,
     private world: string,
     private colliders: Collider[],
     private onGreet: (c: Creation) => void,
-  ) {}
+    initialTier: CreatureQualityTier = "high",
+  ) {
+    this.tier = initialTier;
+    this.coarse = typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
+  }
+
+  setQualityTier(tier: CreatureQualityTier) {
+    this.tier = tier;
+  }
 
   async add(
     data: Creation,
@@ -108,6 +189,9 @@ export class Creatures {
       bubbleUntil: opts.celebrate ? performance.now() + 6000 : 0,
       speed: rand(0.8, 1.3),
       orbit: Math.atan2(z, x),
+      isNear: false,
+      isTalking: false,
+      labelVisible: true,
     };
     if (opts.faceToward) {
       // Arrive facing whoever made it, then wait a moment before wandering off.
@@ -122,8 +206,15 @@ export class Creatures {
     try {
       const img = opts.image ?? (await loadImage(imageUrl(this.world, data.id)));
       if (!this.list.has(data.id)) return;
-      const { geometry, aspect, anatomy } = inflate(img);
-      const tex = cutoutTexture(img);
+      const cfg = TIER_CONFIG[this.tier];
+      const res = this.coarse ? Math.min(cfg.inflateRes, 48) : cfg.inflateRes;
+      const texMax = this.coarse ? Math.min(cfg.texMaxSize, 384) : cfg.texMaxSize;
+      const { geometry, aspect, anatomy } = inflate(img, res);
+      const tex = cutoutTexture(img, {
+        maxSize: texMax,
+        bleedPasses: cfg.bleedPasses,
+        anisotropy: this.coarse || this.tier === "low" ? 1 : 2,
+      });
       const mat = createCartoonBodyMaterial(tex);
       const cartoon = buildCartoonRig(data, geometry, mat, anatomy);
       pivot.add(cartoon.rig);
@@ -131,7 +222,11 @@ export class Creatures {
       c.mesh = cartoon.bodyMesh;
       c.rig = cartoon;
       c.data.aspect = aspect;
-      if (opts.celebrate) this.burst(root.position.clone().add(new THREE.Vector3(0, data.size / 2, 0)));
+      this._meshesDirty = true;
+      if (opts.celebrate) {
+        _burstPos.set(root.position.x, root.position.y + data.size / 2, root.position.z);
+        this.burst(_burstPos);
+      }
     } catch (err) {
       console.warn("Could not load drawing", data.id, err);
     }
@@ -146,14 +241,22 @@ export class Creatures {
       c.mesh.geometry.dispose();
       const mat = c.mesh.material as THREE.MeshToonMaterial;
       mat.map?.dispose();
-      // emissiveMap aliases map, and gradientMap is shared across all creatures.
+      // gradientMap is shared across all creatures.
       mat.dispose();
+      this._meshesDirty = true;
     }
     this.list.delete(id);
   }
 
   meshes(): THREE.Object3D[] {
-    return [...this.list.values()].flatMap((c) => (c.mesh ? [c.mesh] : []));
+    if (this._meshesDirty) {
+      this._meshes.length = 0;
+      for (const c of this.list.values()) {
+        if (c.mesh) this._meshes.push(c.mesh);
+      }
+      this._meshesDirty = false;
+    }
+    return this._meshes;
   }
 
   react(id: string) {
@@ -161,33 +264,51 @@ export class Creatures {
     if (!c) return;
     c.reactT = 1;
     c.bubbleUntil = performance.now() + 4000;
-    this.burst(c.root.position.clone().add(new THREE.Vector3(0, c.data.size * 0.8, 0)), 30);
+    _burstPos.set(c.root.position.x, c.root.position.y + c.data.size * 0.8, c.root.position.z);
+    this.burst(_burstPos, 30);
   }
 
   get(id: string) {
-    return this.list.get(id);
+    const c = this.list.get(id);
+    if (c?.rig) setCartoonFullDetail(c.rig);
+    return c;
+  }
+
+  private borrowSparkleMaterial(): THREE.PointsMaterial {
+    const recycled = this.sparkleMatPool.pop();
+    if (recycled) {
+      recycled.opacity = 1;
+      return recycled;
+    }
+    return new THREE.PointsMaterial({
+      size: 0.45,
+      map: glowTexture(),
+      vertexColors: true,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
   }
 
   private burst(at: THREE.Vector3, n = 70) {
     const pos = new Float32Array(n * 3);
     const col = new Float32Array(n * 3);
     const vel = new Float32Array(n * 3);
-    const palette = ["#ffd54a", "#ffffff", "#ff8fab", "#4cc9f0", "#c77dff"].map((c) => new THREE.Color(c));
     for (let i = 0; i < n; i++) {
-      pos.set([at.x, at.y, at.z], i * 3);
+      const k = i * 3;
+      pos[k] = at.x; pos[k + 1] = at.y; pos[k + 2] = at.z;
       const a = Math.random() * Math.PI * 2, e = Math.random() * Math.PI - Math.PI / 2;
       const s = rand(2, 5);
-      vel.set([Math.cos(a) * Math.cos(e) * s, Math.abs(Math.sin(e)) * s + 2, Math.sin(a) * Math.cos(e) * s], i * 3);
-      const c = palette[i % palette.length]!;
-      col.set([c.r, c.g, c.b], i * 3);
+      vel[k] = Math.cos(a) * Math.cos(e) * s;
+      vel[k + 1] = Math.abs(Math.sin(e)) * s + 2;
+      vel[k + 2] = Math.sin(a) * Math.cos(e) * s;
+      const c = SPARKLE_PALETTE[i % SPARKLE_PALETTE.length]!;
+      col[k] = c.r; col[k + 1] = c.g; col[k + 2] = c.b;
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
     geo.setAttribute("color", new THREE.BufferAttribute(col, 3));
-    const points = new THREE.Points(
-      geo,
-      new THREE.PointsMaterial({ size: 0.45, map: glowTexture(), vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }),
-    );
+    const points = new THREE.Points(geo, this.borrowSparkleMaterial());
     points.frustumCulled = false;
     this.scene.add(points);
     this.sparkles.push({ points, vel, life: 1.4 });
@@ -207,6 +328,7 @@ export class Creatures {
 
   update(dt: number, t: number, player: THREE.Vector3, camera: THREE.Camera) {
     const now = performance.now();
+    const cfg = TIER_CONFIG[this.tier];
     for (const c of this.list.values()) {
       const d = c.data;
       const root = c.root;
@@ -377,17 +499,18 @@ export class Creatures {
 
       root.rotation.y = c.heading + FORWARD_OFFSET[d.facing];
 
-      // Name tag and greeting.
-      const dist = root.position.distanceTo(player);
-      if (dist < 3.4 && now - c.greetedAt > 20000) {
+      // Name tag and greeting (squared distance avoids sqrt per creature).
+      const distSq = root.position.distanceToSquared(player);
+      if (distSq < GREET_DIST_SQ && now - c.greetedAt > 20000) {
         c.greetedAt = now;
         c.bubbleUntil = now + 5000;
         c.greetT = 1;
         this.onGreet(d);
       }
 
-      // Update cartoon rig (blinking, pupil tracking, feet, wings, wheels, contact shadow).
+      // Update cartoon rig LOD & animation (blinking, pupil tracking, feet, wings, wheels, contact shadow).
       if (c.rig) {
+        applyCartoonLod(c.rig, distSq, cfg);
         animateCartoonRig(
           c.rig,
           dt,
@@ -398,7 +521,7 @@ export class Creatures {
           hoppingNow,
           hopFrac,
           player,
-          dist,
+          distSq,
           d.size,
           wheelSpeed,
         );
@@ -415,15 +538,31 @@ export class Creatures {
         );
       }
 
-      const el = c.tag.element;
-      el.classList.toggle("near", dist < 14);
-      el.classList.toggle("talking", now < c.bubbleUntil);
-      const lift = c.rig ? c.rig.bodyLift : 0;
-      c.tag.position.y = (c.mesh ? d.size * (1 + lift) : 1) + 0.3 + Math.max(0, p.position.y);
+      // Cache near/talking/visible states so we avoid per-frame DOM classList churn
+      // and skip CSS2DRenderer projection for labels far away (~24m).
+      const talking = now < c.bubbleUntil;
+      const near = distSq < NEAR_DIST_SQ;
+      const showLabel = talking || distSq < cfg.labelDistSq;
+      if (showLabel !== c.labelVisible) {
+        c.labelVisible = showLabel;
+        c.tag.visible = showLabel;
+      }
+      if (near !== c.isNear) {
+        c.isNear = near;
+        c.tag.element.classList.toggle("near", near);
+      }
+      if (talking !== c.isTalking) {
+        c.isTalking = talking;
+        c.tag.element.classList.toggle("talking", talking);
+      }
+      if (showLabel) {
+        const lift = c.rig ? c.rig.bodyLift : 0;
+        c.tag.position.y = (c.mesh ? d.size * (1 + lift) : 1) + 0.3 + Math.max(0, p.position.y);
+      }
     }
     void camera;
 
-    // Sparkle bursts.
+    // Sparkle bursts (recycle PointsMaterial into pool).
     for (let i = this.sparkles.length - 1; i >= 0; i--) {
       const s = this.sparkles[i]!;
       s.life -= dt;
@@ -436,11 +575,16 @@ export class Creatures {
         arr[k + 2] += s.vel[k + 2]! * dt;
       }
       pos.needsUpdate = true;
-      (s.points.material as THREE.PointsMaterial).opacity = Math.max(0, s.life / 1.4);
+      const mat = s.points.material as THREE.PointsMaterial;
+      mat.opacity = Math.max(0, s.life / 1.4);
       if (s.life <= 0) {
         this.scene.remove(s.points);
         s.points.geometry.dispose();
-        (s.points.material as THREE.Material).dispose();
+        if (this.sparkleMatPool.length < 8) {
+          this.sparkleMatPool.push(mat);
+        } else {
+          mat.dispose();
+        }
         this.sparkles.splice(i, 1);
       }
     }

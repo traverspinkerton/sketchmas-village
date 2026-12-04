@@ -98,7 +98,7 @@ function clamp(v: number, lo: number, hi: number): number {
 
 export function inflate(
   image: CanvasImageSource & { width: number; height: number },
-  resolution = 80,
+  resolution = 52,
   puff = 0.56,
 ): Inflated {
   const iw = image.width, ih = image.height;
@@ -186,8 +186,10 @@ export function inflate(
   }
 
   // Relax interior heights for a silky-smooth plush cushion surface (outline pinned at 0).
-  for (let it = 0; it < 12; it++) {
-    const next = new Float32Array(height);
+  // Ping-pong two buffers instead of allocating a new Float32Array each iteration.
+  let heightBufB = new Float32Array(height);
+  for (let it = 0; it < 10; it++) {
+    heightBufB.set(height);
     for (let y = 1; y < H - 1; y++) {
       for (let x = 1; x < W - 1; x++) {
         const i = y * W + x;
@@ -195,10 +197,12 @@ export function inflate(
         const avg =
           (height[i - 1]! + height[i + 1]! + height[i - W]! + height[i + W]!) * 0.2 +
           (height[i - W - 1]! + height[i - W + 1]! + height[i + W - 1]! + height[i + W + 1]!) * 0.05;
-        next[i] = height[i]! * 0.35 + avg * 0.65;
+        heightBufB[i] = height[i]! * 0.35 + avg * 0.65;
       }
     }
-    height = next;
+    const tmp = height;
+    height = heightBufB;
+    heightBufB = tmp;
   }
 
   // Pixel-centre positions, then Taubin-style smoothing of the staircase outline
@@ -210,8 +214,10 @@ export function inflate(
       py[y * W + x] = y;
     }
   }
+  const nxBuf = new Float32Array(W * H), nyBuf = new Float32Array(W * H);
   const smoothBoundary = (weight: number) => {
-    const nx = new Float32Array(px), ny = new Float32Array(py);
+    nxBuf.set(px);
+    nyBuf.set(py);
     for (let y = 1; y < H - 1; y++) {
       for (let x = 1; x < W - 1; x++) {
         const i = y * W + x;
@@ -224,13 +230,13 @@ export function inflate(
           }
         }
         if (c > 0) {
-          nx[i] = px[i]! + (sx / c - px[i]!) * weight;
-          ny[i] = py[i]! + (sy / c - py[i]!) * weight;
+          nxBuf[i] = px[i]! + (sx / c - px[i]!) * weight;
+          nyBuf[i] = py[i]! + (sy / c - py[i]!) * weight;
         }
       }
     }
-    px.set(nx);
-    py.set(ny);
+    px.set(nxBuf);
+    py.set(nyBuf);
   };
   for (let it = 0; it < 5; it++) {
     smoothBoundary(0.5);
@@ -238,19 +244,20 @@ export function inflate(
   }
   // Lightly relax the ring of interior vertices adjacent to the boundary so edge quads stay clean.
   {
-    const nx = new Float32Array(px), ny = new Float32Array(py);
+    nxBuf.set(px);
+    nyBuf.set(py);
     for (let y = 1; y < H - 1; y++) {
       for (let x = 1; x < W - 1; x++) {
         const i = y * W + x;
         if (!inside[i] || boundary[i]) continue;
         if (boundary[i - 1] || boundary[i + 1] || boundary[i - W] || boundary[i + W]) {
-          nx[i] = (px[i]! * 2 + px[i - 1]! + px[i + 1]! + px[i - W]! + px[i + W]!) / 6;
-          ny[i] = (py[i]! * 2 + py[i - 1]! + py[i + 1]! + py[i - W]! + py[i + W]!) / 6;
+          nxBuf[i] = (px[i]! * 2 + px[i - 1]! + px[i + 1]! + px[i - W]! + px[i + W]!) / 6;
+          nyBuf[i] = (py[i]! * 2 + py[i - 1]! + py[i + 1]! + py[i - W]! + py[i + W]!) / 6;
         }
       }
     }
-    px.set(nx);
-    py.set(ny);
+    px.set(nxBuf);
+    py.set(nyBuf);
   }
 
   const index = new Int32Array(W * H).fill(-1);
@@ -562,49 +569,121 @@ function extractAnatomy(inp: AnatomyInput): BodyAnatomy {
 }
 
 /**
- * Texture from a transparent cutout. Colours are bled outward past the edge
- * so the rim of the mesh never samples black, transparent pixels.
+ * Texture from a transparent cutout. Downscales before bleeding colours outward
+ * past the edge via a fast frontier BFS so the rim of the mesh never samples
+ * black, transparent pixels and large villages stay light on mobile GPU/CPU.
  */
-export function cutoutTexture(image: CanvasImageSource & { width: number; height: number }): THREE.CanvasTexture {
-  const w = image.width, h = image.height;
+export function cutoutTexture(
+  image: CanvasImageSource & { width: number; height: number },
+  opts?: { maxSize?: number; bleedPasses?: number; anisotropy?: number },
+): THREE.CanvasTexture {
+  const defaultMax =
+    typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches ? 384 : 512;
+  const maxSize = opts?.maxSize ?? defaultMax;
+  const bleedPasses = opts?.bleedPasses ?? 6;
+  const iw = image.width, ih = image.height;
+  const scale = Math.min(1, maxSize / Math.max(1, iw, ih));
+  const w = Math.max(2, Math.round(iw * scale));
+  const h = Math.max(2, Math.round(ih * scale));
+
   const canvas = document.createElement("canvas");
   canvas.width = w;
   canvas.height = h;
   const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
-  ctx.drawImage(image, 0, 0);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(image, 0, 0, w, h);
   const img = ctx.getImageData(0, 0, w, h);
   const d = img.data;
-  let known = new Uint8Array(w * h);
-  for (let i = 0; i < w * h; i++) known[i] = d[i * 4 + 3]! >= 128 ? 1 : 0;
-  for (let pass = 0; pass < 12; pass++) {
-    const next = new Uint8Array(known);
-    let changed = false;
-    for (let y = 0; y < h; y++)
-      for (let x = 0; x < w; x++) {
-        const i = y * w + x;
-        if (known[i]) continue;
-        let r = 0, g = 0, b = 0, c = 0;
-        for (let dy = -1; dy <= 1; dy++)
-          for (let dx = -1; dx <= 1; dx++) {
-            const xx = x + dx, yy = y + dy;
-            if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
-            const j = yy * w + xx;
-            if (!known[j]) continue;
-            r += d[j * 4]!; g += d[j * 4 + 1]!; b += d[j * 4 + 2]!; c++;
+  const total = w * h;
+  // state: 0 = unknown, 1 = queued for current/next frontier, 2 = known
+  const state = new Uint8Array(total);
+  for (let i = 0; i < total; i++) {
+    if (d[i * 4 + 3]! >= 128) state[i] = 2;
+  }
+
+  // Seed initial frontier with unknown pixels touching any known pixel.
+  let frontier: number[] = [];
+  for (let y = 0; y < h; y++) {
+    const row = y * w;
+    for (let x = 0; x < w; x++) {
+      const i = row + x;
+      if (state[i] !== 2) continue;
+      for (let dy = -1; dy <= 1; dy++) {
+        const yy = y + dy;
+        if (yy < 0 || yy >= h) continue;
+        const nRow = yy * w;
+        for (let dx = -1; dx <= 1; dx++) {
+          const xx = x + dx;
+          if (xx < 0 || xx >= w) continue;
+          const j = nRow + xx;
+          if (state[j] === 0) {
+            state[j] = 1;
+            frontier.push(j);
           }
-        if (c) {
-          d[i * 4] = r / c; d[i * 4 + 1] = g / c; d[i * 4 + 2] = b / c;
-          next[i] = 1;
-          changed = true;
         }
       }
-    known = next;
-    if (!changed) break;
+    }
   }
-  for (let i = 0; i < w * h; i++) d[i * 4 + 3] = 255;
+
+  for (let pass = 0; pass < bleedPasses && frontier.length > 0; pass++) {
+    const filled = frontier;
+    const nextFrontier: number[] = [];
+    // Compute colours for this ring strictly from already-known (state === 2) pixels.
+    for (let idx = 0; idx < filled.length; idx++) {
+      const i = filled[idx]!;
+      const x = i % w;
+      const y = (i - x) / w;
+      let r = 0, g = 0, b = 0, c = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        const yy = y + dy;
+        if (yy < 0 || yy >= h) continue;
+        const nRow = yy * w;
+        for (let dx = -1; dx <= 1; dx++) {
+          const xx = x + dx;
+          if (xx < 0 || xx >= w) continue;
+          const j = nRow + xx;
+          if (state[j] !== 2) continue;
+          const p = j * 4;
+          r += d[p]!; g += d[p + 1]!; b += d[p + 2]!; c++;
+        }
+      }
+      if (c > 0) {
+        const p = i * 4;
+        d[p] = (r / c) | 0;
+        d[p + 1] = (g / c) | 0;
+        d[p + 2] = (b / c) | 0;
+      }
+    }
+    // Commit this ring to state === 2 and collect the next ring.
+    for (let idx = 0; idx < filled.length; idx++) {
+      const i = filled[idx]!;
+      state[i] = 2;
+      if (pass + 1 >= bleedPasses) continue;
+      const x = i % w;
+      const y = (i - x) / w;
+      for (let dy = -1; dy <= 1; dy++) {
+        const yy = y + dy;
+        if (yy < 0 || yy >= h) continue;
+        const nRow = yy * w;
+        for (let dx = -1; dx <= 1; dx++) {
+          const xx = x + dx;
+          if (xx < 0 || xx >= w) continue;
+          const j = nRow + xx;
+          if (state[j] === 0) {
+            state[j] = 1;
+            nextFrontier.push(j);
+          }
+        }
+      }
+    }
+    frontier = nextFrontier;
+  }
+
+  for (let i = 0; i < total; i++) d[i * 4 + 3] = 255;
   ctx.putImageData(img, 0, 0);
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
+  tex.anisotropy = opts?.anisotropy ?? (defaultMax <= 384 ? 1 : 2);
   return tex;
 }
