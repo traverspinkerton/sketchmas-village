@@ -42,7 +42,6 @@ import { prettyVillageName } from "./shareTypes.ts"; // [share]
 // [kids]
 import "./kids.css";
 import { Celebration, FriendFinder, friendlyError, GrownUpGate, PenguinDance } from "./kids.ts";
-import { isVoiceOn, setVoiceOn, speak, speakGreeting } from "./voice.ts";
 // [/kids]
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -329,10 +328,9 @@ async function bootVillage(world: string) {
   // ---------------------------------------------------------------------------
   // Creations
 
-  const creatures = new Creatures(scene, world, env.colliders, (c) => {
-    // [kids] Friendly audio & rate-limited spoken greeting when penguin walks near a friend
+  const creatures = new Creatures(scene, world, env.colliders, () => {
+    // [kids] Friendly chime when the penguin walks up to a friend
     pop();
-    speakGreeting(c.id, c.name, c.greeting);
   });
 
   const creationsById = new Map<string, Creation>();
@@ -369,7 +367,7 @@ async function bootVillage(world: string) {
   ): Promise<Creation> {
     const spot = options?.spot ?? spawnSpots(1)[0]!;
     const { image, preview } = await encodeCutoutBlobs(cut, MAX_IMAGE_BYTES);
-    const creation = await uploadCreation(world, { image, preview, hint: details.hint, artist: details.artist, holiday: theme.holiday, x: spot.x, z: spot.z, aspect: cut.aspect });
+    const creation = await uploadCreation(world, { image, preview, hint: details.hint, artist: details.artist, holiday: theme.holiday, x: spot.x, z: spot.z, aspect: cut.aspect, eyes: details.googlyEyes ? "auto" : "off" });
     addCreation(creation, true, cut.canvas);
     if (!options?.quiet) {
       // Turn to look at the newcomer.
@@ -552,7 +550,6 @@ async function bootVillage(world: string) {
     sparkle();
     const c = creationsById.get(id);
     if (c) toast(`<b>${esc(c.name)}</b>: “${esc(c.greeting)}”`);
-    if (c) speakGreeting(c.id, c.name, c.greeting, { tapped: true }); // [kids]
     if (c) sharing.offer(c); // [share]
   });
   $("jump").addEventListener("pointerdown", (e) => {
@@ -571,7 +568,6 @@ async function bootVillage(world: string) {
       }
     }
     toast(waved > 0 ? "👋 Yay! Your friends waved back!" : "🐧 Happy penguin dance!");
-    speak(waved > 0 ? "Hello friends!" : "Yay! Penguin dance!");
   };
   // [/kids]
 
@@ -716,7 +712,6 @@ async function bootVillage(world: string) {
     sparkle(); // [kids]
     syncFriendFinder(id); // [kids]
     toast(`🧭 Saying hello to <b>${esc(c.name)}</b>!`);
-    speak(`Here is ${c.name}!`); // [kids]
   }
 
   function renderFriends() {
@@ -791,29 +786,10 @@ async function bootVillage(world: string) {
     setMusic(!musicOn);
   };
   $("btn-music").setAttribute("aria-pressed", String(musicOn));
-  // [kids] Voice helper toggle (persisted in localStorage)
-  const voiceBtn = $("btn-voice");
-  const syncVoiceBtn = () => {
-    const on = isVoiceOn();
-    voiceBtn.setAttribute("aria-pressed", String(on));
-    voiceBtn.setAttribute("aria-label", on ? "Mute voice helper" : "Turn on voice helper");
-    voiceBtn.title = on ? "Voice helper: ON" : "Voice helper: OFF";
-  };
-  syncVoiceBtn();
-  voiceBtn.onclick = () => {
-    tap();
-    const next = !isVoiceOn();
-    setVoiceOn(next);
-    syncVoiceBtn();
-    toast(next ? "🔊 Voice helper is on!" : "🔇 Voice helper is muted.");
-    if (next) speak("Voice helper is on!");
-  };
-  // [/kids]
   $("start").onclick = () => {
     $("welcome").classList.add("gone");
     pop();
     if (musicOn) setMusic(true);
-    speak(`Welcome to ${worldInfo.name}! Tap Draw to add a picture!`); // [kids]
     canvas.focus();
   };
 

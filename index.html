@@ -34,9 +34,6 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-7-4.4-9.3-8.6C.9 8.9 3 5 6.6 5c2.1 0 3.6 1.2 5.4 3.1C13.8 6.2 15.3 5 17.4 5 21 5 23.1 8.9 21.3 12.4 19 16.6 12 21 12 21z" fill="currentColor"/></svg>
           <span id="count">0</span>
         </button>
-        <button id="btn-voice" class="pill icon kid-audio-pill" aria-pressed="true" title="Voice helper" aria-label="Toggle voice helper">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4zm12.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4zm0-8.2v2.1a7 7 0 0 1 0 12.2v2.1a9 9 0 0 0 0-16.4z" fill="currentColor"/></svg>
-        </button>
         <button id="btn-music" class="pill icon kid-audio-pill" aria-pressed="false" title="Music" aria-label="Toggle music">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18.5a2.5 2.5 0 1 1-2.5-2.5c.5 0 1 .1 1.5.4V5l11-2v12.5a2.5 2.5 0 1 1-2.5-2.5c.5 0 1 .1 1.5.4V6.2L9 7.8z" fill="currentColor"/></svg>
         </button>
@@ -256,6 +253,10 @@
             <div id="brush" class="brush" aria-hidden="true"></div>
           </div>
           <p id="review-msg" class="review-msg"></p>
+          <div class="eyes-choice">
+            <button id="eyes-toggle" class="eyes-toggle" type="button" aria-pressed="true">👀 Googly eyes: <b>On</b></button>
+            <span class="eyes-note">Only added if your drawing doesn’t have eyes yet.</span>
+          </div>
 
           <div id="review-single-actions" class="row review-kid-actions">
             <button id="retake" class="ghost-btn" aria-label="Try another photo">📷 Retake</button>
@@ -327,6 +328,10 @@
               <span>Who drew these? (applies to all)</span>
               <input id="batch-artist" class="hint-input" maxlength="24" placeholder="Artist’s first name" autocomplete="off" />
             </label>
+            <div class="eyes-choice">
+              <button id="batch-eyes-toggle" class="eyes-toggle" type="button" aria-pressed="true">👀 Googly eyes: <b>On</b></button>
+              <span class="eyes-note">For all drawings without eyes. Tap a drawing to change just that one.</span>
+            </div>
           </div>
           <div id="batch-actions" class="row batch-actions">
             <button id="batch-camera" class="ghost-btn" type="button">Camera</button>

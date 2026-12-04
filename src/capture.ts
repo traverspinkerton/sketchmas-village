@@ -2,7 +2,6 @@ import { loadImageForAnalysis, makeCutout, toImageData, type Analysis, type Cuto
 import { BatchManager, MAX_BATCH_SIZE, type BatchItem, type BatchUploader } from "./batch.ts";
 import { oops, shutter, tap } from "./audio.ts";
 import { friendlyError } from "./kids.ts";
-import { speak } from "./voice.ts";
 import type { Creation } from "./shared.ts";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -12,6 +11,27 @@ export interface Details {
   hint: string;
   /** First name of whoever drew it. */
   artist: string;
+  /** Add googly eyes if the drawing has none of its own (false = never add them). */
+  googlyEyes: boolean;
+}
+
+const EYES_PREF_KEY = "googly-eyes";
+function loadEyesPref(): boolean {
+  try {
+    return localStorage.getItem(EYES_PREF_KEY) !== "off";
+  } catch {
+    return true;
+  }
+}
+function saveEyesPref(on: boolean) {
+  try {
+    localStorage.setItem(EYES_PREF_KEY, on ? "on" : "off");
+  } catch {}
+}
+function syncEyesToggle(id: string, on: boolean) {
+  const btn = $(id);
+  btn.setAttribute("aria-pressed", String(on));
+  btn.innerHTML = `👀 Googly eyes: <b>${on ? "On" : "Off"}</b>`;
 }
 
 export interface CaptureCallbacks {
@@ -50,6 +70,10 @@ export class Capture {
   private cutout: Cutout | null = null;
   private editingItemId: string | null = null;
   private standaloneItemId: string | null = null;
+  /** Googly-eyes choice shown in the review/fine-tune editor. */
+  private reviewEyes = loadEyesPref();
+  /** Batch-wide googly-eyes choice; items without their own choice follow it. */
+  private batchEyes = loadEyesPref();
   private guide = { x: 0, y: 0, s: 0 };
   private cover = { scale: 1, ox: 0, oy: 0 };
 
@@ -95,6 +119,20 @@ export class Capture {
 
     this.video.playsInline = true;
     this.video.muted = true;
+
+    syncEyesToggle("eyes-toggle", this.reviewEyes);
+    syncEyesToggle("batch-eyes-toggle", this.batchEyes);
+    $("eyes-toggle").onclick = () => {
+      tap();
+      this.reviewEyes = !this.reviewEyes;
+      syncEyesToggle("eyes-toggle", this.reviewEyes);
+    };
+    $("batch-eyes-toggle").onclick = () => {
+      tap();
+      this.batchEyes = !this.batchEyes;
+      saveEyesPref(this.batchEyes);
+      syncEyesToggle("batch-eyes-toggle", this.batchEyes);
+    };
 
     $("capture-close").onclick = () => {
       tap();
@@ -255,7 +293,6 @@ export class Capture {
     }
     box.hidden = false;
     oops();
-    speak("Oops! Let's try that again!");
   }
 
   private clearError() {
@@ -269,7 +306,6 @@ export class Capture {
       this.clearError();
       void this.startCamera();
       this.renderCameraTray();
-      speak("Hold your drawing up to the camera, or tap Pick photo!");
     } else {
       this.stopCamera();
     }
@@ -557,6 +593,8 @@ export class Capture {
     this.standaloneItemId = item.id;
     this.editingItemId = null;
     this.clearError();
+    this.reviewEyes = loadEyesPref();
+    syncEyesToggle("eyes-toggle", this.reviewEyes);
     $("review-title").textContent = "✨ Look at your drawing!";
     $("review-single-actions").hidden = false;
     $("review-edit-actions").hidden = true;
@@ -579,7 +617,6 @@ export class Capture {
 
     this.loadIntoEditor(item.analysis, item.threshold, item.erased, item.excluded);
     this.showStep("review");
-    speak("Look at your drawing! Tap Bring it to life!");
   }
 
   private toggleStandaloneSplit() {
@@ -608,6 +645,8 @@ export class Capture {
     const artistInput = $<HTMLInputElement>("artist");
     artistInput.value = item.artistOverride;
     artistInput.placeholder = this.batch.sharedArtist ? `Shared: ${this.batch.sharedArtist}` : "Artist’s first name (optional)";
+    this.reviewEyes = item.googlyEyes ?? this.batchEyes;
+    syncEyesToggle("eyes-toggle", this.reviewEyes);
 
     this.loadIntoEditor(item.analysis, item.threshold, item.erased.slice(), item.excluded);
     this.showStep("review");
@@ -624,6 +663,8 @@ export class Capture {
         cutout: latestCutout,
         hint: $<HTMLInputElement>("what").value.trim(),
         artistOverride: $<HTMLInputElement>("artist").value.trim(),
+        // Only pin a per-item choice when it differs from the batch-wide toggle.
+        googlyEyes: this.reviewEyes === this.batchEyes ? undefined : this.reviewEyes,
       });
     }
     this.editingItemId = null;
@@ -696,9 +737,11 @@ export class Capture {
     const hint = $<HTMLInputElement>("what").value.trim();
     const artist = $<HTMLInputElement>("artist").value.trim();
     this.saveArtist(artist);
+    const googlyEyes = this.reviewEyes;
+    saveEyesPref(googlyEyes);
     this.showBusy("✨ Sprinkling village magic…", "Your drawing is waking up right now!");
     try {
-      await this.callbacks.onSubmit(this.cutout, { hint, artist });
+      await this.callbacks.onSubmit(this.cutout, { hint, artist, googlyEyes });
       this.batch.clear();
       this.standaloneItemId = null;
       this.close();
@@ -743,7 +786,8 @@ export class Capture {
       const spot =
         this.currentSpots[slotIndex] ??
         (this.callbacks.allocateSpots ? this.callbacks.allocateSpots(1)[0] : undefined);
-      return this.callbacks.onSubmit(item.cutout, { hint: item.hint.trim(), artist }, { spot, quiet: true });
+      const googlyEyes = item.googlyEyes ?? this.batchEyes;
+      return this.callbacks.onSubmit(item.cutout, { hint: item.hint.trim(), artist, googlyEyes }, { spot, quiet: true });
     };
   }
 

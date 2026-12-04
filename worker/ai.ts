@@ -7,6 +7,8 @@ export interface Identity {
   facing: Facing;
   size: number;
   greeting: string;
+  /** Whether the child already drew eyes on it; null when the model couldn't tell. */
+  hasEyes: boolean | null;
   source: "vision" | "caption" | "fallback";
 }
 
@@ -61,6 +63,7 @@ function fallback(hint: string, artist: string): Identity {
     facing: "front",
     size: SIZES.medium!,
     greeting: greetingFor(artist),
+    hasEyes: null,
     source: "fallback",
   };
 }
@@ -76,7 +79,8 @@ function normalize(raw: Record<string, unknown>, hint: string, artist: string, s
   if (behavior === "vehicle" || behavior === "still") size = Math.max(size, SIZES.medium!);
   const name = clean(raw.name, 28).replace(/^"|"$/g, "") || pick(FESTIVE_NAMES);
   const greeting = clean(raw.greeting, 90) || greetingFor(artist);
-  return { kind, name, behavior, facing, size, greeting, source };
+  const hasEyes = typeof raw.has_eyes === "boolean" ? raw.has_eyes : null;
+  return { kind, name, behavior, facing, size, greeting, hasEyes, source };
 }
 
 function parseJsonLoose(text: string): Record<string, unknown> | null {
@@ -106,8 +110,9 @@ const SCHEMA = {
     facing: { type: "string", enum: [...FACINGS] },
     size: { type: "string", enum: Object.keys(SIZES) },
     greeting: { type: "string" },
+    has_eyes: { type: "boolean" },
   },
-  required: ["kind", "name", "behavior", "facing", "size", "greeting"],
+  required: ["kind", "name", "behavior", "facing", "size", "greeting", "has_eyes"],
 };
 
 /**
@@ -129,7 +134,8 @@ Reply with ONLY a JSON object with these fields:
 - "behavior": how it moves in a 3D world. "walker" for people, animals and creatures that walk; "hopper" for bunnies, frogs and bouncy things; "flyer" for birds, angels, stars, snowflakes, planes, fairies, dragons; "vehicle" for cars, trains, sleighs, boats; "still" for trees, houses, presents, flowers and other objects.
 - "facing": which way the subject faces in the picture: "left", "right" or "front".
 - "size": "tiny", "small", "medium", "large" or "huge" relative to a child (a mouse is tiny, a dog is small, a person is medium, a house or tree is large).
-- "greeting": one short, cheerful, kid-friendly thing it would say to the child who drew it, max 12 words, ${opts.holiday} themed.${opts.artist ? ` It may thank ${opts.artist} by name.` : ""}`;
+- "greeting": one short, cheerful, kid-friendly thing it would say to the child who drew it, max 12 words, ${opts.holiday} themed.${opts.artist ? ` It may thank ${opts.artist} by name.` : ""}
+- "has_eyes": true if the child already drew eyes on it (dots, circles or lines for eyes count), false if there are no drawn eyes.`;
 
   const dataUrl = `data:image/jpeg;base64,${toBase64(jpeg)}`;
 

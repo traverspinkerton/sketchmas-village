@@ -480,9 +480,9 @@ export function buildCartoonRig(
   outlineMesh.receiveShadow = false;
   bodyGroup.add(outlineMesh);
 
-  // --- Cartoon Eyes & Rosy Cheeks (living creatures only) ---
+  // --- Cartoon Eyes & Rosy Cheeks (living creatures without their own drawn eyes) ---
   const eyes: EyeUnit[] = [];
-  if (living) {
+  if (living && data.googlyEyes !== false) {
     if (data.facing === "front") {
       const { left, right, radius } = anatomy.frontEyes;
       const eL = makeEyeUnit(res, new THREE.Vector3(left.x, left.y, left.z + radius * 0.12), -0.08, radius, bodyLift);

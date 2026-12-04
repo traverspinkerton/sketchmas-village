@@ -9,7 +9,6 @@
  */
 import type * as THREE from "three";
 import { cheer, oops, pop, tap, wiggleSound } from "./audio.ts";
-import { speak } from "./voice.ts";
 
 const prefersReducedMotion = () =>
   typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
@@ -245,11 +244,8 @@ export class Celebration {
     this.banner = banner;
   }
 
-  trigger(name: string, opts?: { artist?: string; speakName?: boolean }): void {
+  trigger(name: string, opts?: { artist?: string }): void {
     cheer();
-    if (opts?.speakName !== false) {
-      speak(`Yay! Meet ${name}!`, { interrupt: true, pitch: 1.2, minGapMs: 0 });
-    }
 
     const by = opts?.artist ? ` <small>by ${esc(opts.artist)}</small>` : "";
     this.banner.innerHTML = `<span class="celebrate-icon" aria-hidden="true">🎉</span><span class="celebrate-text">Yay! Meet <b>${esc(name)}</b>!${by}</span><span class="celebrate-icon" aria-hidden="true">✨</span>`;

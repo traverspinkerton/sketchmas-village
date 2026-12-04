@@ -65,6 +65,8 @@ async function createCreation(request: Request, env: Env, world: string): Promis
 
   const hint = String(form.get("hint") ?? "").slice(0, 60);
   const artist = cleanName(form.get("artist"));
+  // "auto" adds googly eyes only when the drawing has none of its own; "off" never adds them.
+  const eyesChoice = form.get("eyes") === "off" ? "off" : "auto";
   const holiday = String(form.get("holiday") ?? "Christmas").replace(/[^\w ']/g, "").slice(0, 24) || "Christmas";
   const id = crypto.randomUUID();
 
@@ -88,6 +90,7 @@ async function createCreation(request: Request, env: Env, world: string): Promis
     z: num(form.get("z"), -60, 60, 0),
     aspect: num(form.get("aspect"), 0.1, 10, 1),
     createdAt: Date.now(),
+    googlyEyes: eyesChoice !== "off" && identity.hasEyes !== true,
   };
 
   const stub = env.WORLD.getByName(world);

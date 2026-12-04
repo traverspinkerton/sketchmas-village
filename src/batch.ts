@@ -31,6 +31,8 @@ export interface BatchItem {
   hint: string;
   /** Optional per-item artist name; empty means use the shared artist field. */
   artistOverride: string;
+  /** Per-item googly-eyes choice; undefined means use the batch-wide toggle. */
+  googlyEyes?: boolean;
   status: BatchItemStatus;
   error?: string;
   creation?: Creation;
@@ -301,7 +303,7 @@ export class BatchManager {
 
   updateItem(
     id: string,
-    patch: Partial<Pick<BatchItem, "threshold" | "erased" | "cutout" | "hint" | "artistOverride">>,
+    patch: Partial<Pick<BatchItem, "threshold" | "erased" | "cutout" | "hint" | "artistOverride" | "googlyEyes">>,
   ) {
     const item = this.getItem(id);
     if (!item) return;

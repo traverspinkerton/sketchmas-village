@@ -27,6 +27,11 @@ export interface Creation {
   /** Width / height of the cutout image. */
   aspect: number;
   createdAt: number;
+  /**
+   * Whether the character gets cartoon googly eyes. False when the child already
+   * drew eyes or chose "no googly eyes". Missing on older drawings, which means yes.
+   */
+  googlyEyes?: boolean;
 }
 
 export interface PlayerState {

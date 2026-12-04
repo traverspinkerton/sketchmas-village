@@ -136,7 +136,7 @@ export async function listCreations(world: string, key?: string | null): Promise
 
 export async function uploadCreation(
   world: string,
-  body: { image: Blob; preview: Blob; hint: string; artist: string; holiday: string; x: number; z: number; aspect: number },
+  body: { image: Blob; preview: Blob; hint: string; artist: string; holiday: string; x: number; z: number; aspect: number; eyes?: "auto" | "off" },
   key?: string | null,
 ): Promise<Creation> {
   const form = new FormData();
@@ -148,6 +148,7 @@ export async function uploadCreation(
   form.set("x", String(body.x));
   form.set("z", String(body.z));
   form.set("aspect", String(body.aspect));
+  form.set("eyes", body.eyes ?? "auto");
   const res = await fetch(`/api/worlds/${encodeURIComponent(world)}/creations`, {
     method: "POST",
     headers: authHeaders(world, key),
