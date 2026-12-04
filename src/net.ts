@@ -158,6 +158,33 @@ export async function uploadCreation(
   return ((await res.json()) as { creation: Creation }).creation;
 }
 
+/**
+ * Asks the server to "magic polish" a drawing: an image model redraws it as a
+ * cleaner, completed picture-book character on white. `image` is null when
+ * the model is unavailable.
+ */
+export async function polishDrawing(
+  world: string,
+  body: { preview: Blob; hint: string; holiday: string; aspect: number },
+  opts?: { key?: string | null; signal?: AbortSignal },
+): Promise<{ image: string | null; kind: string }> {
+  const form = new FormData();
+  form.set("preview", body.preview, "preview.jpg");
+  form.set("hint", body.hint);
+  form.set("holiday", body.holiday);
+  form.set("aspect", String(body.aspect));
+  // A fresh seed every call, so "Try again" draws a different version.
+  form.set("seed", String(Math.floor(Math.random() * 2 ** 31)));
+  const res = await fetch(`/api/worlds/${encodeURIComponent(world)}/polish`, {
+    method: "POST",
+    headers: authHeaders(world, opts?.key),
+    body: form,
+    signal: opts?.signal,
+  });
+  if (!res.ok) throw await readError(res, "Polish failed");
+  return (await res.json()) as { image: string | null; kind: string };
+}
+
 export async function deleteCreation(world: string, id: string, key?: string | null): Promise<void> {
   const res = await fetch(`/api/worlds/${encodeURIComponent(world)}/creations/${id}`, {
     method: "DELETE",

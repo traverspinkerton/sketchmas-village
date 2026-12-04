@@ -680,6 +680,20 @@ export function cutoutTexture(
     frontier = nextFrontier;
   }
 
+  // Ink pop: grey pencil/pen strokes become confident dark lines, while
+  // coloured crayon areas (high chroma) are left alone.
+  for (let i = 0; i < total; i++) {
+    const p = i * 4;
+    const r = d[p]! / 255, g = d[p + 1]! / 255, b = d[p + 2]! / 255;
+    const l = 0.299 * r + 0.587 * g + 0.114 * b;
+    if (l >= 0.62) continue;
+    const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+    const grey = Math.max(0, 1 - chroma * 3.2);
+    const k = 1 - grey * 0.5 * (1 - l / 0.62);
+    d[p] = r * k * 255;
+    d[p + 1] = g * k * 255;
+    d[p + 2] = b * k * 255;
+  }
   for (let i = 0; i < total; i++) d[i * 4 + 3] = 255;
   ctx.putImageData(img, 0, 0);
   const tex = new THREE.CanvasTexture(canvas);

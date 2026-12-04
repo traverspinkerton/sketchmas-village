@@ -14,7 +14,7 @@ import {
   saveScarf,
   SCARF_SWATCHES,
 } from "./characters.ts";
-import { Creatures } from "./creatures.ts";
+import { Creatures, loadImage } from "./creatures.ts";
 import { Capture } from "./capture.ts";
 import {
   AuthError,
@@ -25,6 +25,7 @@ import {
   listCreations,
   Live,
   uploadCreation,
+  polishDrawing,
 } from "./net.ts";
 import { boing, pop, sparkle, startMusic, stopMusic, tap } from "./audio.ts";
 import {
@@ -47,7 +48,7 @@ import {
   setupUnlockModal,
   wirePasswordToggles,
 } from "./village-ui.ts";
-import { encodeCutoutBlobs, type Cutout } from "./cutout.ts";
+import { cutoutFromPolished, encodeCutoutBlobs, type Cutout } from "./cutout.ts";
 import { allocateSpawnSpots } from "./batch.ts";
 import type { Details } from "./capture.ts";
 import { Sharing } from "./share.ts"; // [share]
@@ -415,14 +416,43 @@ async function bootVillage(world: string) {
     );
   }
 
+  /**
+   * Has the server's image model redraw the drawing as a cleaner, completed
+   * character, then cuts it out. Any failure (slow model, odd result) falls
+   * back to the child's original cutout by returning null.
+   */
+  async function magicPolish(cut: Cutout, hint: string): Promise<Cutout | null> {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 30_000);
+    try {
+      const preview = await new Promise<Blob>((res, rej) =>
+        cut.preview.toBlob((b) => (b ? res(b) : rej(new Error("encode failed"))), "image/jpeg", 0.9),
+      );
+      const result = await polishDrawing(world, { preview, hint, holiday: theme.holiday, aspect: cut.aspect }, { signal: ctrl.signal });
+      if (!result.image) return null;
+      const polished = cutoutFromPolished(await loadImage(result.image));
+      return polished;
+    } catch (err) {
+      console.warn("Magic polish skipped", err);
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async function submitDrawing(
     cut: Cutout,
     details: Details,
     options?: { spot?: { x: number; z: number }; quiet?: boolean },
   ): Promise<Creation> {
     const spot = options?.spot ?? spawnSpots(1)[0]!;
+    const hint = details.hint;
+    if (details.polish) {
+      // The namer then looks at the polished picture, which is also what comes to life.
+      cut = (await magicPolish(cut, hint)) ?? cut;
+    }
     const { image, preview } = await encodeCutoutBlobs(cut, MAX_IMAGE_BYTES);
-    const creation = await uploadCreation(world, { image, preview, hint: details.hint, artist: details.artist, holiday: theme.holiday, x: spot.x, z: spot.z, aspect: cut.aspect, eyes: details.googlyEyes ? "auto" : "off" });
+    const creation = await uploadCreation(world, { image, preview, hint, artist: details.artist, holiday: theme.holiday, x: spot.x, z: spot.z, aspect: cut.aspect, eyes: details.googlyEyes ? "auto" : "off" });
     addCreation(creation, true, cut.canvas);
     if (!options?.quiet) {
       // Turn to look at the newcomer.
@@ -439,6 +469,7 @@ async function bootVillage(world: string) {
 
   const capture = new Capture({
     onSubmit: submitDrawing,
+    polish: magicPolish,
     allocateSpots: (count) => spawnSpots(count),
     getWorldCount: () => creationsById.size,
     onToast: (html, ms) => toast(html, ms),

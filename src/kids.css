@@ -1107,3 +1107,32 @@ body.mode-locked .friend-finder {
     display: none;
   }
 }
+
+/* ---------- Magic polish: compare & choose ---------- */
+.sheet[data-step="polish"] .step-polish { display: block; text-align: center; }
+.polish-compare {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin: 14px 0 16px;
+}
+.polish-card {
+  margin: 0;
+  padding: 10px 10px 8px;
+  border-radius: 20px;
+  background: #fff;
+  border: 3px solid #e3e6f3;
+}
+.polish-card.is-magic {
+  border-color: #f4c74f;
+  box-shadow: 0 0 0 4px rgba(244, 199, 79, 0.22);
+}
+.polish-card canvas { display: block; width: 100%; height: auto; aspect-ratio: 1; }
+.polish-card figcaption { margin-top: 6px; font-weight: 800; font-size: 15px; color: var(--ink, #2a2c48); }
+.polish-actions { justify-content: center; flex-wrap: wrap; gap: 10px; }
+.polish-actions .big-btn { min-width: 180px; }
+@media (max-width: 480px) {
+  .polish-compare { gap: 8px; }
+  .polish-actions .ghost-btn { flex: 1 1 40%; }
+  .polish-actions .big-btn { flex: 1 1 100%; order: -1; }
+}

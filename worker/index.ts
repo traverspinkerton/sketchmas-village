@@ -8,7 +8,7 @@ import {
   WORLD_ID_RE,
   type Creation,
 } from "../src/shared.ts";
-import { identifyDrawing } from "./ai.ts";
+import { identifyDrawing, polishDrawing, quickKind } from "./ai.ts";
 import { extractToken } from "./world.ts";
 import { deleteShareCards, handleShare, uploadShareCard } from "./share.ts"; // [share]
 
@@ -98,6 +98,34 @@ async function createCreation(request: Request, env: Env, world: string): Promis
   await Promise.all(evicted.map((old) => env.DRAWINGS.delete(`${world}/${old}.png`)));
   await deleteShareCards(env, world, evicted); // [share] evicted drawings stop being public
   return json({ creation, ai: identity.source }, 201);
+}
+
+/**
+ * "Magic polish": redraws a drawing (JPEG preview on white) as a cleaner,
+ * completed picture-book character. The client cuts the result out and
+ * uploads it like any other drawing. Responds 200 with `{ image: null }`
+ * when the model is unavailable so the client keeps the original.
+ */
+async function polishCreation(request: Request, env: Env): Promise<Response> {
+  let form: FormData;
+  try {
+    form = await request.formData();
+  } catch {
+    return error(400, "Expected multipart form data.");
+  }
+  const jpeg = await fileBytes(form, "preview");
+  if (!jpeg || !startsWith(jpeg, JPEG_MAGIC)) return error(400, "preview must be a JPEG under 1.5 MB.");
+  const hint = String(form.get("hint") ?? "").replace(/[\u0000-\u001f<>]/g, "").trim().slice(0, 40);
+  const holiday = String(form.get("holiday") ?? "Christmas").replace(/[^\w ']/g, "").slice(0, 24) || "Christmas";
+  const aspect = num(form.get("aspect"), 0.1, 10, 1);
+  const kind = hint || (await quickKind(env.AI, jpeg));
+  const seedRaw = form.get("seed");
+  const seed = seedRaw === null ? undefined : Math.floor(num(seedRaw, 0, 2 ** 31 - 1, 0));
+  const polished = await polishDrawing(env.AI, jpeg, { kind, holiday, aspect, seed });
+  if (!polished) return json({ image: null, kind });
+  let binary = "";
+  for (let i = 0; i < polished.length; i += 0x8000) binary += String.fromCharCode(...polished.subarray(i, i + 0x8000));
+  return json({ image: `data:image/jpeg;base64,${btoa(binary)}`, kind });
 }
 
 export default {
@@ -202,6 +230,7 @@ export default {
     if (rest === "/creations" && method === "POST") {
       return createCreation(request, env, world);
     }
+    if (rest === "/polish" && method === "POST") return polishCreation(request, env);
     // [share] upload a share card; must sit behind the village's access check.
     if (rest === "/share-cards" && method === "POST") return uploadShareCard(request, env, world);
 

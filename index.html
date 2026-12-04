@@ -273,6 +273,10 @@
             <button id="eyes-toggle" class="eyes-toggle" type="button" aria-pressed="true">👀 Googly eyes: <b>On</b></button>
             <span class="eyes-note">Only added if your drawing doesn’t have eyes yet.</span>
           </div>
+          <div class="eyes-choice">
+            <button id="polish-toggle" class="eyes-toggle" type="button" aria-pressed="true">🪄 Magic polish: <b>On</b></button>
+            <span class="eyes-note">Tidies up lines and finishes your character. Turn off to keep it exactly as drawn.</span>
+          </div>
 
           <div id="review-single-actions" class="row review-kid-actions">
             <button id="retake" class="ghost-btn" aria-label="Try another photo">📷 Retake</button>
@@ -348,6 +352,10 @@
               <button id="batch-eyes-toggle" class="eyes-toggle" type="button" aria-pressed="true">👀 Googly eyes: <b>On</b></button>
               <span class="eyes-note">For all drawings without eyes. Tap a drawing to change just that one.</span>
             </div>
+            <div class="eyes-choice">
+              <button id="batch-polish-toggle" class="eyes-toggle" type="button" aria-pressed="true">🪄 Magic polish: <b>On</b></button>
+              <span class="eyes-note">Tidies up and finishes every drawing. Turn off to keep them exactly as drawn.</span>
+            </div>
           </div>
           <div id="batch-actions" class="row batch-actions">
             <button id="batch-camera" class="ghost-btn" type="button">Camera</button>
@@ -358,6 +366,25 @@
             <button id="batch-clear" class="ghost-btn" type="button" hidden>Clear</button>
             <button id="batch-walk" class="ghost-btn" type="button" hidden>Keep walking</button>
             <button id="bring-all" class="big-btn" type="button">Bring them all to life</button>
+          </div>
+        </div>
+
+        <div class="step step-polish">
+          <h3>🪄 Ta-da! Which one comes to life?</h3>
+          <div class="polish-compare">
+            <figure class="polish-card">
+              <canvas id="polish-mine" width="300" height="300" aria-label="Your drawing"></canvas>
+              <figcaption>✏️ Your drawing</figcaption>
+            </figure>
+            <figure class="polish-card is-magic">
+              <canvas id="polish-magic" width="300" height="300" aria-label="Magic version"></canvas>
+              <figcaption>🪄 Magic version</figcaption>
+            </figure>
+          </div>
+          <div class="row polish-actions">
+            <button id="polish-keep" class="ghost-btn" type="button">✏️ Keep mine</button>
+            <button id="polish-redo" class="ghost-btn" type="button">🔄 Try again</button>
+            <button id="polish-use" class="big-btn" type="button">✨ Use magic!</button>
           </div>
         </div>
 

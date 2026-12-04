@@ -13,6 +13,30 @@ export interface Details {
   artist: string;
   /** Add googly eyes if the drawing has none of its own (false = never add them). */
   googlyEyes: boolean;
+  /** Let the AI tidy up and complete the drawing before it comes to life. */
+  polish: boolean;
+}
+
+const POLISH_PREF_KEY = "magic-polish";
+function loadPolishPref(): boolean {
+  try {
+    return localStorage.getItem(POLISH_PREF_KEY) !== "off";
+  } catch {
+    return true;
+  }
+}
+function savePolishPref(on: boolean) {
+  try {
+    localStorage.setItem(POLISH_PREF_KEY, on ? "on" : "off");
+  } catch {}
+}
+function syncPolishToggles(on: boolean) {
+  for (const id of ["polish-toggle", "batch-polish-toggle"]) {
+    const btn = document.getElementById(id);
+    if (!btn) continue;
+    btn.setAttribute("aria-pressed", String(on));
+    btn.innerHTML = `🪄 Magic polish: <b>${on ? "On" : "Off"}</b>`;
+  }
 }
 
 const EYES_PREF_KEY = "googly-eyes";
@@ -43,6 +67,8 @@ export interface CaptureCallbacks {
   allocateSpots?: (count: number) => Array<{ x: number; z: number }>;
   getWorldCount?: () => number;
   onToast?: (html: string, ms?: number) => void;
+  /** Redraws a cutout with the AI "magic polish"; null if it didn't work out. */
+  polish?: (cutout: Cutout, hint: string) => Promise<Cutout | null>;
 }
 
 const MAX_UNDO = 20;
@@ -74,6 +100,10 @@ export class Capture {
   private reviewEyes = loadEyesPref();
   /** Batch-wide googly-eyes choice; items without their own choice follow it. */
   private batchEyes = loadEyesPref();
+  /** One shared "magic polish" choice for single drawings and batches. */
+  private polish = loadPolishPref();
+  /** Single-drawing flow: the choice being made on the compare step. */
+  private pending: { hint: string; artist: string; googlyEyes: boolean; polished: Cutout | null; run: number } | null = null;
   private guide = { x: 0, y: 0, s: 0 };
   private cover = { scale: 1, ox: 0, oy: 0 };
 
@@ -144,6 +174,18 @@ export class Capture {
       syncEyesToggle("batch-eyes-toggle", this.batchEyes);
     };
 
+    syncPolishToggles(this.polish);
+    for (const id of ["polish-toggle", "batch-polish-toggle"]) {
+      const btn = document.getElementById(id);
+      if (!btn) continue;
+      btn.onclick = () => {
+        tap();
+        this.polish = !this.polish;
+        savePolishPref(this.polish);
+        syncPolishToggles(this.polish);
+      };
+    }
+
     $("capture-close").onclick = () => {
       tap();
       this.close();
@@ -177,6 +219,20 @@ export class Capture {
     $("bring").onclick = () => {
       tap();
       void this.submitSingle();
+    };
+
+    $("polish-keep").onclick = () => {
+      tap();
+      if (this.cutout) void this.uploadSingle(this.cutout);
+    };
+    $("polish-use").onclick = () => {
+      tap();
+      const chosen = this.pending?.polished;
+      if (chosen) void this.uploadSingle(chosen);
+    };
+    $("polish-redo").onclick = () => {
+      tap();
+      void this.runPolish();
     };
 
     $("edit-cancel").onclick = () => this.closeItemEditor(false);
@@ -310,7 +366,7 @@ export class Capture {
     if (box) box.hidden = true;
   }
 
-  private showStep(step: "camera" | "review" | "batch" | "busy") {
+  private showStep(step: "camera" | "review" | "batch" | "busy" | "polish") {
     this.sheet.dataset.step = step;
     if (step === "camera") {
       this.clearError();
@@ -749,17 +805,67 @@ export class Capture {
     this.saveArtist(artist);
     const googlyEyes = this.reviewEyes;
     saveEyesPref(googlyEyes);
+    this.pending = { hint, artist, googlyEyes, polished: null, run: 0 };
+    if (this.polish && this.callbacks.polish) await this.runPolish();
+    else await this.uploadSingle(this.cutout);
+  }
+
+  /** Asks for a (new) magic version, then lets the child pick between the two. */
+  private async runPolish() {
+    const pending = this.pending;
+    const original = this.cutout;
+    if (!pending || !original || !this.callbacks.polish) return;
+    this.clearError();
+    const run = ++pending.run;
+    this.showBusy(
+      pending.polished ? "🔄 Trying another magic version…" : "🪄 Polishing your drawing…",
+      "The village elves are adding a little sparkle. Almost there!",
+    );
+    const polished = await this.callbacks.polish(original, pending.hint);
+    // Ignore stale results (sheet closed, drawing changed, or a newer try started).
+    if (this.pending !== pending || pending.run !== run || !this.isOpen || this.cutout !== original) return;
+    if (!polished) {
+      if (pending.polished) {
+        // Keep the previous magic version on screen.
+        this.showStep("polish");
+        this.showError("🪄 The magic wand needs a rest. Pick one of these, or tap Try again!");
+        return;
+      }
+      this.showStep("review");
+      this.showError(
+        "🪄 The magic polish fizzled this time. Tap Try again, or turn Magic polish off to use your drawing just as it is.",
+        () => void this.runPolish(),
+      );
+      return;
+    }
+    pending.polished = polished;
+    drawFit($<HTMLCanvasElement>("polish-mine"), original.canvas);
+    drawFit($<HTMLCanvasElement>("polish-magic"), polished.canvas);
+    this.showStep("polish");
+  }
+
+  private async uploadSingle(chosen: Cutout) {
+    const pending = this.pending;
+    if (!pending) return;
+    const fromCompare = this.sheet.dataset.step === "polish";
+    this.clearError();
     this.showBusy("✨ Sprinkling village magic…", "Your drawing is waking up right now!");
     try {
-      await this.callbacks.onSubmit(this.cutout, { hint, artist, googlyEyes });
+      await this.callbacks.onSubmit(chosen, {
+        hint: pending.hint,
+        artist: pending.artist,
+        googlyEyes: pending.googlyEyes,
+        polish: false, // already decided on the compare step (or polish is off)
+      });
+      this.pending = null;
       this.batch.clear();
       this.standaloneItemId = null;
       this.close();
     } catch (err) {
-      this.sheet.dataset.step = "review";
+      this.showStep(fromCompare ? "polish" : "review");
       this.showError(
         friendlyError(err, "🐧 Oh no, the magic wand wiggled! Your drawing is still safe right here — tap Try again!"),
-        () => void this.submitSingle(),
+        () => void this.uploadSingle(chosen),
       );
     }
   }
@@ -797,7 +903,7 @@ export class Capture {
         this.currentSpots[slotIndex] ??
         (this.callbacks.allocateSpots ? this.callbacks.allocateSpots(1)[0] : undefined);
       const googlyEyes = item.googlyEyes ?? this.batchEyes;
-      return this.callbacks.onSubmit(item.cutout, { hint: item.hint.trim(), artist, googlyEyes }, { spot, quiet: true });
+      return this.callbacks.onSubmit(item.cutout, { hint: item.hint.trim(), artist, googlyEyes, polish: this.polish }, { spot, quiet: true });
     };
   }
 
@@ -1259,4 +1365,19 @@ export class Capture {
     stroke.last = p;
     stroke.dirty = true;
   }
+}
+
+/** Draws a cutout centred and scaled to fit a square preview canvas. */
+function drawFit(canvas: HTMLCanvasElement, src: HTMLCanvasElement) {
+  const size = 300;
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  canvas.width = canvas.height = Math.round(size * dpr);
+  const ctx = canvas.getContext("2d")!;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, size, size);
+  const pad = 14;
+  const s = Math.min((size - pad * 2) / src.width, (size - pad * 2) / src.height);
+  const w = src.width * s, h = src.height * s;
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(src, (size - w) / 2, (size - h) / 2, w, h);
 }

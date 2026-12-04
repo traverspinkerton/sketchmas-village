@@ -181,3 +181,81 @@ Reply with ONLY a JSON object with these fields:
 
   return fallback(opts.hint, opts.artist);
 }
+
+// ---------------------------------------------------------------------------
+// Magic polish: an image-editing model redraws the child's drawing as a
+// cleaner, completed, picture-book character while keeping their idea.
+
+const POLISH_MODEL = "@cf/black-forest-labs/flux-2-klein-9b";
+
+/** Quick 1-3 word guess at what a drawing shows, used to steer the polish. */
+export async function quickKind(ai: Ai, jpeg: Uint8Array): Promise<string> {
+  try {
+    const result = (await ai.run(VISION_MODEL as keyof AiModels, {
+      messages: [
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "In 1 to 3 lowercase words, what does this child's drawing show? Reply with only the words." },
+            { type: "image_url", image_url: { url: `data:image/jpeg;base64,${toBase64(jpeg)}` } },
+          ],
+        },
+      ],
+      max_tokens: 12,
+      temperature: 0.2,
+    } as never)) as { response?: unknown };
+    return clean(result?.response, 40).toLowerCase().replace(/[.!"]+/g, "").replace(/^(a|an|the)\s+/, "");
+  } catch (err) {
+    console.warn("quick kind failed", String(err));
+    return "";
+  }
+}
+
+function polishPrompt(kind: string, holiday: string): string {
+  const subject = kind ? `of a ${kind}` : "";
+  return `Redraw this child's drawing ${subject} as a polished, adorable cartoon character for a cozy ${holiday} children's picture book.
+Keep the child's idea: the same subject, pose, overall silhouette, proportions and the colors they chose.
+Clean up wobbly lines, complete anything unfinished, and make it one whole connected character (attach floating parts, e.g. join a head to its body with a neck).
+If it is a person, animal or creature, give it a cute friendly face with eyes.
+Style: bold thick dark outlines, bright saturated flat colors, simple soft cel shading.
+Exactly one character, full body, centered, filling most of the frame, on a plain pure white background. No text, no ground, no shadow, no scenery.`;
+}
+
+/** Output size matching the drawing's aspect: long side 512, multiples of 16. */
+function polishSize(aspect: number): { width: number; height: number } {
+  const a = Math.min(2, Math.max(0.5, aspect || 1));
+  const round16 = (n: number) => Math.max(256, Math.round(n / 16) * 16);
+  return a >= 1 ? { width: 512, height: round16(512 / a) } : { width: round16(512 * a), height: 512 };
+}
+
+/**
+ * Returns the polished drawing as JPEG bytes on white, or null if the model
+ * failed. Never throws.
+ */
+export async function polishDrawing(
+  ai: Ai,
+  jpeg: Uint8Array,
+  opts: { kind: string; holiday: string; aspect: number; seed?: number },
+): Promise<Uint8Array | null> {
+  try {
+    const { width, height } = polishSize(opts.aspect);
+    const form = new FormData();
+    form.append("prompt", polishPrompt(opts.kind, opts.holiday));
+    form.append("input_image_0", new Blob([jpeg], { type: "image/jpeg" }), "drawing.jpg");
+    form.append("width", String(width));
+    form.append("height", String(height));
+    if (opts.seed !== undefined) form.append("seed", String(opts.seed));
+    const req = new Response(form);
+    const result = (await ai.run(POLISH_MODEL as keyof AiModels, {
+      multipart: { body: req.body, contentType: req.headers.get("content-type") ?? "multipart/form-data" },
+    } as never)) as { image?: string };
+    if (!result?.image) return null;
+    const bin = atob(result.image);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  } catch (err) {
+    console.warn("polish model failed", String(err));
+    return null;
+  }
+}

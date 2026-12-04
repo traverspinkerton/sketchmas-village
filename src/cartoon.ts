@@ -76,6 +76,7 @@ const TOY_PALETTE: ReadonlyArray<{ hex: string; rgb: [number, number, number] }>
 interface SharedCartoonResources {
   toonGradient: THREE.DataTexture;
   outlineMat: THREE.MeshBasicMaterial;
+  bodyOutlineMat: THREE.MeshBasicMaterial;
   sphereGeo: THREE.SphereGeometry;
   lowSphereGeo: THREE.SphereGeometry;
   eyeBaseGeo: THREE.BufferGeometry;
@@ -195,10 +196,36 @@ function makeOutlineMaterial(): THREE.MeshBasicMaterial {
   return mat;
 }
 
+/**
+ * Bold ink outline for drawing bodies. Unlike the thin rim used on eyes, it
+ * grows with camera distance so characters keep a crisp, picture-book
+ * silhouette against the scenery instead of fading into it.
+ */
+function makeBodyOutlineMaterial(): THREE.MeshBasicMaterial {
+  const mat = new THREE.MeshBasicMaterial({
+    color: "#17111f",
+    side: THREE.BackSide,
+  });
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader.replace(
+      "#include <project_vertex>",
+      `vec4 mvPosition = modelViewMatrix * vec4( transformed, 1.0 );
+      vec3 inkN = normalize( normalMatrix * normal );
+      // ~3cm up close, thickening with distance (capped) so it reads on screen.
+      float inkW = clamp( 0.026 + 0.0042 * -mvPosition.z, 0.026, 0.11 );
+      mvPosition.xyz += inkN * inkW;
+      gl_Position = projectionMatrix * mvPosition;`,
+    );
+  };
+  mat.customProgramCacheKey = () => "sketch-cartoon-body-outline-v2";
+  return mat;
+}
+
 function getShared(): SharedCartoonResources {
   if (shared) return shared;
   const toonGradient = makeSoftToonGradient();
   const outlineMat = makeOutlineMaterial();
+  const bodyOutlineMat = makeBodyOutlineMaterial();
   const sphereGeo = new THREE.SphereGeometry(1, 10, 8);
   const lowSphereGeo = new THREE.SphereGeometry(1, 7, 5);
 
@@ -278,6 +305,7 @@ function getShared(): SharedCartoonResources {
   shared = {
     toonGradient,
     outlineMat,
+    bodyOutlineMat,
     sphereGeo,
     lowSphereGeo,
     eyeBaseGeo,
@@ -365,10 +393,17 @@ export function createCartoonBodyMaterial(tex: THREE.Texture): THREE.MeshToonMat
         outgoingLight += diffuseColor.rgb * (0.14 + uWrapStrength * 0.16)
           + rimTint * cartoonRim * rimBoost
           + rimTint * fuzzRim * uRimStrength * 0.16 * uStyleAmount;
+        // Drawings are the stars: lean toward their true (unlit) colours so
+        // they stay bright whatever the sky/theme, then punch up saturation
+        // and keep highlights under the bloom threshold so whites never glow.
+        outgoingLight = mix( outgoingLight, diffuseColor.rgb * 1.04, 0.3 );
+        float popL = dot( outgoingLight, vec3( 0.299, 0.587, 0.114 ) );
+        outgoingLight = max( mix( vec3( popL ), outgoingLight, 1.16 ), vec3( 0.0 ) );
+        outgoingLight = min( outgoingLight, vec3( 1.22 ) );
         #include <opaque_fragment>`,
       );
   };
-  mat.customProgramCacheKey = () => "sketch-cartoon-body-plush-v3";
+  mat.customProgramCacheKey = () => "sketch-cartoon-body-plush-v4";
   return mat;
 }
 
@@ -537,7 +572,7 @@ export function buildCartoonRig(
   bodyGroup.add(bodyMesh);
 
   // Inverted-hull ink outline sharing the body's exact BufferGeometry.
-  const outlineMesh = new THREE.Mesh(geometry, res.outlineMat);
+  const outlineMesh = new THREE.Mesh(geometry, res.bodyOutlineMat);
   outlineMesh.castShadow = false;
   outlineMesh.receiveShadow = false;
   bodyGroup.add(outlineMesh);

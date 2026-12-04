@@ -1115,3 +1115,97 @@ export async function encodeCutoutBlobs(
 
   return { image, preview };
 }
+
+/**
+ * Cuts a clean, AI-polished drawing (bold outlines on a plain white
+ * background) out of its background: flood-fills near-white pixels inward
+ * from the border, so white areas *inside* the character (eyes, snowman
+ * bellies) survive. Returns null if nothing sensible is left.
+ */
+export function cutoutFromPolished(src: CanvasImageSource & { width: number; height: number }): Cutout | null {
+  const scale = Math.min(1, 512 / Math.max(src.width, src.height));
+  const w = Math.max(1, Math.round(src.width * scale));
+  const h = Math.max(1, Math.round(src.height * scale));
+  const c = document.createElement("canvas");
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext("2d", { willReadFrequently: true })!;
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(src, 0, 0, w, h);
+  const img = ctx.getImageData(0, 0, w, h);
+  const d = img.data;
+  const n = w * h;
+
+  // Background = bright and nearly colourless (JPEG noise tolerant).
+  const isPaper = (i: number) => {
+    const r = d[i * 4]!, g = d[i * 4 + 1]!, b = d[i * 4 + 2]!;
+    return Math.min(r, g, b) > 226 && Math.max(r, g, b) - Math.min(r, g, b) < 26;
+  };
+  const bg = new Uint8Array(n);
+  const stack: number[] = [];
+  const seed = (i: number) => {
+    if (!bg[i] && isPaper(i)) {
+      bg[i] = 1;
+      stack.push(i);
+    }
+  };
+  for (let x = 0; x < w; x++) { seed(x); seed((h - 1) * w + x); }
+  for (let y = 0; y < h; y++) { seed(y * w); seed(y * w + w - 1); }
+  while (stack.length) {
+    const i = stack.pop()!;
+    const x = i % w, y = (i - x) / w;
+    if (x > 0) seed(i - 1);
+    if (x < w - 1) seed(i + 1);
+    if (y > 0) seed(i - w);
+    if (y < h - 1) seed(i + w);
+  }
+
+  const obj = new Uint8Array(n);
+  for (let i = 0; i < n; i++) obj[i] = bg[i] ? 0 : 1;
+  const { mask, largest } = keepMainComponents(obj, w, h, 0.03);
+  if (largest < n * 0.02) return null;
+
+  // Soft 1px anti-aliased edge.
+  const f = new Float32Array(n);
+  for (let i = 0; i < n; i++) f[i] = mask[i]!;
+  const blurred = boxBlur(f, w, h, 1);
+  let minX = w, minY = h, maxX = -1, maxY = -1, coverageCount = 0;
+  const out = ctx.createImageData(w, h);
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      const a = Math.min(1, Math.max(0, (blurred[i]! - 0.25) / 0.5));
+      if (a > 0.5) coverageCount++;
+      if (a > 0.02) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+      const o = i * 4;
+      out.data[o] = d[o]!;
+      out.data[o + 1] = d[o + 1]!;
+      out.data[o + 2] = d[o + 2]!;
+      out.data[o + 3] = Math.round(a * 255);
+    }
+  if (maxX < 0) return null;
+  // A "character" filling the whole frame means the model ignored the white background.
+  if (coverageCount > n * 0.9) return null;
+  ctx.putImageData(out, 0, 0);
+
+  const pad = 3;
+  minX = Math.max(0, minX - pad); minY = Math.max(0, minY - pad);
+  maxX = Math.min(w - 1, maxX + pad); maxY = Math.min(h - 1, maxY + pad);
+  const cw = maxX - minX + 1, ch = maxY - minY + 1;
+  const full = document.createElement("canvas");
+  full.width = cw;
+  full.height = ch;
+  full.getContext("2d")!.drawImage(c, minX, minY, cw, ch, 0, 0, cw, ch);
+  return {
+    canvas: scaleCanvas(full, 512),
+    preview: scaleCanvas(full, 384, "#ffffff"),
+    aspect: cw / ch,
+    coverage: coverageCount / n,
+    crop: { x: minX, y: minY, w: cw, h: ch },
+  };
+}
