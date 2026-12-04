@@ -732,6 +732,7 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
   );
   sky.renderOrder = -1;
   sky.frustumCulled = false;
+  sky.name = "sky"; // follows the player (native assets look it up by name)
   scene.add(sky);
   const fogNear = 46, fogFar = 152;
   scene.fog = new THREE.Fog(theme.fog, fogNear, fogFar);
@@ -1092,9 +1093,11 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
       starGeo.center();
       const star = new THREE.Mesh(starGeo, new THREE.MeshStandardMaterial({ color: "#ffe066", emissive: "#ffbe26", emissiveIntensity: 2.5, roughness: 0.25, metalness: 0.35 }));
       star.position.y = 11.5;
+      star.name = "treeStar"; // spun by an animator below
       center.add(star);
       const starGlow = glowSprite("#ffe082", 6.2, 0.72);
       starGlow.position.y = 11.5;
+      starGlow.name = "treeStarGlow";
       center.add(starGlow);
       animators.push((t) => {
         star.rotation.y = t * 0.8;

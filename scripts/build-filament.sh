@@ -1,22 +1,25 @@
 #!/usr/bin/env bash
-# Compiles filament/materials/*.mat into public/filament/*.filamat for the
-# WebGL build and copies the matching Filament web runtime next to them.
+# Compiles filament/materials/*.mat for every app from the same sources:
+#
+#   web      -> public/filament/*.filamat (+ filament.js/.wasm runtime)   matc -a opengl
+#   ios      -> shared/materials/ios/*.filamat                              matc -a metal
+#   android  -> shared/materials/android/*.filamat                          matc -a vulkan -a opengl
 #
 # The Filament tools are downloaded once into .filament/ (git-ignored).
-# The runtime (filament.js/.wasm) and matc MUST come from the same release,
-# otherwise Filament refuses to load the compiled materials.
+# The runtime and matc MUST come from the same release (FILAMENT_VERSION),
+# otherwise Filament refuses to load the compiled materials. Native apps must
+# link the same Filament version.
 #
-#   ./scripts/build-filament.sh          # compile for web (opengl)
-#
-# Native targets later reuse the same .mat sources with
-#   matc -a metal -p mobile   (iOS)      matc -a vulkan -a opengl -p mobile (Android)
+#   ./scripts/build-filament.sh            # all targets
+#   ./scripts/build-filament.sh ios        # one target (web | ios | android)
 set -euo pipefail
 
 FILAMENT_VERSION="v1.81.1"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TOOLS="$ROOT/.filament/$FILAMENT_VERSION"
-OUT="$ROOT/public/filament"
 SRC="$ROOT/filament/materials"
+TARGETS=("$@")
+[ ${#TARGETS[@]} -eq 0 ] && TARGETS=(web ios android)
 
 case "$(uname -s)" in
   Darwin) HOST_PKG="filament-$FILAMENT_VERSION-mac.tgz" ;;
@@ -43,26 +46,38 @@ if [ ! -f "$TOOLS/web/filament.wasm" ]; then
 fi
 
 MATC="$TOOLS/host/filament/bin/matc"
-mkdir -p "$OUT"
-cp "$TOOLS/web/filament.js" "$TOOLS/web/filament.wasm" "$OUT/"
 
-compile() { # <source.mat> <output name> [extra matc args...]
-  local src="$1" name="$2"
-  shift 2
-  echo "  matc $(basename "$src") -> $name.filamat"
-  "$MATC" -a opengl -p mobile "$@" -o "$OUT/$name.filamat" "$src"
+build_target() { # <web|ios|android>
+  local target="$1" out api
+  case "$target" in
+    web) out="$ROOT/public/filament"; api=(-a opengl) ;;
+    ios) out="$ROOT/shared/materials/ios"; api=(-a metal) ;;
+    android) out="$ROOT/shared/materials/android"; api=(-a vulkan -a opengl) ;;
+    *) echo "Unknown target: $target (web | ios | android)" >&2; exit 1 ;;
+  esac
+  mkdir -p "$out"
+  [ "$target" = web ] && cp "$TOOLS/web/filament.js" "$TOOLS/web/filament.wasm" "$out/"
+
+  compile() { # <source.mat> <output name> [extra matc args...]
+    local src="$1" name="$2"
+    shift 2
+    echo "  [$target] matc $(basename "$src") -> $name.filamat"
+    "$MATC" "${api[@]}" -p mobile "$@" -o "$out/$name.filamat" "$src"
+  }
+
+  compile "$SRC/sv_clay.mat" sv_clay
+  compile "$SRC/sv_unlit.mat" sv_unlit_opaque -TBLENDING=opaque
+  compile "$SRC/sv_unlit.mat" sv_unlit_transparent -TBLENDING=transparent
+  compile "$SRC/sv_unlit.mat" sv_unlit_add -TBLENDING=add
+  compile "$SRC/sv_billboard.mat" sv_billboard_transparent -TBLENDING=transparent
+  compile "$SRC/sv_billboard.mat" sv_billboard_add -TBLENDING=add
+  compile "$SRC/sv_sky.mat" sv_sky
+  compile "$SRC/sv_pond.mat" sv_pond
+  compile "$SRC/sv_post_bloom.mat" sv_post_bloom
+  compile "$SRC/sv_post_final.mat" sv_post_final
+  compile "$SRC/sv_post_fxaa.mat" sv_post_fxaa
+  echo "Done -> $out"
 }
 
 echo "Compiling Filament materials ($FILAMENT_VERSION) ..."
-compile "$SRC/sv_clay.mat" sv_clay
-compile "$SRC/sv_unlit.mat" sv_unlit_opaque -TBLENDING=opaque
-compile "$SRC/sv_unlit.mat" sv_unlit_transparent -TBLENDING=transparent
-compile "$SRC/sv_unlit.mat" sv_unlit_add -TBLENDING=add
-compile "$SRC/sv_billboard.mat" sv_billboard_transparent -TBLENDING=transparent
-compile "$SRC/sv_billboard.mat" sv_billboard_add -TBLENDING=add
-compile "$SRC/sv_sky.mat" sv_sky
-compile "$SRC/sv_pond.mat" sv_pond
-compile "$SRC/sv_post_bloom.mat" sv_post_bloom
-compile "$SRC/sv_post_final.mat" sv_post_final
-compile "$SRC/sv_post_fxaa.mat" sv_post_fxaa
-echo "Done -> $OUT"
+for t in "${TARGETS[@]}"; do build_target "$t"; done

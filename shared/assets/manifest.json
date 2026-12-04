@@ -1,0 +1,190 @@
+{
+  "generatedBy": "src/filament/export-assets.ts (open /?exportAssets with pnpm dev running)",
+  "filamentVersion": "v1.81.1",
+  "themes": [
+    "themes/christmas.json",
+    "themes/winter.json",
+    "themes/spring.json",
+    "themes/summer.json",
+    "themes/autumn.json",
+    "themes/halloween.json"
+  ],
+  "characters": [
+    "penguin",
+    "bunny",
+    "bear",
+    "fox",
+    "cat",
+    "frog"
+  ],
+  "scarfSwatches": [
+    {
+      "hex": "#e63946",
+      "label": "Berry Red"
+    },
+    {
+      "hex": "#ff9f1c",
+      "label": "Sunny Orange"
+    },
+    {
+      "hex": "#ffbe0b",
+      "label": "Buttercup"
+    },
+    {
+      "hex": "#2a9d8f",
+      "label": "Pine Teal"
+    },
+    {
+      "hex": "#3a86ff",
+      "label": "Sky Blue"
+    },
+    {
+      "hex": "#8e5cd9",
+      "label": "Grape Purple"
+    },
+    {
+      "hex": "#ff70a6",
+      "label": "Bubblegum Pink"
+    },
+    {
+      "hex": "#06d6a0",
+      "label": "Mint Green"
+    }
+  ],
+  "styles": [
+    {
+      "id": "storybook",
+      "label": "Storybook",
+      "emoji": "📖",
+      "tagline": "Hand-inked picture-book · gouache · watercolor paper"
+    },
+    {
+      "id": "diorama",
+      "label": "Diorama",
+      "emoji": "✨",
+      "tagline": "Miniature toy village · bloom · tilt-shift"
+    },
+    {
+      "id": "plush",
+      "label": "Plush Clay",
+      "emoji": "🧸",
+      "tagline": "Tactile felt & claymation · cozy soft rim"
+    },
+    {
+      "id": "classic",
+      "label": "Classic",
+      "emoji": "❄️",
+      "tagline": "Original crisp low-poly look"
+    }
+  ],
+  "presets": {
+    "storybook": {
+      "styleAmount": 1,
+      "rimStrength": 0.26,
+      "grainStrength": 0.095,
+      "aoStrength": 0.34,
+      "wrapStrength": 0.24,
+      "windStrength": 0.9,
+      "gouacheStrength": 0.92,
+      "hatchStrength": 0.62,
+      "envIntensity": 0.16,
+      "exposure": 1.09,
+      "usePost": true,
+      "bloomStrength": 0.22,
+      "bloomRadius": 0.52,
+      "bloomThreshold": 1.38,
+      "inkStrength": 0.82,
+      "inkThickness": 1.25,
+      "inkDetailStrength": 0.34,
+      "tiltShiftStrength": 0.3,
+      "tiltShiftFocusY": 0.48,
+      "tiltShiftBand": 0.32,
+      "vignetteStrength": 0.26,
+      "paperGrain": 0.058,
+      "saturation": 1.12,
+      "warmth": 0.92,
+      "shadowLift": 0.032
+    },
+    "diorama": {
+      "styleAmount": 1,
+      "rimStrength": 0.28,
+      "grainStrength": 0.04,
+      "aoStrength": 0.32,
+      "wrapStrength": 0.16,
+      "windStrength": 1,
+      "gouacheStrength": 0,
+      "hatchStrength": 0,
+      "envIntensity": 0.22,
+      "exposure": 1.08,
+      "usePost": true,
+      "bloomStrength": 0.24,
+      "bloomRadius": 0.42,
+      "bloomThreshold": 1.38,
+      "inkStrength": 0,
+      "inkThickness": 1,
+      "inkDetailStrength": 0,
+      "tiltShiftStrength": 0.9,
+      "tiltShiftFocusY": 0.47,
+      "tiltShiftBand": 0.26,
+      "vignetteStrength": 0.18,
+      "paperGrain": 0,
+      "saturation": 1.12,
+      "warmth": 0.55,
+      "shadowLift": 0.018
+    },
+    "plush": {
+      "styleAmount": 1,
+      "rimStrength": 0.44,
+      "grainStrength": 0.09,
+      "aoStrength": 0.4,
+      "wrapStrength": 0.24,
+      "windStrength": 0.65,
+      "gouacheStrength": 0,
+      "hatchStrength": 0,
+      "envIntensity": 0.26,
+      "exposure": 1.06,
+      "usePost": true,
+      "bloomStrength": 0.2,
+      "bloomRadius": 0.38,
+      "bloomThreshold": 1.4,
+      "inkStrength": 0,
+      "inkThickness": 1,
+      "inkDetailStrength": 0,
+      "tiltShiftStrength": 1.05,
+      "tiltShiftFocusY": 0.46,
+      "tiltShiftBand": 0.24,
+      "vignetteStrength": 0.22,
+      "paperGrain": 0.014,
+      "saturation": 1.16,
+      "warmth": 0.6,
+      "shadowLift": 0.02
+    },
+    "classic": {
+      "styleAmount": 0,
+      "rimStrength": 0,
+      "grainStrength": 0,
+      "aoStrength": 0,
+      "wrapStrength": 0,
+      "windStrength": 0,
+      "gouacheStrength": 0,
+      "hatchStrength": 0,
+      "envIntensity": 0,
+      "exposure": 1.18,
+      "usePost": false,
+      "bloomStrength": 0,
+      "bloomRadius": 0,
+      "bloomThreshold": 2,
+      "inkStrength": 0,
+      "inkThickness": 1,
+      "inkDetailStrength": 0,
+      "tiltShiftStrength": 0,
+      "tiltShiftFocusY": 0.5,
+      "tiltShiftBand": 0.5,
+      "vignetteStrength": 0,
+      "paperGrain": 0,
+      "saturation": 1,
+      "warmth": 0,
+      "shadowLift": 0
+    }
+  }
+}

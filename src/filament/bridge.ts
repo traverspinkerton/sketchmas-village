@@ -64,6 +64,53 @@ interface ObjRec {
   seen: number;
 }
 
+/** A material parameter as last set on a Filament material instance (recorded for asset export). */
+export type ExportParam =
+  | { type: "float"; value: number }
+  | { type: "float2" | "float3" | "float4"; value: number[] }
+  | { type: "texture"; image: HTMLCanvasElement | null; srgb: boolean };
+
+/** Raster state the bridge set explicitly; missing fields keep the .mat file's defaults. */
+export interface ExportRaster {
+  culling?: "none" | "front" | "back";
+  depthWrite?: boolean;
+  depthCulling?: boolean;
+  polygonOffset?: [number, number];
+}
+
+export interface ExportPrimitive {
+  material: MaterialName;
+  params: Record<string, ExportParam>;
+  raster: ExportRaster;
+  geo: GeoData;
+  /** Lit (sv_clay) primitives need tangent frames built from `geo.normals`. */
+  lit: boolean;
+  castShadows: boolean;
+  receiveShadows: boolean;
+  culling: boolean;
+  priority: number;
+  box: { center: number[]; halfExtent: number[] };
+  extraAttributes?: Record<string, Float32Array>;
+  /**
+   * InstancedMesh: `geo` is the single base mesh and these are the per-instance
+   * matrices (column-major mat4s) and linear RGB colours to bake at load time.
+   */
+  instances?: { matrices: Float32Array; colors: Float32Array | null };
+}
+
+export interface ExportNode {
+  name: string;
+  /** Column-major local matrix (relative to the parent node). */
+  matrix: number[];
+  children: number[];
+  primitive?: ExportPrimitive;
+}
+
+interface Tracked {
+  params: Record<string, ExportParam>;
+  raster: ExportRaster;
+}
+
 interface PostPass {
   view: F;
   scene: F;
@@ -86,7 +133,7 @@ const LAYOUT = {
 // ---------------------------------------------------------------------------
 // Geometry conversion (three.js BufferGeometry -> flat typed arrays)
 
-interface GeoData {
+export interface GeoData {
   positions: Float32Array;
   normals: Float32Array | null;
   colors: Float32Array;
@@ -338,6 +385,8 @@ export interface FilamentGraphics extends GraphicsPipeline {
    * share cards. Resolves null if no frame is drawn within a second.
    */
   capture(maxW?: number): Promise<HTMLCanvasElement | null>;
+  /** The live bridge once Filament has loaded (used by the native asset exporter). */
+  readonly bridge: Bridge | null;
 }
 
 export function createFilamentGraphics(opts: FilamentGraphicsOptions): FilamentGraphics {
@@ -392,6 +441,9 @@ export function createFilamentGraphics(opts: FilamentGraphicsOptions): FilamentG
     },
     get error() {
       return error;
+    },
+    get bridge() {
+      return bridge;
     },
     setStyle: (s: GraphicsStyle, persist?: boolean) => three.setStyle(s, persist),
     cycleStyle: () => three.cycleStyle(),
@@ -455,7 +507,7 @@ export function createFilamentGraphics(opts: FilamentGraphicsOptions): FilamentG
 // ---------------------------------------------------------------------------
 // Bridge
 
-class Bridge {
+export class Bridge {
   private engine: F;
   private swapChain: F;
   private renderer: F;
@@ -490,6 +542,8 @@ class Bridge {
   private dpr = 1;
 
   // Static per-theme values pushed into every lit/unlit material instance.
+  private tracked = new WeakMap<object, Tracked>();
+  private textureSources = new WeakMap<object, { canvas: HTMLCanvasElement; srgb: boolean }>();
   private themeVals: {
     fogColor: number[];
     hemiSky: number[];
@@ -829,6 +883,7 @@ class Bridge {
     }
     if (cached) this.engine.destroyTexture(cached.tex);
     this.textures.set(tex, { tex: ftex, version: tex.version });
+    this.textureSources.set(ftex, { canvas: src, srgb });
     return ftex;
   }
 
@@ -884,7 +939,7 @@ class Bridge {
     // ---- Custom ShaderMaterials from world.ts ------------------------------
     if (sm.isShaderMaterial && !(sm as THREE.RawShaderMaterial).isRawShaderMaterial) {
       if (u.uStarAmt) {
-        const mi = this.materials.get("sv_sky")!.createInstance();
+        const mi = this.instance("sv_sky");
         const col = (k: string) => {
           const c = u[k]!.value as THREE.Color;
           return [c.r, c.g, c.b];
@@ -899,7 +954,7 @@ class Bridge {
         return { name: "sv_sky", mi, update: () => {}, textureVersion: 0 };
       }
       if (u.uFrozen) {
-        const mi = this.materials.get("sv_pond")!.createInstance();
+        const mi = this.instance("sv_pond");
         const col = (k: string) => {
           const c = u[k]!.value as THREE.Color;
           return [c.r, c.g, c.b];
@@ -934,7 +989,7 @@ class Bridge {
         return null;
       }
       const name = (blend === "add" ? "sv_billboard_add" : "sv_billboard_transparent") as MaterialName;
-      const mi = this.materials.get(name)!.createInstance();
+      const mi = this.instance(name);
       setInt(mi, "kind", kind);
       mi.setTextureParameter("map", this.texture(u.uMap?.value as THREE.Texture), this.linearSampler);
       const col = u.uColor?.value as THREE.Color | undefined;
@@ -967,7 +1022,7 @@ class Bridge {
       const pm = m as THREE.PointsMaterial & THREE.SpriteMaterial;
       const blend = this.blendOf(m) === "add" ? "add" : "transparent";
       const name = (blend === "add" ? "sv_billboard_add" : "sv_billboard_transparent") as MaterialName;
-      const mi = this.materials.get(name)!.createInstance();
+      const mi = this.instance(name);
       setInt(mi, "kind", isSprite ? 0 : 5);
       mi.setTextureParameter("map", this.texture(pm.map), this.linearSampler);
       mi.setFloatParameter("useFog", pm.fog && this.scene.fog ? 1 : 0);
@@ -1002,7 +1057,7 @@ class Bridge {
       const bm = m as THREE.MeshBasicMaterial;
       const blend = this.blendOf(m);
       const name = `sv_unlit_${blend}` as MaterialName;
-      const mi = this.materials.get(name)!.createInstance();
+      const mi = this.instance(name);
       this.applyRaster(mi, m);
       setInt(mi, "outlineMode", key === "sketch-cartoon-outline-v1" ? 1 : key === "sketch-cartoon-body-outline-v2" ? 2 : 0);
       mi.setTextureParameter("map", this.texture(bm.map), this.linearSampler);
@@ -1040,7 +1095,7 @@ class Bridge {
     else if (lit.isMeshLambertMaterial || (m as THREE.MeshPhongMaterial).isMeshPhongMaterial) kind = 6;
     if (m.transparent) this.warn(`lit-transparent-${m.uuid}`, `transparent lit material rendered opaque (${m.type})`);
 
-    const mi = this.materials.get("sv_clay")!.createInstance();
+    const mi = this.instance("sv_clay");
     this.applyRaster(mi, m);
     setInt(mi, "kind", kind);
     setInt(mi, "aoMode", clay ? (clay.aoMode === "local" ? 0 : clay.aoMode === "world" ? 1 : 2) : 2);
@@ -1089,6 +1144,104 @@ class Bridge {
         }
       },
     };
+  }
+
+  /** Creates a material instance that remembers its parameters, so scenes can be exported for the native apps. */
+  private instance(name: MaterialName): F {
+    const mi = this.materials.get(name)!.createInstance();
+    const t: Tracked = { params: {}, raster: {} };
+    this.tracked.set(mi, t);
+    const wrap = (method: string, record: (...a: F[]) => void) => {
+      const orig = mi[method] as (...a: F[]) => unknown;
+      mi[method] = (...a: F[]) => {
+        record(...a);
+        return orig.apply(mi, a);
+      };
+    };
+    wrap("setFloatParameter", (n: string, v: number) => (t.params[n] = { type: "float", value: v }));
+    wrap("setFloat2Parameter", (n: string, v: number[]) => (t.params[n] = { type: "float2", value: Array.from(v) }));
+    wrap("setFloat3Parameter", (n: string, v: number[]) => (t.params[n] = { type: "float3", value: Array.from(v) }));
+    wrap("setFloat4Parameter", (n: string, v: number[]) => (t.params[n] = { type: "float4", value: Array.from(v) }));
+    wrap("setTextureParameter", (n: string, tex: F) => {
+      const src = this.textureSources.get(tex);
+      t.params[n] = { type: "texture", image: src?.canvas ?? null, srgb: src?.srgb ?? false };
+    });
+    const CM = this.F.CullingMode;
+    wrap("setCullingMode", (m: F) => (t.raster.culling = m === CM.NONE ? "none" : m === CM.FRONT ? "front" : "back"));
+    wrap("setDepthWrite", (v: boolean) => (t.raster.depthWrite = v));
+    wrap("setDepthCulling", (v: boolean) => (t.raster.depthCulling = v));
+    wrap("setPolygonOffset", (a: number, b: number) => (t.raster.polygonOffset = [a, b]));
+    return mi;
+  }
+
+  /** Theme-wide lighting values the materials were given (for the native apps' manifest). */
+  get exportThemeValues() {
+    return { ...this.themeVals, fogNear: this.fog.near, fogFar: this.fog.far };
+  }
+
+  /**
+   * Resolves a three.js subtree into Filament-ready nodes: each renderable gets
+   * the sv_* material and parameters this bridge would use, plus the exact
+   * vertex data it would upload. `skip` prunes subtrees (e.g. the player).
+   */
+  collectExport(root: THREE.Object3D, skip: (o: THREE.Object3D) => boolean = () => false): ExportNode[] {
+    root.updateMatrixWorld(true);
+    const nodes: ExportNode[] = [];
+    const visit = (o: THREE.Object3D, isRoot: boolean): number | null => {
+      if (!o.visible || skip(o)) return null;
+      const idx = nodes.length;
+      const node: ExportNode = {
+        name: o.name || o.type,
+        matrix: isRoot ? new THREE.Matrix4().toArray() : o.matrix.toArray(),
+        children: [],
+      };
+      nodes.push(node);
+      const mesh = o as THREE.Mesh;
+      if (mesh.isMesh || (o as THREE.Points).isPoints || (o as THREE.Sprite).isSprite) {
+        const m = (Array.isArray(mesh.material) ? mesh.material[0] : mesh.material) as THREE.Material | undefined;
+        const matRec = m && m.visible ? this.materialFor(o, m) : null;
+        if (m && matRec) {
+          matRec.update(o);
+          const im = o as THREE.InstancedMesh;
+          let geo: GeoData;
+          let instances: ExportPrimitive["instances"];
+          if (im.isInstancedMesh && matRec.name === "sv_clay") {
+            // Base mesh only (as meshGeoData sees one identity instance); instances ride along.
+            const base = { geometry: im.geometry, matrixWorld: im.matrixWorld } as unknown as THREE.Mesh;
+            geo = meshGeoData(base, (m as THREE.MeshStandardMaterial).flatShading === true, m.vertexColors === true);
+            instances = {
+              matrices: new Float32Array(im.instanceMatrix.array.slice(0, im.count * 16)),
+              colors: im.instanceColor ? new Float32Array(im.instanceColor.array.slice(0, im.count * 3)) : null,
+            };
+          } else {
+            geo = this.buildGeoData(o, m, matRec);
+          }
+          const t = this.tracked.get(matRec.mi);
+          if (geo.indices.length > 0 && t) {
+            node.primitive = {
+              material: matRec.name,
+              params: { ...t.params },
+              raster: { ...t.raster },
+              geo,
+              lit: matRec.name === "sv_clay",
+              castShadows: o.castShadow,
+              receiveShadows: o.receiveShadow,
+              culling: !(matRec.name.startsWith("sv_billboard") || matRec.name === "sv_sky") && o.frustumCulled,
+              priority: matRec.name === "sv_sky" ? 0 : 4,
+              box: this.boxOf(o, instances ? this.buildGeoData(o, m, matRec) : geo, matRec),
+              instances,
+            };
+          }
+        }
+      }
+      for (const c of o.children) {
+        const ci = visit(c, false);
+        if (ci !== null) node.children.push(ci);
+      }
+      return idx;
+    };
+    visit(root, true);
+    return nodes;
   }
 
   // -------------------------------------------------------------------------

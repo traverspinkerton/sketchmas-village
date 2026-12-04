@@ -285,6 +285,13 @@ function bootHome() {
     () => false,
   );
   (window as unknown as { sketchVillage: object }).sketchVillage = { mode: "home", theme, player, controls, camera, graphics, scene, quality };
+
+  // Dev only: export the village and characters for the native apps (see shared/README.md).
+  if (import.meta.env.DEV && new URLSearchParams(location.search).has("exportAssets")) {
+    void import("./filament/export-assets.ts").then(({ runAssetExport }) =>
+      runAssetExport({ bridge: () => graphics.bridge, scene, theme, playerRoot: player.penguin.root, colliders: env.colliders }),
+    );
+  }
 }
 
 /** Active village route (/w/<code>). */
