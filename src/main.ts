@@ -1,6 +1,5 @@
 import * as THREE from "three";
 import { CSS2DRenderer } from "three/examples/jsm/renderers/CSS2DRenderer.js";
-import QRCode from "qrcode";
 import { resolveTheme } from "./theme.ts";
 import { buildWorld, groundHeight, POND, WORLD_RADIUS } from "./world.ts";
 import { Controls, makePenguin, Player, waddle, angleLerp } from "./player.ts";
@@ -40,15 +39,39 @@ import type { Details } from "./capture.ts";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
+// ---------------------------------------------------------------------------
+// Renderer, scene & adaptive quality
+
+type QualityTier = "high" | "medium" | "low";
+interface QualitySpec {
+  maxDpr: number;
+  shadows: boolean;
+  shadowMapSize: number;
+  shadowRadius: number;
+  shadowInterval: number;
+  particleRatio: number;
+}
+const TIER_ORDER: readonly QualityTier[] = ["low", "medium", "high"];
+
 function createSceneBase(theme: ReturnType<typeof resolveTheme>) {
   document.querySelector('meta[name="theme-color"]')?.setAttribute("content", theme.sky.top);
   document.body.style.background = theme.fog;
 
   const canvas = $<HTMLCanvasElement>("scene");
   const coarse = matchMedia("(pointer: coarse)").matches;
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, coarse ? 1.75 : 2));
+  const hwCores = navigator.hardwareConcurrency;
+  const devMem = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
+  const lowEnd = coarse || (hwCores !== undefined && hwCores <= 4) || (devMem !== undefined && devMem <= 4);
+
+  const QUALITY_TIERS: Record<QualityTier, QualitySpec> = {
+    high: { maxDpr: coarse ? 1.35 : 1.75, shadows: true, shadowMapSize: 1024, shadowRadius: 26, shadowInterval: 1, particleRatio: 1 },
+    medium: { maxDpr: coarse ? 1.2 : 1.25, shadows: true, shadowMapSize: 512, shadowRadius: 22, shadowInterval: 2, particleRatio: 0.55 },
+    low: { maxDpr: 1, shadows: false, shadowMapSize: 512, shadowRadius: 20, shadowInterval: 4, particleRatio: 0.3 },
+  };
+
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance", stencil: false });
   renderer.shadowMap.enabled = true;
+  renderer.shadowMap.autoUpdate = false;
   renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.3;
@@ -56,20 +79,147 @@ function createSceneBase(theme: ReturnType<typeof resolveTheme>) {
 
   const labels = new CSS2DRenderer({ element: $("labels") });
   const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(55, 1, 0.1, 900);
+  const camera = new THREE.PerspectiveCamera(55, 1, 0.1, 280);
+
+  const env = buildWorld(scene, theme);
+
+  let currentTier: QualityTier = lowEnd ? "medium" : "high";
+  let qualityLocked = false;
+  const quality = {
+    tier: currentTier as QualityTier,
+    avgFrameMs: 16.67,
+    dpr: 1,
+    shadows: true,
+    shadowMapSize: 1024,
+    particleRatio: 1,
+    setTier(tier: QualityTier) {
+      qualityLocked = true;
+      applyQuality(tier);
+    },
+  };
 
   function resize() {
     const w = window.innerWidth, h = window.innerHeight;
     renderer.setSize(w, h, false);
     labels.setSize(w, h);
+    env.setViewportHeight(renderer.domElement.height);
     camera.aspect = w / h;
     camera.fov = w < h ? 68 : 55;
     camera.updateProjectionMatrix();
   }
-  window.addEventListener("resize", resize);
-  resize();
 
-  const env = buildWorld(scene, theme);
+  function applyQuality(tier: QualityTier) {
+    currentTier = tier;
+    const spec = QUALITY_TIERS[tier];
+    const dpr = Math.min(window.devicePixelRatio || 1, spec.maxDpr);
+    renderer.setPixelRatio(dpr);
+    resize();
+    renderer.shadowMap.enabled = spec.shadows;
+    env.sun.castShadow = spec.shadows;
+    if (spec.shadows) {
+      if (env.sun.shadow.mapSize.x !== spec.shadowMapSize) {
+        env.sun.shadow.map?.dispose();
+        env.sun.shadow.map = null;
+        env.sun.shadow.mapSize.set(spec.shadowMapSize, spec.shadowMapSize);
+      }
+      env.setShadowBounds(spec.shadowRadius);
+      renderer.shadowMap.needsUpdate = true;
+    }
+    env.setParticleRatio(spec.particleRatio);
+    quality.tier = tier;
+    quality.dpr = +dpr.toFixed(2);
+    quality.shadows = spec.shadows;
+    quality.shadowMapSize = spec.shadows ? spec.shadowMapSize : 0;
+    quality.particleRatio = spec.particleRatio;
+  }
+
+  window.addEventListener("resize", resize);
+  applyQuality(currentTier);
+
+  // Adaptive quality: step down when frames stay slow, back up when they stay fast.
+  let lastFrameNow = 0;
+  let warmupUntil = performance.now() + 800;
+  let sampleMs = 0;
+  let sampleFrames = 0;
+  let goodWindows = 0;
+  let upgradeCooldownUntil = 0;
+  let shadowFrameCounter = 0;
+
+  function sampleFrameTime(now: number) {
+    if (lastFrameNow > 0) {
+      const rawMs = now - lastFrameNow;
+      if (rawMs > 0 && rawMs < 250 && now >= warmupUntil) {
+        sampleMs += rawMs;
+        sampleFrames++;
+        if (sampleMs >= 900 && sampleFrames >= 10) {
+          const avg = sampleMs / sampleFrames;
+          quality.avgFrameMs = +avg.toFixed(2);
+          sampleMs = 0;
+          sampleFrames = 0;
+          if (!qualityLocked) {
+            const idx = TIER_ORDER.indexOf(currentTier);
+            if (avg > 36 && idx > 0) {
+              applyQuality(TIER_ORDER[idx - 1]!);
+              warmupUntil = now + 800;
+              upgradeCooldownUntil = now + 10000;
+              goodWindows = 0;
+            } else if (avg < 19 && idx < TIER_ORDER.length - 1 && now >= upgradeCooldownUntil) {
+              goodWindows++;
+              if (goodWindows >= 5) {
+                applyQuality(TIER_ORDER[idx + 1]!);
+                warmupUntil = now + 1000;
+                goodWindows = 0;
+              }
+            } else {
+              goodWindows = 0;
+            }
+          }
+        }
+      }
+    }
+    lastFrameNow = now;
+  }
+
+  /** Runs `step` every animation frame, pausing while the tab is hidden, then renders. */
+  function runLoop(step: (dt: number, t: number, now: number) => void, shouldRenderLabels: () => boolean = () => true) {
+    const timer = new THREE.Timer();
+    timer.connect(document);
+    let rafId = 0;
+    let labelsHadAny = false;
+    function frame(now = performance.now()) {
+      rafId = 0;
+      if (document.hidden) return;
+      rafId = requestAnimationFrame(frame);
+      sampleFrameTime(now);
+      timer.update();
+      const dt = Math.min(0.05, timer.getDelta());
+      const t = timer.getElapsed();
+      step(dt, t, now);
+      const spec = QUALITY_TIERS[currentTier];
+      if (spec.shadows && ++shadowFrameCounter >= spec.shadowInterval) {
+        renderer.shadowMap.needsUpdate = true;
+        shadowFrameCounter = 0;
+      }
+      renderer.render(scene, camera);
+      const wantLabels = shouldRenderLabels();
+      if (wantLabels || labelsHadAny) labels.render(scene, camera);
+      labelsHadAny = wantLabels;
+    }
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) {
+        if (rafId) cancelAnimationFrame(rafId);
+        rafId = 0;
+      } else {
+        timer.reset();
+        lastFrameNow = 0;
+        sampleMs = 0;
+        sampleFrames = 0;
+        if (!rafId) rafId = requestAnimationFrame(frame);
+      }
+    });
+    if (!document.hidden) rafId = requestAnimationFrame(frame);
+  }
+
   const controls = new Controls(canvas, $("joy"), $("joy-knob"));
   const myScarf = theme.accents[0] ?? "#e63946";
   const player = new Player(scene, theme, myScarf);
@@ -77,37 +227,25 @@ function createSceneBase(theme: ReturnType<typeof resolveTheme>) {
   controls.yaw = 0;
   camera.position.set(0, 4, 20);
 
-  return { canvas, coarse, renderer, labels, scene, camera, env, controls, player };
+  return { canvas, coarse, renderer, labels, scene, camera, env, controls, player, quality, runLoop };
 }
 
 /** Home / landing screen: render an orbiting background village while user creates or joins a village. */
 function bootHome() {
   const theme = resolveTheme(DEFAULT_THEME_SETTINGS);
   document.title = "Sketch Village";
-  const { renderer, labels, scene, camera, env, controls, player } = createSceneBase(theme);
+  const { renderer, scene, camera, env, controls, player, quality, runLoop } = createSceneBase(theme);
   initHomeScreen();
 
-  const timer = new THREE.Timer();
-  timer.connect(document);
-  function frame() {
-    requestAnimationFrame(frame);
-    timer.update();
-    const dt = Math.min(0.05, timer.getDelta());
-    const t = timer.getElapsed();
-    controls.yaw += dt * 0.08;
-    player.update(
-      dt,
-      t,
-      { ...controls, intent: () => ({ x: 0, y: 0, run: false }), jumpRequested: false } as Controls,
-      env.colliders,
-      camera,
-    );
-    env.update(t, dt, player.pos);
-    renderer.render(scene, camera);
-    labels.render(scene, camera);
-  }
-  frame();
-  (window as unknown as { sketchVillage: object }).sketchVillage = { mode: "home", theme, player, controls, camera };
+  runLoop(
+    (dt, t) => {
+      controls.yaw += dt * 0.08;
+      player.update(dt, t, controls, env.colliders, camera, false);
+      env.update(t, dt, player.pos);
+    },
+    () => false,
+  );
+  (window as unknown as { sketchVillage: object }).sketchVillage = { mode: "home", theme, player, controls, camera, renderer, scene, quality };
 }
 
 /** Active village route (/w/<code>). */
@@ -132,7 +270,7 @@ async function bootVillage(world: string) {
   }
 
   const theme = resolveTheme(worldInfo.theme);
-  const { canvas, coarse, renderer, labels, scene, camera, env, controls, player } = createSceneBase(theme);
+  const { canvas, coarse, renderer, scene, camera, env, controls, player, quality, runLoop } = createSceneBase(theme);
 
   function applyWorldInfo(info: WorldInfo) {
     worldInfo = info;
@@ -390,6 +528,7 @@ async function bootVillage(world: string) {
   $("btn-friends").onclick = () => togglePanel("friends");
   $("btn-invite").onclick = async () => {
     togglePanel("invite");
+    const { default: QRCode } = await import("qrcode");
     await QRCode.toCanvas($<HTMLCanvasElement>("qr"), location.origin + `/w/${world}`, { width: 400, margin: 1, color: { dark: "#2a2c48", light: "#ffffff" } });
   };
 
@@ -534,45 +673,40 @@ async function bootVillage(world: string) {
   // ---------------------------------------------------------------------------
   // Main loop
 
-  const timer = new THREE.Timer();
-  timer.connect(document);
   let hintGone = false;
-  function frame() {
-    requestAnimationFrame(frame);
-    timer.update();
-    const dt = Math.min(0.05, timer.getDelta());
-    const t = timer.getElapsed();
-    const blocked =
-      capture.isOpen || !$("welcome").classList.contains("gone") || $("settings").classList.contains("open");
-    if (!blocked) {
-      player.update(dt, t, controls, env.colliders, camera);
-      if (!hintGone && player.speed > 1) {
-        hintGone = true;
-        setTimeout(() => hint.classList.add("gone"), 2500);
+  const welcomeEl = $("welcome");
+  const settingsEl = $("settings");
+  runLoop(
+    (dt, t, now) => {
+      const blocked = capture.isOpen || !welcomeEl.classList.contains("gone") || settingsEl.classList.contains("open");
+      if (!blocked) {
+        player.update(dt, t, controls, env.colliders, camera, true);
+        if (!hintGone && player.speed > 1) {
+          hintGone = true;
+          setTimeout(() => hint.classList.add("gone"), 2500);
+        }
+      } else {
+        // Gentle orbit behind overlays.
+        controls.yaw += dt * 0.08;
+        player.update(dt, t, controls, env.colliders, camera, false);
       }
-    } else {
-      // Gentle orbit behind overlays.
-      controls.yaw += dt * 0.08;
-      player.update(dt, t, { ...controls, intent: () => ({ x: 0, y: 0, run: false }), jumpRequested: false } as Controls, env.colliders, camera);
-    }
-    for (const v of visitors.values()) {
-      const k = 1 - Math.exp(-dt * 8);
-      const tx = v.target.x, tz = v.target.z;
-      v.pos.x += (tx - v.pos.x) * k;
-      v.pos.z += (tz - v.pos.z) * k;
-      v.pos.y = groundHeight(v.pos.x, v.pos.z);
-      v.heading = angleLerp(v.heading, v.target.ry, k);
-      v.penguin.root.position.copy(v.pos);
-      v.penguin.root.rotation.y = v.heading;
-      waddle(v.penguin, t, v.target.moving ? 1 : 0, false);
-    }
-    creatures.update(dt, t, player.pos, camera);
-    env.update(t, dt, player.pos);
-    sendPosition(performance.now());
-    renderer.render(scene, camera);
-    labels.render(scene, camera);
-  }
-  frame();
+      for (const v of visitors.values()) {
+        const k = 1 - Math.exp(-dt * 8);
+        const tx = v.target.x, tz = v.target.z;
+        v.pos.x += (tx - v.pos.x) * k;
+        v.pos.z += (tz - v.pos.z) * k;
+        v.pos.y = groundHeight(v.pos.x, v.pos.z);
+        v.heading = angleLerp(v.heading, v.target.ry, k);
+        v.penguin.root.position.copy(v.pos);
+        v.penguin.root.rotation.y = v.heading;
+        waddle(v.penguin, t, v.target.moving ? 1 : 0, false);
+      }
+      creatures.update(dt, t, player.pos, camera);
+      env.update(t, dt, player.pos);
+      sendPosition(now);
+    },
+    () => creatures.list.size > 0,
+  );
 
   // Debug/automation hook.
   (window as unknown as { sketchVillage: object }).sketchVillage = {
@@ -586,6 +720,9 @@ async function bootVillage(world: string) {
     controls,
     capture,
     camera,
+    renderer,
+    scene,
+    quality,
   };
 }
 
