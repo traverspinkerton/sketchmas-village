@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { Theme } from "./theme.ts";
 import { DEFAULT_CHARACTER_ID, sanitizeCharacterId, type CharacterId } from "./shared.ts";
+import { graphicsUniforms } from "./graphics.ts";
 
 export interface CharacterMeta {
   id: CharacterId;
@@ -525,7 +526,49 @@ const footGeoCache = new Map<CharacterId, THREE.BufferGeometry>();
 
 function getCharacterResources(character: CharacterId, hat: Theme["hat"], scarf: string) {
   if (!sharedMat) {
-    sharedMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.56 });
+    sharedMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.62, metalness: 0.02 });
+    sharedMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uStyleAmount = graphicsUniforms.uStyleAmount;
+      shader.uniforms.uRimStrength = graphicsUniforms.uRimStrength;
+      shader.uniforms.uGrainStrength = graphicsUniforms.uGrainStrength;
+      shader.uniforms.uWrapStrength = graphicsUniforms.uWrapStrength;
+      shader.uniforms.uRimColor = graphicsUniforms.uRimColor;
+
+      shader.vertexShader = shader.vertexShader
+        .replace("#include <common>", "#include <common>\nvarying vec3 vCharPos;")
+        .replace("#include <begin_vertex>", "#include <begin_vertex>\nvCharPos = position;");
+
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          "#include <common>",
+          `#include <common>
+          uniform float uStyleAmount;
+          uniform float uRimStrength;
+          uniform float uGrainStrength;
+          uniform float uWrapStrength;
+          uniform vec3 uRimColor;
+          varying vec3 vCharPos;
+          float chHash(vec3 p) {
+            p = fract(p * 0.3183099 + 0.1);
+            p *= 17.0;
+            return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+          }`,
+        )
+        .replace(
+          "#include <opaque_fragment>",
+          `if (uStyleAmount > 0.01) {
+            vec3 chN = normalize(normal);
+            vec3 chV = normalize(vViewPosition);
+            float chRim = pow(1.0 - max(dot(chN, chV), 0.0), 2.5);
+            float chFuzz = (chHash(floor(vCharPos * 55.0)) - 0.5) * uGrainStrength * 0.9;
+            outgoingLight *= 1.0 + chFuzz * uStyleAmount;
+            outgoingLight += mix(diffuseColor.rgb, uRimColor, 0.55) * chRim * uRimStrength * 0.7;
+            outgoingLight += diffuseColor.rgb * uWrapStrength * 0.14;
+          }
+          #include <opaque_fragment>`,
+        );
+    };
+    sharedMat.customProgramCacheKey = () => "sv-character-plush-v1";
   }
   const spec = CHARACTER_SPECS[character];
   let armGeo = armGeoCache.get(character);

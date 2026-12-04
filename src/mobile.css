@@ -424,7 +424,8 @@ body.keyboard-open .panel {
     padding: 0;
   }
 
-  .pill.kid-char-pill {
+  .pill.kid-char-pill,
+  .pill.style-pill {
     width: 44px;
     padding: 0;
     justify-content: center;

@@ -3,6 +3,7 @@ import * as THREE from "three";
 import { CSS2DRenderer } from "three/examples/jsm/renderers/CSS2DRenderer.js";
 import { resolveTheme } from "./theme.ts";
 import { buildWorld, groundHeight, POND, WORLD_RADIUS } from "./world.ts";
+import { createGraphicsPipeline, GRAPHICS_STYLES, type GraphicsStyle } from "./graphics.ts";
 import { Controls, makeCharacter, Player, waddle, angleLerp, raycastGround, type CharacterModel } from "./player.ts";
 import {
   CHARACTERS,
@@ -85,8 +86,8 @@ function createSceneBase(theme: ReturnType<typeof resolveTheme>) {
   const lowEnd = coarse || (hwCores !== undefined && hwCores <= 4) || (devMem !== undefined && devMem <= 4);
 
   const QUALITY_TIERS: Record<QualityTier, QualitySpec> = {
-    high: { maxDpr: coarse ? 1.35 : 1.75, shadows: true, shadowMapSize: 1024, shadowRadius: 26, shadowInterval: 1, particleRatio: 1 },
-    medium: { maxDpr: coarse ? 1.2 : 1.25, shadows: true, shadowMapSize: 512, shadowRadius: 22, shadowInterval: 2, particleRatio: 0.55 },
+    high: { maxDpr: coarse ? 1.35 : 1.75, shadows: true, shadowMapSize: coarse ? 1024 : 2048, shadowRadius: 28, shadowInterval: 1, particleRatio: 1 },
+    medium: { maxDpr: coarse ? 1.2 : 1.25, shadows: true, shadowMapSize: 1024, shadowRadius: 22, shadowInterval: 2, particleRatio: 0.55 },
     low: { maxDpr: 1, shadows: false, shadowMapSize: 512, shadowRadius: 20, shadowInterval: 4, particleRatio: 0.3 },
   };
 
@@ -95,7 +96,7 @@ function createSceneBase(theme: ReturnType<typeof resolveTheme>) {
   renderer.shadowMap.autoUpdate = false;
   renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.3;
+  renderer.toneMappingExposure = 1.26;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
 
   const labels = new CSS2DRenderer({ element: $("labels") });
@@ -103,8 +104,10 @@ function createSceneBase(theme: ReturnType<typeof resolveTheme>) {
   const camera = new THREE.PerspectiveCamera(55, 1, 0.1, 280);
 
   const env = buildWorld(scene, theme);
+  env.sun.shadow.radius = 2.4;
 
   let currentTier: QualityTier = lowEnd ? "medium" : "high";
+  const graphics = createGraphicsPipeline(renderer, scene, camera, theme, currentTier);
   let qualityLocked = false;
   const qualityListeners = new Set<(tier: QualityTier) => void>(); // [mobile]
   const quality = {
@@ -112,7 +115,7 @@ function createSceneBase(theme: ReturnType<typeof resolveTheme>) {
     avgFrameMs: 16.67,
     dpr: 1,
     shadows: true,
-    shadowMapSize: 1024,
+    shadowMapSize: coarse ? 1024 : 2048,
     particleRatio: 1,
     setTier(tier: QualityTier) {
       qualityLocked = true;
@@ -127,6 +130,7 @@ function createSceneBase(theme: ReturnType<typeof resolveTheme>) {
   function resize() {
     const w = window.innerWidth, h = window.innerHeight;
     renderer.setSize(w, h, false);
+    graphics.resize(w, h, renderer.getPixelRatio());
     labels.setSize(w, h);
     env.setViewportHeight(renderer.domElement.height);
     camera.aspect = w / h;
@@ -139,6 +143,7 @@ function createSceneBase(theme: ReturnType<typeof resolveTheme>) {
     const spec = QUALITY_TIERS[tier];
     const dpr = Math.min(window.devicePixelRatio || 1, spec.maxDpr);
     renderer.setPixelRatio(dpr);
+    graphics.setTier(tier);
     resize();
     renderer.shadowMap.enabled = spec.shadows;
     env.sun.castShadow = spec.shadows;
@@ -229,7 +234,8 @@ function createSceneBase(theme: ReturnType<typeof resolveTheme>) {
         renderer.shadowMap.needsUpdate = true;
         shadowFrameCounter = 0;
       }
-      renderer.render(scene, camera);
+      graphics.update(t);
+      graphics.render();
       const wantLabels = shouldRenderLabels();
       if (wantLabels || labelsHadAny) labels.render(scene, camera);
       labelsHadAny = wantLabels;
@@ -275,14 +281,14 @@ function createSceneBase(theme: ReturnType<typeof resolveTheme>) {
   controls.yaw = 0;
   camera.position.set(0, 4, 20);
 
-  return { canvas, coarse, renderer, labels, scene, camera, env, controls, player, quality, runLoop };
+  return { canvas, coarse, renderer, graphics, labels, scene, camera, env, controls, player, quality, runLoop };
 }
 
 /** Home / landing screen: render an orbiting background village while user creates or joins a village. */
 function bootHome() {
   const theme = resolveTheme(DEFAULT_THEME_SETTINGS);
   document.title = "Sketch Village";
-  const { renderer, scene, camera, env, controls, player, quality, runLoop } = createSceneBase(theme);
+  const { renderer, graphics, scene, camera, env, controls, player, quality, runLoop } = createSceneBase(theme);
   initHomeScreen();
 
   runLoop(
@@ -293,7 +299,7 @@ function bootHome() {
     },
     () => false,
   );
-  (window as unknown as { sketchVillage: object }).sketchVillage = { mode: "home", theme, player, controls, camera, renderer, scene, quality };
+  (window as unknown as { sketchVillage: object }).sketchVillage = { mode: "home", theme, player, controls, camera, renderer, graphics, scene, quality };
 }
 
 /** Active village route (/w/<code>). */
@@ -320,7 +326,8 @@ async function bootVillage(world: string) {
   }
 
   const theme = resolveTheme(worldInfo.theme);
-  const { canvas, coarse, renderer, scene, camera, env, controls, player, quality, runLoop } = createSceneBase(theme);
+  const { canvas, coarse, renderer, graphics, labels, scene, camera, env, controls, player, quality, runLoop } = createSceneBase(theme);
+  void labels;
 
   function applyWorldInfo(info: WorldInfo) {
     worldInfo = info;
@@ -861,7 +868,7 @@ async function bootVillage(world: string) {
     palette: { skyTop: theme.sky.top, skyBottom: theme.sky.horizon, ground: theme.ground },
     creations: () => [...creationsById.values()],
     liveModel: (id) => creatures.get(id)?.pivot ?? null,
-    snapshot: () => snapshotScene(canvas, () => renderer.render(scene, camera)),
+    snapshot: () => snapshotScene(canvas, () => graphics.render()),
     imageSrc: (id) => imageUrl(world, id), // the key provider (net.ts) adds ?key= for locked villages
     fetch: async (input, init) => {
       const headers = new Headers(init?.headers);
@@ -1084,6 +1091,22 @@ async function bootVillage(world: string) {
     () => creatures.list.size > 0,
   );
 
+  // Live visual style switcher (Diorama / Storybook / Plush Clay / Classic)
+  const syncStylePill = (style: GraphicsStyle) => {
+    const meta = GRAPHICS_STYLES.find((s) => s.id === style) ?? GRAPHICS_STYLES[0]!;
+    $("style-btn-emoji").textContent = meta.emoji;
+    $("style-btn-label").textContent = meta.label;
+    $("btn-style").title = `${meta.label} — ${meta.tagline} (click to switch)`;
+  };
+  syncStylePill(graphics.style);
+  graphics.onChange(syncStylePill);
+  $("btn-style").onclick = () => {
+    tap();
+    const next = graphics.cycleStyle();
+    const meta = GRAPHICS_STYLES.find((s) => s.id === next) ?? GRAPHICS_STYLES[0]!;
+    toast(`${meta.emoji} <b>${meta.label}</b> — ${meta.tagline}`);
+  };
+
   // Debug/automation hook.
   (window as unknown as { sketchVillage: object }).sketchVillage = {
     world,
@@ -1097,6 +1120,7 @@ async function bootVillage(world: string) {
     capture,
     camera,
     renderer,
+    graphics,
     scene,
     quality,
   };

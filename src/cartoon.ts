@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { Behavior, Creation } from "./shared.ts";
 import type { BodyAnatomy } from "./inflate.ts";
+import { graphicsUniforms } from "./graphics.ts";
 
 /**
  * Cartoon shading, inked outlines, and procedural toy personality features
@@ -310,10 +311,10 @@ function pickPaletteIndex(rgb: [number, number, number], avoidCream = false): nu
 }
 
 /**
- * Creates a soft 3-step toon material with a gentle plush fresnel rim highlight
- * and self-illumination folded into the single map sample (avoids double texture
- * sampling from emissiveMap). Caller owns and disposes `material` and `tex`
- * (never `gradientMap`, which is shared).
+ * Creates a soft 3-step toon material with tactile plush/felt fresnel sheen,
+ * subtle woven paper/felt micro-texture, and warm wrap-light lift that adapts
+ * live to the active graphics style. Caller owns and disposes `material` and
+ * `tex` (never `gradientMap`, which is shared).
  */
 export function createCartoonBodyMaterial(tex: THREE.Texture): THREE.MeshToonMaterial {
   const res = getShared();
@@ -322,14 +323,52 @@ export function createCartoonBodyMaterial(tex: THREE.Texture): THREE.MeshToonMat
     gradientMap: res.toonGradient,
   });
   mat.onBeforeCompile = (shader) => {
-    shader.fragmentShader = shader.fragmentShader.replace(
-      "#include <opaque_fragment>",
-      `float cartoonRim = pow( 1.0 - max( dot( normalize( normal ), normalize( vViewPosition ) ), 0.0 ), 2.4 );
-      outgoingLight += diffuseColor.rgb * 0.14 + mix( diffuseColor.rgb, vec3( 1.0, 0.98, 0.94 ), 0.52 ) * cartoonRim * 0.24;
-      #include <opaque_fragment>`,
-    );
+    shader.uniforms.uStyleAmount = graphicsUniforms.uStyleAmount;
+    shader.uniforms.uRimStrength = graphicsUniforms.uRimStrength;
+    shader.uniforms.uGrainStrength = graphicsUniforms.uGrainStrength;
+    shader.uniforms.uWrapStrength = graphicsUniforms.uWrapStrength;
+    shader.uniforms.uRimColor = graphicsUniforms.uRimColor;
+
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", "#include <common>\nvarying vec3 vPlushLocal;")
+      .replace("#include <begin_vertex>", "#include <begin_vertex>\nvPlushLocal = position;");
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        "#include <common>",
+        `#include <common>
+        uniform float uStyleAmount;
+        uniform float uRimStrength;
+        uniform float uGrainStrength;
+        uniform float uWrapStrength;
+        uniform vec3 uRimColor;
+        varying vec3 vPlushLocal;
+        float plHash(vec2 p) {
+          p = fract(p * vec2(127.1, 311.7));
+          p += dot(p, p + 34.23);
+          return fract(p.x * p.y);
+        }`,
+      )
+      .replace(
+        "#include <opaque_fragment>",
+        `vec3 plN = normalize( normal );
+        vec3 plV = normalize( vViewPosition );
+        float ndv = max( dot( plN, plV ), 0.0 );
+        float cartoonRim = pow( 1.0 - ndv, 2.4 );
+        // Subtle woven plush/felt micro-grain so crayon drawings feel like tactile stitched toys
+        float weave = (plHash(floor(vPlushLocal.xy * 110.0)) - 0.5) * 0.55 + (sin(vPlushLocal.x * 180.0) * sin(vPlushLocal.y * 180.0)) * 0.45;
+        outgoingLight *= 1.0 + weave * uGrainStrength * 0.85 * uStyleAmount;
+        // Soft plush velvet fuzz rim (stronger in Diorama & Plush Clay modes, classic baseline otherwise)
+        float rimBoost = 0.24 + uRimStrength * 0.65;
+        float fuzzRim = pow( 1.0 - ndv, 1.85 );
+        vec3 rimTint = mix( diffuseColor.rgb, uRimColor, 0.56 );
+        outgoingLight += diffuseColor.rgb * (0.14 + uWrapStrength * 0.16)
+          + rimTint * cartoonRim * rimBoost
+          + rimTint * fuzzRim * uRimStrength * 0.16 * uStyleAmount;
+        #include <opaque_fragment>`,
+      );
   };
-  mat.customProgramCacheKey = () => "sketch-cartoon-body-rim-v2";
+  mat.customProgramCacheKey = () => "sketch-cartoon-body-plush-v3";
   return mat;
 }
 

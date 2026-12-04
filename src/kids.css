@@ -898,6 +898,15 @@ body.mode-locked .friend-finder {
   color: var(--ink);
   box-shadow: 0 6px 18px rgba(42, 44, 72, 0.18), inset 0 0 0 2.5px #d7e4ff;
 }
+.pill.style-pill {
+  min-height: 48px;
+  padding: 0 15px 0 12px;
+  font-size: 15px;
+  font-weight: 700;
+  background: #fffdf7;
+  color: var(--ink);
+  box-shadow: 0 6px 18px rgba(42, 44, 72, 0.16), inset 0 0 0 2.5px #ffe2a8;
+}
 .char-btn-emoji {
   font-size: 22px;
   line-height: 1;

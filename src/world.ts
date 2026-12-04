@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { Theme } from "./theme.ts";
+import { graphicsUniforms } from "./graphics.ts";
 
 /** The little village everything lives in. All geometry is procedural. */
 
@@ -87,6 +88,163 @@ function freezeStatic(obj: THREE.Object3D) {
 
 export const toonMat = (opts: THREE.MeshLambertMaterialParameters = {}) =>
   new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true, ...opts });
+
+interface ClayMatOptions {
+  flatShading?: boolean;
+  roughness?: number;
+  metalness?: number;
+  sway?: boolean;
+  swayAmp?: number;
+  aoMode?: "local" | "world" | "none";
+}
+
+/**
+ * Tactile storybook / claymation material for village props & architecture.
+ * Reacts live to `graphicsUniforms` so switching styles updates instantly.
+ */
+function clayToonMat(opts: ClayMatOptions = {}): THREE.MeshStandardMaterial {
+  const {
+    flatShading = true,
+    roughness = 0.82,
+    metalness = 0.02,
+    sway = false,
+    swayAmp = 0.085,
+    aoMode = "local",
+  } = opts;
+  const mat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    flatShading,
+    roughness,
+    metalness,
+  });
+  const cacheKey = `sv-clay-v1-${flatShading ? "f" : "s"}-${sway ? "w" : "n"}-${aoMode}`;
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = graphicsUniforms.uTime;
+    shader.uniforms.uStyleAmount = graphicsUniforms.uStyleAmount;
+    shader.uniforms.uRimStrength = graphicsUniforms.uRimStrength;
+    shader.uniforms.uGrainStrength = graphicsUniforms.uGrainStrength;
+    shader.uniforms.uAoStrength = graphicsUniforms.uAoStrength;
+    shader.uniforms.uWrapStrength = graphicsUniforms.uWrapStrength;
+    shader.uniforms.uWindStrength = graphicsUniforms.uWindStrength;
+    shader.uniforms.uRimColor = graphicsUniforms.uRimColor;
+    shader.uniforms.uShadowTint = graphicsUniforms.uShadowTint;
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        "#include <common>",
+        `#include <common>
+        uniform float uTime;
+        uniform float uWindStrength;
+        varying vec3 vSvWorldPos;
+        varying float vSvBaseH;
+        float svGroundH(vec2 p) {
+          float r = length(p);
+          float hills = sin(p.x * 0.15) * cos(p.y * 0.13) * 0.55 + sin((p.x + p.y) * 0.07) * 0.45;
+          float pond = smoothstep(${POND.r + 1.0}, ${POND.r + 5.0}, length(p - vec2(${POND.x.toFixed(1)}, ${POND.z.toFixed(1)})));
+          float rim = smoothstep(44.0, 70.0, r) * (r - 44.0) * 0.55;
+          return hills * smoothstep(20.0, 30.0, r) * pond + rim;
+        }`,
+      )
+      .replace(
+        "#include <begin_vertex>",
+        `#include <begin_vertex>
+        ${
+          sway
+            ? `{
+          vec2 svOrigin = vec2(modelMatrix[3].x, modelMatrix[3].z);
+          #ifdef USE_INSTANCING
+            svOrigin += vec2(instanceMatrix[3].x, instanceMatrix[3].z);
+          #endif
+          float svPhase = svOrigin.x * 0.37 + svOrigin.y * 0.29;
+          float svH = max(0.0, position.y - 0.35);
+          float svWave = sin(uTime * 1.45 + svPhase + position.y * 0.6);
+          float svWave2 = cos(uTime * 1.1 + svPhase * 1.3);
+          float svAmp = ${swayAmp.toFixed(4)} * uWindStrength * smoothstep(0.0, 2.2, svH);
+          transformed.x += svWave * svAmp;
+          transformed.z += svWave2 * svAmp * 0.7;
+        }`
+            : ""
+        }`,
+      )
+      .replace(
+        "#include <worldpos_vertex>",
+        `#include <worldpos_vertex>
+        {
+          vec4 svWp = vec4(transformed, 1.0);
+          #ifdef USE_BATCHING
+            svWp = batchingMatrix * svWp;
+          #endif
+          #ifdef USE_INSTANCING
+            svWp = instanceMatrix * svWp;
+          #endif
+          svWp = modelMatrix * svWp;
+          vSvWorldPos = svWp.xyz;
+          ${
+            aoMode === "local"
+              ? "vSvBaseH = position.y;"
+              : aoMode === "world"
+                ? "vSvBaseH = svWp.y - svGroundH(svWp.xz);"
+                : "vSvBaseH = 99.0;"
+          }
+        }`,
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        "#include <common>",
+        `#include <common>
+        uniform float uStyleAmount;
+        uniform float uRimStrength;
+        uniform float uGrainStrength;
+        uniform float uAoStrength;
+        uniform float uWrapStrength;
+        uniform vec3 uRimColor;
+        uniform vec3 uShadowTint;
+        varying vec3 vSvWorldPos;
+        varying float vSvBaseH;
+        float svHash3(vec3 p) {
+          p = fract(p * 0.3183099 + 0.1);
+          p *= 17.0;
+          return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+        }
+        float svNoise3(vec3 x) {
+          vec3 i = floor(x);
+          vec3 f = fract(x);
+          f = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(mix(svHash3(i + vec3(0,0,0)), svHash3(i + vec3(1,0,0)), f.x),
+                mix(svHash3(i + vec3(0,1,0)), svHash3(i + vec3(1,1,0)), f.x), f.y),
+            mix(mix(svHash3(i + vec3(0,0,1)), svHash3(i + vec3(1,0,1)), f.x),
+                mix(svHash3(i + vec3(0,1,1)), svHash3(i + vec3(1,1,1)), f.x), f.y),
+            f.z
+          );
+        }`,
+      )
+      .replace(
+        "#include <opaque_fragment>",
+        `if (uStyleAmount > 0.01) {
+          vec3 svN = normalize(normal);
+          vec3 svV = normalize(vViewPosition);
+          // Tactile clay / hand-painted subtle micro-grain
+          float svGrain = (svNoise3(vSvWorldPos * 3.8) - 0.5) * 0.65 + (svNoise3(vSvWorldPos * 11.5) - 0.5) * 0.35;
+          outgoingLight *= 1.0 + svGrain * uGrainStrength * 2.2;
+          // Soft ground-hugging contact AO so cottages & trees feel nestled into the snow/grass
+          float svGroundAo = mix(1.0 - uAoStrength, 1.0, smoothstep(-0.05, 1.35, vSvBaseH));
+          outgoingLight = mix(outgoingLight * mix(vec3(1.0), uShadowTint * 1.15, 0.25), outgoingLight, svGroundAo);
+          outgoingLight *= svGroundAo;
+          // Velvety clay/felt Fresnel rim highlight
+          float svRim = pow(1.0 - max(dot(svN, svV), 0.0), 2.8);
+          float svUpMask = smoothstep(-0.35, 0.75, svN.y);
+          outgoingLight += mix(diffuseColor.rgb, uRimColor, 0.58) * svRim * (0.5 + 0.5 * svUpMask) * uRimStrength * 0.55;
+          // Cozy storybook shadow warmth/lift
+          outgoingLight += diffuseColor.rgb * uWrapStrength * 0.16;
+        }
+        #include <opaque_fragment>`,
+      );
+  };
+  mat.customProgramCacheKey = () => cacheKey;
+  return mat;
+}
 
 let glowTex: THREE.Texture | null = null;
 export function glowTexture(): THREE.Texture {
@@ -258,16 +416,46 @@ function roundTreeParts(lowDetail = false): { fixed: THREE.BufferGeometry; folia
 
 function houseParts(theme: Theme, wall: string, roof: string, isXmas: boolean) {
   const parts: THREE.BufferGeometry[] = [];
+  // Cozy stone foundation plinth & front doorstep
+  parts.push(paint(at(new THREE.BoxGeometry(4.24, 0.36, 3.84), 0, 0.18, 0), "#9e98a6"));
+  parts.push(paint(at(new THREE.BoxGeometry(1.26, 0.18, 0.56), 0, 0.09, 2.02), "#b4aebc"));
+  // Cottage walls + timber corner posts
   parts.push(paint(at(new THREE.BoxGeometry(4, 3, 3.6), 0, 1.5, 0), wall));
-  parts.push(paint(at(new THREE.ConeGeometry(3.4, 2.2, 4), 0, 4.1, 0, Math.PI / 4), roof));
-  if (theme.snowCaps) parts.push(paint(at(new THREE.ConeGeometry(2.6, 1.1, 4), 0, 4.75, 0, Math.PI / 4), "#ffffff"));
-  parts.push(paint(at(new THREE.BoxGeometry(0.6, 1.6, 0.6), 1.1, 4.4, -0.6), "#b5654a"));
-  if (theme.snowCaps) parts.push(paint(at(new THREE.BoxGeometry(0.72, 0.18, 0.72), 1.1, 5.25, -0.6), "#ffffff"));
-  parts.push(paint(at(new THREE.BoxGeometry(1, 1.7, 0.12), 0, 0.85, 1.81), "#6b3f2a"));
-  parts.push(paint(at(new THREE.BoxGeometry(0.12, 0.12, 0.08), 0.32, 0.85, 1.88), "#f4c430"));
+  for (const [cx, cz] of [[-2.0, -1.8], [2.0, -1.8], [-2.0, 1.8], [2.0, 1.8]] as const) {
+    parts.push(paint(at(new THREE.BoxGeometry(0.18, 2.86, 0.18), cx, 1.58, cz), "#7a4e36"));
+  }
+  // Roof eaves trim + pitched roof + snow cap
+  parts.push(paint(at(new THREE.BoxGeometry(4.36, 0.18, 3.96), 0, 3.02, 0), "#7a4e36"));
+  parts.push(paint(at(new THREE.ConeGeometry(3.48, 2.25, 4), 0, 4.14, 0, Math.PI / 4), roof));
+  if (theme.snowCaps) parts.push(paint(at(new THREE.ConeGeometry(2.7, 1.15, 4), 0, 4.78, 0, Math.PI / 4), "#ffffff"));
+  // Chimney + brick cap
+  parts.push(paint(at(new THREE.BoxGeometry(0.62, 1.65, 0.62), 1.1, 4.42, -0.6), "#b5654a"));
+  parts.push(paint(at(new THREE.BoxGeometry(0.76, 0.16, 0.76), 1.1, 5.2, -0.6), "#8c4a35"));
+  if (theme.snowCaps) parts.push(paint(at(new THREE.BoxGeometry(0.78, 0.16, 0.78), 1.1, 5.34, -0.6), "#ffffff"));
+  // Front door, trim & brass knob
+  parts.push(paint(at(new THREE.BoxGeometry(1.16, 1.82, 0.1), 0, 0.91, 1.8), "#543120"));
+  parts.push(paint(at(new THREE.BoxGeometry(0.98, 1.68, 0.14), 0, 0.86, 1.82), "#6b3f2a"));
+  parts.push(paint(at(new THREE.BoxGeometry(0.12, 0.12, 0.1), 0.32, 0.86, 1.9), "#f4c430"));
+  // Framed windows with cross mullions + little window sills
+  const addWindowFrame = (x: number, y: number, z: number, ry: number) => {
+    const f: THREE.BufferGeometry[] = [
+      paint(at(new THREE.BoxGeometry(0.96, 0.1, 0.12), 0, 0.44, 0.02), "#7a4e36"),
+      paint(at(new THREE.BoxGeometry(0.96, 0.12, 0.18), 0, -0.44, 0.04), "#7a4e36"),
+      paint(at(new THREE.BoxGeometry(0.1, 0.92, 0.12), -0.44, 0, 0.02), "#7a4e36"),
+      paint(at(new THREE.BoxGeometry(0.1, 0.92, 0.12), 0.44, 0, 0.02), "#7a4e36"),
+      paint(at(new THREE.BoxGeometry(0.84, 0.06, 0.08), 0, 0, 0.03), "#7a4e36"),
+      paint(at(new THREE.BoxGeometry(0.06, 0.84, 0.08), 0, 0, 0.03), "#7a4e36"),
+    ];
+    if (theme.snowCaps) f.push(paint(at(new THREE.BoxGeometry(0.92, 0.08, 0.16), 0, -0.35, 0.07), "#ffffff"));
+    parts.push(at(merged(f), x, y, z, ry));
+  };
+  addWindowFrame(-1.35, 1.7, 1.81, 0);
+  addWindowFrame(1.35, 1.7, 1.81, 0);
+  addWindowFrame(2.01, 1.7, 0, Math.PI / 2);
+  addWindowFrame(-2.01, 1.7, 0, -Math.PI / 2);
   if (isXmas) {
-    parts.push(paint(at(new THREE.TorusGeometry(0.28, 0.09, 6, 12), 0, 1.4, 1.9), "#2e7d4f"));
-    parts.push(paint(at(new THREE.SphereGeometry(0.1, 6, 5), 0, 1.15, 1.95), "#e63946"));
+    parts.push(paint(at(new THREE.TorusGeometry(0.28, 0.09, 6, 12), 0, 1.4, 1.92), "#2e7d4f"));
+    parts.push(paint(at(new THREE.SphereGeometry(0.1, 6, 5), 0, 1.15, 1.98), "#e63946"));
   }
   return merged(parts);
 }
@@ -373,13 +561,19 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
   const isXmas = theme.id === "christmas";
   const pick = <T,>(xs: readonly T[]) => xs[Math.floor(rand() * xs.length)]!;
 
-  // Shared materials across static village geometry
-  const flatToonMat = toonMat();
-  const smoothToonMat = toonMat({ flatShading: false });
+  // Shared tactile clay/storybook materials across static village geometry
+  const flatToonMat = clayToonMat({ flatShading: true, roughness: 0.82, aoMode: "local" });
+  const worldClayMat = clayToonMat({ flatShading: true, roughness: 0.82, aoMode: "world" });
+  const smoothToonMat = clayToonMat({ flatShading: false, roughness: 0.72, aoMode: "local" });
+  const swayFoliageMat = clayToonMat({ flatShading: true, roughness: 0.85, sway: true, swayAmp: 0.08, aoMode: "local" });
+  const swayFlowerMat = clayToonMat({ flatShading: true, roughness: 0.78, sway: true, swayAmp: 0.06, aoMode: "local" });
+  const mountainMat = clayToonMat({ flatShading: true, roughness: 0.9, aoMode: "none" });
 
-  // --- Sky dome ------------------------------------------------------------
+  // --- Painterly Sky Dome (gradient + sun/moon halo + drifting clouds + stars) ---
+  const sunDir = new THREE.Vector3(18, 30, 14).normalize();
+  const isSpooky = theme.id === "halloween";
   const sky = new THREE.Mesh(
-    new THREE.SphereGeometry(220, 16, 10),
+    new THREE.SphereGeometry(220, 28, 18),
     new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
@@ -388,21 +582,116 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
         top: { value: new THREE.Color(theme.sky.top) },
         horizon: { value: new THREE.Color(theme.sky.horizon) },
         bottom: { value: new THREE.Color(theme.sky.bottom) },
+        uSunDir: { value: sunDir },
+        uSunColor: { value: new THREE.Color(isSpooky ? "#ffd7a8" : theme.sun.color) },
+        uTime: graphicsUniforms.uTime,
+        uStyleAmount: graphicsUniforms.uStyleAmount,
+        uStarAmt: { value: isSpooky ? 0.9 : isXmas ? 0.4 : 0.0 },
       },
-      vertexShader: `varying vec3 vP; void main(){ vP = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
-      fragmentShader: `uniform vec3 top; uniform vec3 horizon; uniform vec3 bottom; varying vec3 vP;
-        void main(){ float h = vP.y; vec3 c = h > 0.0 ? mix(horizon, top, pow(smoothstep(0.0, 0.7, h), 0.8)) : mix(horizon, bottom, smoothstep(0.0, -0.2, h));
-        gl_FragColor = vec4(c, 1.0); }`,
+      vertexShader: `
+        varying vec3 vP;
+        void main() {
+          vP = normalize(position);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 top;
+        uniform vec3 horizon;
+        uniform vec3 bottom;
+        uniform vec3 uSunDir;
+        uniform vec3 uSunColor;
+        uniform float uTime;
+        uniform float uStyleAmount;
+        uniform float uStarAmt;
+        varying vec3 vP;
+
+        float hash2(vec2 p) {
+          p = fract(p * vec2(127.1, 311.7));
+          p += dot(p, p + 34.345);
+          return fract(p.x * p.y);
+        }
+        float vnoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(hash2(i), hash2(i + vec2(1.0, 0.0)), f.x),
+            mix(hash2(i + vec2(0.0, 1.0)), hash2(i + vec2(1.0, 1.0)), f.x),
+            f.y
+          );
+        }
+        float fbm(vec2 p) {
+          float s = 0.0;
+          float a = 0.52;
+          mat2 m = mat2(0.8, 0.6, -0.6, 0.8);
+          for (int i = 0; i < 4; i++) {
+            s += a * vnoise(p);
+            p = m * p * 2.03 + vec2(13.1, 7.7);
+            a *= 0.5;
+          }
+          return s;
+        }
+
+        void main() {
+          vec3 dir = normalize(vP);
+          float h = dir.y;
+          vec3 c = h > 0.0
+            ? mix(horizon, top, pow(smoothstep(0.0, 0.72, h), 0.78))
+            : mix(horizon, bottom, smoothstep(0.0, -0.2, h));
+
+          if (uStyleAmount > 0.01) {
+            // Soft warm sun / harvest moon disc + atmospheric halo
+            float sunDot = max(dot(dir, uSunDir), 0.0);
+            float halo = pow(sunDot, 7.0) * 0.28 + pow(sunDot, 48.0) * 0.45;
+            float disc = smoothstep(0.9965, 0.9992, sunDot) * 1.15;
+            c += uSunColor * (halo + disc) * uStyleAmount;
+
+            // Subtle twinkling stars near zenith on cozy evening/night themes
+            if (uStarAmt > 0.01 && h > 0.12) {
+              vec2 starUv = dir.xz / (h + 0.35) * 42.0;
+              vec2 cell = floor(starUv);
+              vec2 f = fract(starUv) - 0.5;
+              float rnd = hash2(cell);
+              if (rnd > 0.965) {
+                float d = length(f);
+                float twinkle = 0.55 + 0.45 * sin(uTime * (2.0 + rnd * 4.0) + rnd * 60.0);
+                float star = smoothstep(0.16, 0.02, d) * smoothstep(0.14, 0.48, h) * twinkle * uStarAmt;
+                c += vec3(1.0, 0.96, 0.88) * star * 0.9 * uStyleAmount;
+              }
+            }
+
+            // Drifting painterly storybook clouds
+            if (h > 0.03) {
+              vec2 cloudUv = dir.xz / (h + 0.22) * 1.15 + vec2(uTime * 0.0085, uTime * 0.003);
+              float n1 = fbm(cloudUv);
+              float n2 = fbm(cloudUv * 1.85 - vec2(uTime * 0.005, 2.3));
+              float density = smoothstep(0.51, 0.76, n1 * 0.72 + n2 * 0.32);
+              float horizonFade = smoothstep(0.03, 0.24, h) * (1.0 - smoothstep(0.75, 0.98, h) * 0.35);
+              float cloudMask = density * horizonFade * 0.68 * uStyleAmount;
+              // Sunlit top vs soft pastel underside
+              vec3 cloudLight = mix(vec3(1.0, 0.98, 0.96), uSunColor * 1.15, 0.3 + 0.35 * pow(sunDot, 3.0));
+              vec3 cloudShadow = mix(horizon, top, 0.28);
+              vec3 cloudCol = mix(cloudShadow, cloudLight, smoothstep(0.45, 0.78, n1 + pow(sunDot, 4.0) * 0.18));
+              c = mix(c, cloudCol, cloudMask);
+            }
+          }
+
+          gl_FragColor = vec4(c, 1.0);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }
+      `,
     }),
   );
   sky.renderOrder = -1;
   sky.frustumCulled = false;
   scene.add(sky);
-  const fogNear = 45, fogFar = 150;
+  const fogNear = 46, fogFar = 152;
   scene.fog = new THREE.Fog(theme.fog, fogNear, fogFar);
 
-  // --- Lights --------------------------------------------------------------
-  const hemi = new THREE.HemisphereLight(theme.hemi.sky, theme.hemi.ground, theme.hemi.intensity);
+  // --- Cozy Three-Point Lighting (Hemi + Sun + Soft Bounce Rim) ------------
+  const hemi = new THREE.HemisphereLight(theme.hemi.sky, theme.hemi.ground, theme.hemi.intensity * 1.05);
   scene.add(hemi);
   const sun = new THREE.DirectionalLight(theme.sun.color, theme.sun.intensity);
   sun.position.set(18, 30, 14);
@@ -410,11 +699,19 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
   sun.shadow.mapSize.set(1024, 1024);
   const sc = sun.shadow.camera;
   sc.left = -26; sc.right = 26; sc.top = 26; sc.bottom = -26; sc.near = 2; sc.far = 82;
-  sun.shadow.bias = -0.0006;
-  sun.shadow.normalBias = 0.04;
+  sun.shadow.bias = -0.0005;
+  sun.shadow.normalBias = 0.035;
   scene.add(sun, sun.target);
 
-  // --- Ground (center-weighted grid: crisp ring road, 64% fewer triangles) -
+  // Opposite-side pastel bounce light so shaded faces stay cozy instead of flat grey
+  const bounceLight = new THREE.DirectionalLight(
+    isSpooky ? "#a882e8" : theme.snowCaps ? "#b8d0ff" : "#ffdcb8",
+    0.48,
+  );
+  bounceLight.position.set(-22, 14, -18);
+  scene.add(bounceLight);
+
+  // --- Ground (center-weighted grid + sparkling snow / painterly meadow shader) -
   const size = 240;
   const half = size * 0.5;
   const ground = new THREE.PlaneGeometry(size, size, 108, 108);
@@ -441,34 +738,196 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
   ground.setAttribute("color", new THREE.BufferAttribute(colors, 3));
   ground.computeVertexNormals();
   ground.computeBoundingSphere();
-  const groundMesh = new THREE.Mesh(ground, new THREE.MeshLambertMaterial({ vertexColors: true }));
+
+  const groundMat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: theme.snowCaps ? 0.86 : 0.92,
+    metalness: 0.0,
+  });
+  const isSnowGround = theme.snowCaps ? 1.0 : 0.0;
+  groundMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uStyleAmount = graphicsUniforms.uStyleAmount;
+    shader.uniforms.uGrainStrength = graphicsUniforms.uGrainStrength;
+    shader.uniforms.uIsSnow = { value: isSnowGround };
+    shader.uniforms.uSunDir = { value: sunDir };
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", "#include <common>\nvarying vec3 vGrdPos;")
+      .replace(
+        "#include <worldpos_vertex>",
+        "#include <worldpos_vertex>\nvGrdPos = (modelMatrix * vec4(transformed, 1.0)).xyz;",
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        "#include <common>",
+        `#include <common>
+        uniform float uStyleAmount;
+        uniform float uGrainStrength;
+        uniform float uIsSnow;
+        uniform vec3 uSunDir;
+        varying vec3 vGrdPos;
+        float gHash(vec2 p) {
+          p = fract(p * vec2(234.34, 435.345));
+          p += dot(p, p + 34.23);
+          return fract(p.x * p.y);
+        }
+        float gNoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(gHash(i), gHash(i + vec2(1.0, 0.0)), f.x),
+            mix(gHash(i + vec2(0.0, 1.0)), gHash(i + vec2(1.0, 1.0)), f.x),
+            f.y
+          );
+        }`,
+      )
+      .replace(
+        "#include <color_fragment>",
+        `#include <color_fragment>
+        if (uStyleAmount > 0.01) {
+          float ringDist = abs(length(vGrdPos.xz) - ${RING_RADIUS.toFixed(1)});
+          float pathMask = 1.0 - smoothstep(1.35, 2.05, ringDist);
+          // Painterly micro-dapple + gentle cobblestone pattern along the ring road
+          float nMed = gNoise(vGrdPos.xz * 0.55);
+          float nFine = gNoise(vGrdPos.xz * 2.6);
+          float cobble = gNoise(vGrdPos.xz * 3.4) * 0.65 + gNoise(vGrdPos.xz * 7.2) * 0.35;
+          float surfaceVar = mix((nMed - 0.5) * 0.11 + (nFine - 0.5) * 0.06, (cobble - 0.5) * 0.18, pathMask);
+          diffuseColor.rgb *= 1.0 + surfaceVar * uStyleAmount;
+          // Subtle warm-edged path border
+          float edgeLine = smoothstep(1.25, 1.65, ringDist) * (1.0 - smoothstep(1.65, 2.1, ringDist));
+          diffuseColor.rgb *= 1.0 - edgeLine * 0.08 * uStyleAmount;
+        }`,
+      )
+      .replace(
+        "#include <opaque_fragment>",
+        `if (uStyleAmount > 0.01 && uIsSnow > 0.5) {
+          // View-dependent snow crystal sparkles glistening in sunlight
+          vec3 svViewDir = normalize(cameraPosition - vGrdPos);
+          float ringDist2 = abs(length(vGrdPos.xz) - ${RING_RADIUS.toFixed(1)});
+          float snowMask = smoothstep(1.3, 2.1, ringDist2);
+          float distFade = 1.0 - smoothstep(16.0, 42.0, length(cameraPosition - vGrdPos));
+          vec2 cell = floor(vGrdPos.xz * 7.5);
+          float r1 = gHash(cell);
+          float r2 = gHash(cell + 19.37);
+          vec3 flakeN = normalize(vec3((r1 - 0.5) * 1.2, 1.0, (r2 - 0.5) * 1.2));
+          vec3 halfV = normalize(uSunDir + svViewDir);
+          float glint = pow(max(dot(flakeN, halfV), 0.0), 42.0);
+          float sparkle = step(0.84, r1) * glint * snowMask * distFade * uStyleAmount;
+          outgoingLight += vec3(1.15, 1.2, 1.35) * sparkle * 1.45;
+        }
+        #include <opaque_fragment>`,
+      );
+  };
+  groundMat.customProgramCacheKey = () => `sv-ground-v1-${theme.snowCaps ? "snow" : "grass"}`;
+
+  const groundMesh = new THREE.Mesh(ground, groundMat);
   groundMesh.receiveShadow = true;
   freezeStatic(groundMesh);
   scene.add(groundMesh);
 
-  // --- Pond ----------------------------------------------------------------
-  const pond = new THREE.Mesh(
-    new THREE.CircleGeometry(POND.r, 28),
-    new THREE.MeshStandardMaterial({
-      color: theme.pondFrozen ? "#bfe3f5" : "#5cb8e6",
-      roughness: theme.pondFrozen ? 0.08 : 0.15,
-      metalness: 0.15,
-      transparent: true,
-      opacity: 0.92,
-    }),
-  );
+  // --- Pond (animated storybook water ripples OR crystalline frosted ice) ---
+  const pondMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: true,
+    uniforms: {
+      uTime: graphicsUniforms.uTime,
+      uStyleAmount: graphicsUniforms.uStyleAmount,
+      uFrozen: { value: theme.pondFrozen ? 1.0 : 0.0 },
+      uShallow: { value: new THREE.Color(theme.pondFrozen ? "#dff5ff" : "#7ad4f0") },
+      uDeep: { value: new THREE.Color(theme.pondFrozen ? "#8ac9e8" : "#2f8fc4") },
+      uSkyColor: { value: new THREE.Color(theme.sky.horizon) },
+      uSunDir: { value: sunDir },
+      uFogColor: { value: new THREE.Color(theme.fog) },
+      uFogNear: { value: fogNear },
+      uFogFar: { value: fogFar },
+    },
+    vertexShader: `
+      varying vec2 vLocal;
+      varying vec3 vWorld;
+      varying float vFogDepth;
+      void main() {
+        vLocal = position.xy;
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorld = wp.xyz;
+        vec4 mv = viewMatrix * wp;
+        vFogDepth = -mv.z;
+        gl_Position = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform float uStyleAmount;
+      uniform float uFrozen;
+      uniform vec3 uShallow;
+      uniform vec3 uDeep;
+      uniform vec3 uSkyColor;
+      uniform vec3 uSunDir;
+      uniform vec3 uFogColor;
+      uniform float uFogNear;
+      uniform float uFogFar;
+      varying vec2 vLocal;
+      varying vec3 vWorld;
+      varying float vFogDepth;
+
+      void main() {
+        float distNorm = clamp(length(vLocal) / ${POND.r.toFixed(2)}, 0.0, 1.0);
+        vec3 viewDir = normalize(cameraPosition - vWorld);
+        float fresnel = pow(1.0 - max(viewDir.y, 0.0), 3.0);
+
+        vec3 col;
+        float alpha = 0.94;
+        if (uFrozen > 0.5) {
+          // Translucent turquoise frosted ice with subtle skate swirls & sparkle
+          col = mix(uDeep, uShallow, pow(distNorm, 1.4));
+          float swirl = sin(vLocal.x * 2.1 + sin(vLocal.y * 1.9)) * sin(vLocal.y * 2.5 - vLocal.x * 1.4);
+          float frost = smoothstep(0.62, 0.98, distNorm) * 0.45 + smoothstep(0.65, 0.95, swirl) * 0.14 * uStyleAmount;
+          col = mix(col, vec3(0.95, 0.98, 1.0), frost);
+          col = mix(col, uSkyColor * 1.15, fresnel * 0.42);
+          vec3 halfV = normalize(uSunDir + viewDir);
+          float spec = pow(max(halfV.y, 0.0), 64.0) * 0.55;
+          col += vec3(1.0, 0.99, 0.96) * spec * (0.5 + 0.5 * uStyleAmount);
+        } else {
+          // Animated cozy water ripples, caustics & shoreline foam ring
+          float r = length(vLocal);
+          float wave1 = sin(r * 3.6 - uTime * 2.0 + sin(vLocal.x * 1.3) * 0.8);
+          float wave2 = cos(vLocal.x * 2.8 + uTime * 1.3) * sin(vLocal.y * 2.6 - uTime * 1.1);
+          vec3 n = normalize(vec3((wave1 + wave2) * 0.06 * uStyleAmount, 1.0, (wave2 - wave1) * 0.06 * uStyleAmount));
+          col = mix(uDeep, uShallow, pow(distNorm, 1.35));
+          // Gentle sunlit caustic bands
+          float caustic = smoothstep(0.55, 0.95, (wave1 * 0.5 + 0.5) * (wave2 * 0.5 + 0.5));
+          col += vec3(0.28, 0.42, 0.48) * caustic * 0.35 * uStyleAmount;
+          // Sky reflection + sun sparkle
+          col = mix(col, uSkyColor * 1.12, fresnel * 0.55);
+          vec3 halfV = normalize(uSunDir + viewDir);
+          float spec = pow(max(dot(n, halfV), 0.0), 72.0);
+          col += vec3(1.0, 0.97, 0.9) * spec * 0.85 * (0.4 + 0.6 * uStyleAmount);
+          // Soft animated shoreline foam
+          float foam = smoothstep(0.84 + sin(uTime * 1.8 + vLocal.x * 2.0) * 0.025, 0.98, distNorm);
+          col = mix(col, vec3(0.96, 0.99, 1.0), foam * 0.65 * uStyleAmount);
+          alpha = mix(0.88, 0.96, distNorm);
+        }
+
+        float fogFactor = smoothstep(uFogNear, uFogFar, vFogDepth);
+        col = mix(col, uFogColor, fogFactor);
+        gl_FragColor = vec4(col, alpha);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `,
+  });
+  const pond = new THREE.Mesh(new THREE.CircleGeometry(POND.r, 36), pondMat);
   pond.rotation.x = -Math.PI / 2;
   pond.position.set(POND.x, groundHeight(POND.x, POND.z) + 0.04, POND.z);
-  pond.receiveShadow = true;
   freezeStatic(pond);
   scene.add(pond);
   const pondRim = new THREE.Mesh(
-    new THREE.TorusGeometry(POND.r + 0.1, 0.35, 5, 28),
-    new THREE.MeshLambertMaterial({ color: theme.pondFrozen ? "#ffffff" : "#a8a29e" }),
+    new THREE.TorusGeometry(POND.r + 0.1, 0.35, 6, 36),
+    new THREE.MeshStandardMaterial({ color: theme.pondFrozen ? "#ffffff" : "#a8a29e", roughness: 0.85 }),
   );
   pondRim.rotation.x = -Math.PI / 2;
   pondRim.position.copy(pond.position);
   pondRim.scale.z = 0.4;
+  pondRim.receiveShadow = true;
   freezeStatic(pondRim);
   scene.add(pondRim);
 
@@ -523,15 +982,15 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
       }
       const starGeo = new THREE.ExtrudeGeometry(shape, { depth: 0.3, bevelEnabled: true, bevelSize: 0.08, bevelThickness: 0.08, bevelSegments: 1 });
       starGeo.center();
-      const star = new THREE.Mesh(starGeo, new THREE.MeshStandardMaterial({ color: "#ffd54a", emissive: "#ffb300", emissiveIntensity: 0.9, roughness: 0.3, metalness: 0.3 }));
+      const star = new THREE.Mesh(starGeo, new THREE.MeshStandardMaterial({ color: "#ffe066", emissive: "#ffbe26", emissiveIntensity: 1.55, roughness: 0.25, metalness: 0.35 }));
       star.position.y = 11.5;
       center.add(star);
-      const starGlow = glowSprite("#ffe082", 6, 0.75);
+      const starGlow = glowSprite("#ffe082", 6.2, 0.72);
       starGlow.position.y = 11.5;
       center.add(starGlow);
       animators.push((t) => {
         star.rotation.y = t * 0.8;
-        starGlow.material.opacity = 0.6 + Math.sin(t * 2.2) * 0.15;
+        starGlow.material.opacity = 0.58 + Math.sin(t * 2.2) * 0.14;
       });
       // Presents under the tree (merged into 1 draw call)
       const presentParts: THREE.BufferGeometry[] = [];
@@ -543,7 +1002,7 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
         const g = presentGeometry(pick(nonWhiteAccents), pick(["#ffffff", "#f4c430", "#e63946"]), w, h, d);
         presentParts.push(at(g, Math.cos(a) * r, 0, Math.sin(a) * r, rand() * Math.PI));
       }
-      const presentsMesh = new THREE.Mesh(merged(presentParts), flatToonMat);
+      const presentsMesh = new THREE.Mesh(merged(presentParts), worldClayMat);
       presentsMesh.castShadow = true;
       presentsMesh.receiveShadow = true;
       freezeStatic(presentsMesh);
@@ -619,25 +1078,34 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
   center.add(lights);
   freezeStatic(center);
 
-  // --- Houses (merged across all 4 cottages into 1 body + 1 windows + 1 bulbs) ---
+  // --- Houses (merged across all 4 cottages into 1 body + 1 windows + 1 bulbs + 1 smoke) ---
   const walls = isXmas ? ["#f2d0a4", "#ffd6e0", "#cde7f0", "#e8f0c9"] : ["#fde2c4", "#ffd6e0", "#cde7f0", "#e8f0c9"];
   const roofs = isXmas ? ["#c0392b", "#2e8b57", "#8e5cd9", "#c0392b"] : ["#e07a5f", "#81b29a", "#8e5cd9", "#3d5a80"];
-  const windowMat = new THREE.MeshLambertMaterial({ color: "#ffe9a8", emissive: "#ffc65c", emissiveIntensity: 0.9 });
+  const windowMat = new THREE.MeshStandardMaterial({
+    color: "#fff2bd",
+    emissive: "#ffb940",
+    emissiveIntensity: 1.45,
+    roughness: 0.25,
+  });
   const houseAngles = [0.45, 1.95, 3.55, 5.05];
   const houseBodyParts: THREE.BufferGeometry[] = [];
   const houseWindowParts: THREE.BufferGeometry[] = [];
   const allBulbPos: number[] = [];
   const allBulbCol: number[] = [];
+  const chimneyTops: Array<[number, number, number]> = [];
 
   houseAngles.forEach((a, i) => {
     const r = 28;
     const x = Math.cos(a) * r, z = Math.sin(a) * r;
     const y = groundHeight(x, z) - 0.05;
     const ry = -a - Math.PI / 2; // front door faces the village centre
+    const cosR = Math.cos(ry), sinR = Math.sin(ry);
     houseBodyParts.push(at(houseParts(theme, walls[i]!, roofs[i]!, isXmas), x, y, z, ry));
     houseWindowParts.push(at(windowGeometry(), x, y, z, ry));
+    // Track world-space chimney opening for cozy rising smoke puffs
+    const cx = 1.1, cy = 5.45, cz = -0.6;
+    chimneyTops.push([x + cx * cosR + cz * sinR, y + cy, z - cx * sinR + cz * cosR]);
     if (isXmas) {
-      const cosR = Math.cos(ry), sinR = Math.sin(ry);
       for (let k = 0; k <= 14; k++) {
         const u = k / 14;
         for (const [x0, z0, x1, z1] of [[-2.05, 1.85, 2.05, 1.85], [-2.05, -1.85, 2.05, -1.85]] as const) {
@@ -654,7 +1122,7 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
     colliders.push({ x, z, r: 3 });
   });
 
-  const housesMesh = new THREE.Mesh(merged(houseBodyParts), flatToonMat);
+  const housesMesh = new THREE.Mesh(merged(houseBodyParts), worldClayMat);
   housesMesh.castShadow = housesMesh.receiveShadow = true;
   freezeStatic(housesMesh);
   scene.add(housesMesh);
@@ -663,6 +1131,85 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
   const windowsMesh = new THREE.Mesh(merged(houseWindowParts), windowMat);
   freezeStatic(windowsMesh);
   scene.add(windowsMesh);
+
+  // Cozy GPU-animated chimney smoke puffs (single draw call for all cottages)
+  {
+    const puffsPerChimney = 7;
+    const smokeCount = chimneyTops.length * puffsPerChimney;
+    const smokePos = new Float32Array(smokeCount * 3);
+    const smokePhase = new Float32Array(smokeCount);
+    let si = 0;
+    for (let ci = 0; ci < chimneyTops.length; ci++) {
+      const [tx, ty, tz] = chimneyTops[ci]!;
+      for (let p = 0; p < puffsPerChimney; p++) {
+        smokePos[si * 3] = tx;
+        smokePos[si * 3 + 1] = ty;
+        smokePos[si * 3 + 2] = tz;
+        smokePhase[si] = p / puffsPerChimney + ci * 0.23;
+        si++;
+      }
+    }
+    const smokeGeo = new THREE.BufferGeometry();
+    smokeGeo.setAttribute("position", new THREE.BufferAttribute(smokePos, 3));
+    smokeGeo.setAttribute("aPhase", new THREE.BufferAttribute(smokePhase, 1));
+    const smokeMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      uniforms: {
+        uTime: uTimeUniform,
+        uScale: uScaleUniform,
+        uMap: { value: glowTexture() },
+        uStyleAmount: graphicsUniforms.uStyleAmount,
+        uFogColor: { value: new THREE.Color(theme.fog) },
+        uFogNear: { value: fogNear },
+        uFogFar: { value: fogFar },
+      },
+      vertexShader: `
+        attribute float aPhase;
+        uniform float uTime;
+        uniform float uScale;
+        varying float vAlpha;
+        varying float vFogDepth;
+        void main() {
+          float life = fract(uTime * 0.18 + aPhase);
+          vec3 p = position;
+          p.y += life * 4.2;
+          p.x += sin(life * 4.5 + aPhase * 12.0) * 0.45 + life * 0.7;
+          p.z += cos(life * 3.8 + aPhase * 9.0) * 0.35 + life * 0.3;
+          vAlpha = smoothstep(0.0, 0.16, life) * (1.0 - smoothstep(0.45, 1.0, life)) * 0.42;
+          vec4 mv = modelViewMatrix * vec4(p, 1.0);
+          vFogDepth = -mv.z;
+          float sz = mix(0.65, 2.35, life);
+          gl_PointSize = clamp(sz * (uScale / max(0.8, -mv.z)), 1.0, 72.0);
+          gl_Position = projectionMatrix * mv;
+        }
+      `,
+      fragmentShader: `
+        uniform sampler2D uMap;
+        uniform float uStyleAmount;
+        uniform vec3 uFogColor;
+        uniform float uFogNear;
+        uniform float uFogFar;
+        varying float vAlpha;
+        varying float vFogDepth;
+        void main() {
+          if (uStyleAmount < 0.05) discard;
+          vec4 tex = texture2D(uMap, gl_PointCoord);
+          float a = tex.a * vAlpha * uStyleAmount;
+          if (a < 0.01) discard;
+          float fogFactor = smoothstep(uFogNear, uFogFar, vFogDepth);
+          vec3 col = mix(vec3(0.97, 0.96, 1.0), uFogColor, fogFactor);
+          gl_FragColor = vec4(col, a * (1.0 - fogFactor * 0.7));
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }
+      `,
+    });
+    const smokePoints = new THREE.Points(smokeGeo, smokeMat);
+    smokePoints.frustumCulled = false;
+    freezeStatic(smokePoints);
+    scene.add(smokePoints);
+  }
 
   if (allBulbPos.length > 0) {
     const bg = new THREE.BufferGeometry();
@@ -711,7 +1258,7 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
   ) => {
     if (list.length === 0) return;
     const fixedInst = new THREE.InstancedMesh(parts.fixed, flatToonMat, list.length);
-    const foliageInst = new THREE.InstancedMesh(parts.foliage, flatToonMat, list.length);
+    const foliageInst = new THREE.InstancedMesh(parts.foliage, shadows ? swayFoliageMat : flatToonMat, list.length);
     for (let k = 0; k < list.length; k++) {
       const p = list[k]!;
       _v3.set(p.x, groundHeight(p.x, p.z) - 0.1, p.z);
@@ -746,11 +1293,11 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
     mountains.push(paint(at(new THREE.ConeGeometry(w, h, 6), Math.cos(a) * r, h / 2 - 2, Math.sin(a) * r, rand()), isXmas || theme.snowCaps ? "#c9d6ee" : "#9bb5a0"));
     mountains.push(paint(at(new THREE.ConeGeometry(w * 0.38, h * 0.38, 6), Math.cos(a) * r, h - 2 - h * 0.19 + 0.5, Math.sin(a) * r, rand()), "#ffffff"));
   }
-  const mountainMesh = new THREE.Mesh(merged(mountains), flatToonMat);
+  const mountainMesh = new THREE.Mesh(merged(mountains), mountainMat);
   freezeStatic(mountainMesh);
   scene.add(mountainMesh);
 
-  // --- Lampposts around the ring road (merged into 3 draw calls total) -----
+  // --- Lampposts around the ring road (merged into 4 draw calls total) -----
   const lampCount = 10;
   const poleBaseParts: THREE.BufferGeometry[] = [
     paint(at(new THREE.CylinderGeometry(0.09, 0.13, 3.2, 8), 0, 1.6, 0), "#24323f"),
@@ -765,10 +1312,28 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
   }
   const poleUnitGeo = merged(poleBaseParts);
   const lampUnitGeo = new THREE.SphereGeometry(0.26, 8, 6);
-  const lampMat = new THREE.MeshLambertMaterial({ color: "#fff2c4", emissive: "#ffcf70", emissiveIntensity: 1.2 });
+  const lampMat = new THREE.MeshStandardMaterial({
+    color: "#fff4c8",
+    emissive: "#ffc554",
+    emissiveIntensity: 1.75,
+    roughness: 0.2,
+  });
+  const lampPoolGeo = new THREE.PlaneGeometry(5.6, 5.6);
+  lampPoolGeo.rotateX(-Math.PI / 2);
+  const lampPoolMat = new THREE.MeshBasicMaterial({
+    map: glowTexture(),
+    color: "#ffd078",
+    transparent: true,
+    opacity: 0.26,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+  });
 
   const polesInst = new THREE.InstancedMesh(poleUnitGeo, flatToonMat, lampCount);
   const lampsInst = new THREE.InstancedMesh(lampUnitGeo, lampMat, lampCount);
+  const lampPoolsInst = new THREE.InstancedMesh(lampPoolGeo, lampPoolMat, lampCount);
   const lampGlowPositions: Array<[number, number, number]> = [];
   for (let i = 0; i < lampCount; i++) {
     const a = (i / lampCount) * Math.PI * 2 + 0.31;
@@ -784,17 +1349,23 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
     _v3.set(x, y + 3.4, z);
     _m4.compose(_v3, _q, _s3);
     lampsInst.setMatrixAt(i, _m4);
+    _v3.set(x, y + 0.05, z);
+    _m4.compose(_v3, _q, _s3);
+    lampPoolsInst.setMatrixAt(i, _m4);
     lampGlowPositions.push([x, y + 3.4, z]);
     colliders.push({ x, z, r: 0.35 });
   }
   polesInst.instanceMatrix.needsUpdate = true;
   lampsInst.instanceMatrix.needsUpdate = true;
+  lampPoolsInst.instanceMatrix.needsUpdate = true;
   polesInst.computeBoundingSphere();
   lampsInst.computeBoundingSphere();
+  lampPoolsInst.computeBoundingSphere();
   polesInst.castShadow = true;
   freezeStatic(polesInst);
   freezeStatic(lampsInst);
-  scene.add(polesInst, lampsInst, batchedGlowBillboards(lampGlowPositions, "#ffd27a", 2.6, 0.55));
+  freezeStatic(lampPoolsInst);
+  scene.add(polesInst, lampsInst, lampPoolsInst, batchedGlowBillboards(lampGlowPositions, "#ffd27a", 2.8, 0.55));
 
   // --- Seasonal decorations (all instanced) --------------------------------
   if (isXmas) {
@@ -874,8 +1445,8 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
       placedFlowers.push({ x, y: groundHeight(x, z), z, s: 0.8 + rand() * 0.6, color: theme.accents[Math.floor(rand() * theme.accents.length)]! });
     }
     if (placedFlowers.length > 0) {
-      const stemInst = new THREE.InstancedMesh(fParts.fixed, flatToonMat, placedFlowers.length);
-      const petalInst = new THREE.InstancedMesh(fParts.petals, flatToonMat, placedFlowers.length);
+      const stemInst = new THREE.InstancedMesh(fParts.fixed, swayFlowerMat, placedFlowers.length);
+      const petalInst = new THREE.InstancedMesh(fParts.petals, swayFlowerMat, placedFlowers.length);
       _q.identity();
       for (let i = 0; i < placedFlowers.length; i++) {
         const f = placedFlowers[i]!;
