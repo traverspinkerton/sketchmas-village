@@ -8,7 +8,7 @@ export const Drawings = Cloudflare.R2.Bucket("Drawings", { forceDestroy: true })
 
 /**
  * One Worker serves the Vite-built Three.js client as static assets and
- * runs `worker/index.ts` for `/api/*`:
+ * runs `worker/index.ts` for `/api/*` (and the HTML pages that need link-preview meta):
  *  - WORLD:    SQLite Durable Object per world code (creations + live WebSocket presence)
  *  - DRAWINGS: R2 bucket of cutout PNGs
  *  - AI:       Workers AI vision model that names each drawing and picks how it moves
@@ -16,7 +16,8 @@ export const Drawings = Cloudflare.R2.Bucket("Drawings", { forceDestroy: true })
 export class Website extends Cloudflare.Website.Vite<Website>()("Website", {
   main: "./worker/index.ts",
   assets: {
-    runWorkerFirst: ["/api/*"],
+    // "/", "/s/*", "/w/*": the Worker injects Open Graph meta for link previews (worker/share.ts).
+    runWorkerFirst: ["/api/*", "/", "/s/*", "/w/*"],
     notFoundHandling: "single-page-application",
   },
   env: {

@@ -35,6 +35,9 @@ import {
 } from "./village-ui.ts";
 import type { Cutout } from "./cutout.ts";
 import type { Details } from "./capture.ts";
+import { Sharing } from "./share.ts"; // [share]
+import { snapshotScene } from "./sharecard.ts"; // [share]
+import { prettyVillageName } from "./shareTypes.ts"; // [share]
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -114,6 +117,8 @@ async function bootVillage(world: string) {
   try {
     localStorage.setItem("world", world);
   } catch {}
+  // [share] Arriving from /s/<world>/<id>: the landing overlay greets the visitor, so keep the welcome card out of its way.
+  if (Sharing.landingFor(world)) $("welcome").classList.add("gone");
   history.replaceState(null, "", `/w/${world}${location.search}`);
 
   let worldInfo: WorldInfo;
@@ -249,6 +254,8 @@ async function bootVillage(world: string) {
     clearWorldToken(world);
     live?.close();
     live = null;
+    // [share] Don't stack the password prompt under the share landing; "Visit this village" asks instead.
+    if (sharing.landingOpen) return;
     togglePanel("settings", false);
     togglePanel("friends", false);
     togglePanel("invite", false);
@@ -342,8 +349,13 @@ async function bootVillage(world: string) {
       pop();
       if (musicOn) setMusic(true);
       canvas.focus();
+      const then = afterUnlock;
+      afterUnlock = null;
+      then?.();
     });
   });
+  /** Runs once a password prompt is answered (e.g. "Visit this village" from a share link). */
+  let afterUnlock: (() => void) | null = null;
 
   let lastSent = { x: 0, z: 0, ry: 0, moving: false, at: 0 };
   function sendPosition(now: number) {
@@ -371,6 +383,7 @@ async function bootVillage(world: string) {
     sparkle();
     const c = creationsById.get(id);
     if (c) toast(`<b>${esc(c.name)}</b>: “${esc(c.greeting)}”`);
+    if (c) sharing.offer(c); // [share]
   });
   $("jump").addEventListener("pointerdown", (e) => {
     e.stopPropagation();
@@ -432,6 +445,68 @@ async function bootVillage(world: string) {
     location.href = `/${location.search}`;
   };
 
+  // ---------------------------------------------------------------------------
+  // [share] Social sharing (src/share.ts). Must exist before the first renderFriends().
+
+  const shareLanding = Sharing.landingFor(world);
+  const sharing = new Sharing({
+    world,
+    villageName: () => (worldInfo.name && worldInfo.name !== world ? worldInfo.name : prettyVillageName(world)),
+    isLocked: () => worldInfo.locked,
+    palette: { skyTop: theme.sky.top, skyBottom: theme.sky.horizon, ground: theme.ground },
+    creations: () => [...creationsById.values()],
+    liveModel: (id) => creatures.get(id)?.pivot ?? null,
+    snapshot: () => snapshotScene(canvas, () => renderer.render(scene, camera)),
+    imageSrc: (id) => imageUrl(world, id), // the key provider (net.ts) adds ?key= for locked villages
+    fetch: async (input, init) => {
+      const headers = new Headers(init?.headers);
+      const token = getWorldToken(world);
+      if (token) headers.set("Authorization", `Bearer ${token}`);
+      const res = await fetch(input, { ...init, headers });
+      if (res.status === 401) {
+        sharing.close();
+        promptUnlock("Please unlock this village to share from it.");
+      }
+      return res;
+    },
+    toast,
+    enterWorld: (onReady) => {
+      if (worldInfo.locked && !getWorldToken(world)) {
+        afterUnlock = onReady;
+        promptUnlock();
+        return;
+      }
+      document.body.classList.remove("mode-locked");
+      $("welcome").classList.add("gone");
+      pop();
+      if (musicOn) setMusic(true);
+      canvas.focus();
+      onReady();
+    },
+    visit: (id) => visitCreation(id),
+    startNewVillage: () => {
+      location.href = `/${location.search}#create`;
+    },
+    closePanels: () => ["friends", "invite", "settings"].forEach((p) => togglePanel(p, false)),
+  });
+  $("btn-share").onclick = () => sharing.shareVillage();
+  // [/share]
+
+  /** Walk up to a drawing (♥ list "Visit", and arriving from a share link). */
+  function visitCreation(id: string) {
+    const c = creationsById.get(id);
+    if (!c) return;
+    const cr = creatures.get(id);
+    const at = cr ? cr.root.position : new THREE.Vector3(c.x, 0, c.z);
+    const len = Math.hypot(at.x, at.z);
+    const dx = len > 0.1 ? at.x / len : 0, dz = len > 0.1 ? at.z / len : -1;
+    const px = at.x - dx * 3.5, pz = at.z - dz * 3.5;
+    player.pos.set(px, groundHeight(px, pz), pz);
+    controls.yaw = Math.atan2(player.pos.x - at.x, player.pos.z - at.z);
+    togglePanel("friends", false);
+    creatures.react(id);
+  }
+
   function renderFriends() {
     const list = $("friends-list");
     const items = [...creationsById.values()].sort((a, b) => b.createdAt - a.createdAt);
@@ -445,17 +520,7 @@ async function bootVillage(world: string) {
         const visit = document.createElement("button");
         visit.className = "visit";
         visit.textContent = "Visit";
-        visit.onclick = () => {
-          const cr = creatures.get(c.id);
-          const at = cr ? cr.root.position : new THREE.Vector3(c.x, 0, c.z);
-          const len = Math.hypot(at.x, at.z);
-          const dx = len > 0.1 ? at.x / len : 0, dz = len > 0.1 ? at.z / len : -1;
-          const px = at.x - dx * 3.5, pz = at.z - dz * 3.5;
-          player.pos.set(px, groundHeight(px, pz), pz);
-          controls.yaw = Math.atan2(player.pos.x - at.x, player.pos.z - at.z);
-          togglePanel("friends", false);
-          creatures.react(c.id);
-        };
+        visit.onclick = () => visitCreation(c.id);
         const del = document.createElement("button");
         del.textContent = "Remove";
         del.onclick = async () => {
@@ -468,7 +533,7 @@ async function bootVillage(world: string) {
             else toast("Couldn't remove that one. Try again?");
           }
         };
-        li.append(visit, del);
+        li.append(visit, sharing.friendButton(c), del); // [share]
         return li;
       }),
     );
@@ -502,26 +567,33 @@ async function bootVillage(world: string) {
 
   // Initial entry flow: locked vs unlocked
   const justEntered = consumeJustEntered(world);
+  if (shareLanding) {
+    // [share] Landing overlay first. An unlocked village loads behind it; a locked one shows nothing
+    // (no drawings, no header) until "Visit this village" hands off to the password prompt.
+    $("welcome").classList.add("gone");
+    if (worldInfo.locked && !getWorldToken(world)) document.body.classList.add("mode-locked");
+    void sharing.showLanding();
+  }
   if (worldInfo.locked) {
     const existingToken = getWorldToken(world);
     if (existingToken) {
       const ok = await loadCreations();
       if (ok) {
         startLive();
-        if (justEntered) {
+        if (justEntered || shareLanding) {
           $("welcome").classList.add("gone");
         } else {
           $("welcome").dataset.mode = "enter";
           $("welcome").classList.remove("gone");
         }
       }
-    } else {
+    } else if (!shareLanding) {
       promptUnlock();
     }
   } else {
     void loadCreations();
     startLive();
-    if (justEntered) {
+    if (justEntered || shareLanding) {
       $("welcome").classList.add("gone");
     } else {
       $("welcome").dataset.mode = "enter";
@@ -541,7 +613,7 @@ async function bootVillage(world: string) {
     const dt = Math.min(0.05, timer.getDelta());
     const t = timer.getElapsed();
     const blocked =
-      capture.isOpen || !$("welcome").classList.contains("gone") || $("settings").classList.contains("open");
+      capture.isOpen || !$("welcome").classList.contains("gone") || $("settings").classList.contains("open") || sharing.landingOpen;
     if (!blocked) {
       player.update(dt, t, controls, env.colliders, camera);
       if (!hintGone && player.speed > 1) {
@@ -587,8 +659,10 @@ async function bootVillage(world: string) {
   };
 }
 
-// Route: /w/<code> enters that village; anything else opens the landing screen.
-const pathCode = location.pathname.match(/^\/w\/([a-z0-9-]+)\/?$/)?.[1];
+// Route: /w/<code> enters that village, and so does a shared drawing's link /s/<code>/<id> ([share]);
+// anything else opens the home screen.
+const pathCode =
+  location.pathname.match(/^\/w\/([a-z0-9-]+)\/?$/)?.[1] ?? location.pathname.match(/^\/s\/([a-z0-9-]+)\/[0-9a-f-]{36}\/?$/)?.[1];
 if (pathCode && WORLD_ID_RE.test(pathCode)) {
   void bootVillage(pathCode);
 } else {

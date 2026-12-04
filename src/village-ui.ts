@@ -325,6 +325,12 @@ export function initHomeScreen() {
   // Theme picker (Christmas selected by default)
   const picker = mountThemePicker($("create-theme-picker"), { preset: "christmas" }, { idPrefix: "create" });
 
+  // "/#create" (e.g. "Make my own Sketch Village" on a share landing) jumps straight to the create form.
+  if (location.hash === "#create") {
+    history.replaceState(null, "", `/${location.search}`);
+    selectTab("create");
+  }
+
   // Create village submit
   const createErr = $("create-error");
   const createSubmit = $<HTMLButtonElement>("create-submit");
