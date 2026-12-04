@@ -3,7 +3,7 @@ import * as THREE from "three";
 import { CSS2DRenderer } from "three/examples/jsm/renderers/CSS2DRenderer.js";
 import { resolveTheme } from "./theme.ts";
 import { buildWorld, groundHeight, POND, WORLD_RADIUS } from "./world.ts";
-import { createGraphicsPipeline, GRAPHICS_STYLES, type GraphicsStyle } from "./graphics.ts";
+import { createGraphicsPipeline } from "./graphics.ts";
 import { Controls, makeCharacter, Player, waddle, angleLerp, raycastGround, type CharacterModel } from "./player.ts";
 import {
   CHARACTERS,
@@ -1090,22 +1090,6 @@ async function bootVillage(world: string) {
     },
     () => creatures.list.size > 0,
   );
-
-  // Live visual style switcher (Diorama / Storybook / Plush Clay / Classic)
-  const syncStylePill = (style: GraphicsStyle) => {
-    const meta = GRAPHICS_STYLES.find((s) => s.id === style) ?? GRAPHICS_STYLES[0]!;
-    $("style-btn-emoji").textContent = meta.emoji;
-    $("style-btn-label").textContent = meta.label;
-    $("btn-style").title = `${meta.label} — ${meta.tagline} (click to switch)`;
-  };
-  syncStylePill(graphics.style);
-  graphics.onChange(syncStylePill);
-  $("btn-style").onclick = () => {
-    tap();
-    const next = graphics.cycleStyle();
-    const meta = GRAPHICS_STYLES.find((s) => s.id === next) ?? GRAPHICS_STYLES[0]!;
-    toast(`${meta.emoji} <b>${meta.label}</b> — ${meta.tagline}`);
-  };
 
   // Debug/automation hook.
   (window as unknown as { sketchVillage: object }).sketchVillage = {

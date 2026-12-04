@@ -181,13 +181,7 @@ export function resolveInitialStyle(search = location.search): GraphicsStyle {
   if (param && (GRAPHICS_STYLE_IDS as readonly string[]).includes(param)) {
     return param as GraphicsStyle;
   }
-  try {
-    const saved = localStorage.getItem(STORAGE_KEY);
-    if (saved && (GRAPHICS_STYLE_IDS as readonly string[]).includes(saved)) {
-      return saved as GraphicsStyle;
-    }
-  } catch {}
-  return "diorama";
+  return "storybook";
 }
 
 /**
