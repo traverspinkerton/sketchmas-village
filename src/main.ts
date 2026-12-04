@@ -15,7 +15,7 @@ import {
   Live,
   uploadCreation,
 } from "./net.ts";
-import { pop, sparkle, startMusic, stopMusic } from "./audio.ts";
+import { boing, pop, sparkle, startMusic, stopMusic, tap } from "./audio.ts";
 import {
   DEFAULT_THEME_SETTINGS,
   imageUrl,
@@ -39,6 +39,11 @@ import type { Details } from "./capture.ts";
 import { Sharing } from "./share.ts"; // [share]
 import { snapshotScene } from "./sharecard.ts"; // [share]
 import { prettyVillageName } from "./shareTypes.ts"; // [share]
+// [kids]
+import "./kids.css";
+import { Celebration, FriendFinder, friendlyError, GrownUpGate, PenguinDance } from "./kids.ts";
+import { isVoiceOn, setVoiceOn, speak, speakGreeting } from "./voice.ts";
+// [/kids]
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -304,24 +309,48 @@ async function bootVillage(world: string) {
   const article = (w: string) => (/^[aeiou]/i.test(w) ? "an" : "a");
 
   const hint = $("hint");
-  hint.textContent = coarse ? "Drag the left side to walk • drag the right side to look" : "WASD / arrows to walk • drag to look • space to jump";
+  hint.textContent = coarse ? "👈 Drag left to walk • 👆 Tap a friend!" : "⬅️⬆️⬇️➡️ Walk • Space Jump • 👆 Click a friend!";
+
+  // [kids] Kid-friendly controllers (grown-up gate, celebrations, dance, friend compass)
+  const gate = new GrownUpGate();
+  const celebration = new Celebration();
+  const dance = new PenguinDance();
+  const friendFinder = new FriendFinder((id) => visitCreation(id));
+  function syncFriendFinder(preferId?: string) {
+    const token = getWorldToken(world);
+    const chosen =
+      (preferId ? creationsById.get(preferId) : undefined) ??
+      (friendFinder.targetId ? creationsById.get(friendFinder.targetId) : undefined) ??
+      [...creationsById.values()].sort((a, b) => b.createdAt - a.createdAt)[0];
+    friendFinder.setTarget(chosen ? { id: chosen.id, name: chosen.name, imgSrc: imageUrl(world, chosen.id, token) } : null);
+  }
+  // [/kids]
 
   // ---------------------------------------------------------------------------
   // Creations
 
-  const creatures = new Creatures(scene, world, env.colliders, () => {});
+  const creatures = new Creatures(scene, world, env.colliders, (c) => {
+    // [kids] Friendly audio & rate-limited spoken greeting when penguin walks near a friend
+    pop();
+    speakGreeting(c.id, c.name, c.greeting);
+  });
 
   const creationsById = new Map<string, Creation>();
   function addCreation(c: Creation, celebrate: boolean, image?: HTMLCanvasElement) {
     if (creationsById.has(c.id)) return;
     creationsById.set(c.id, c);
     void creatures.add(c, { celebrate, image, faceToward: celebrate ? player.pos : undefined });
-    if (celebrate) sparkle();
+    if (celebrate) {
+      sparkle();
+      celebration.trigger(c.name, { artist: c.artist }); // [kids]
+    }
+    syncFriendFinder(celebrate ? c.id : undefined); // [kids]
     renderFriends();
   }
   function removeCreation(id: string) {
     creationsById.delete(id);
     creatures.remove(id);
+    syncFriendFinder(); // [kids]
     renderFriends();
   }
 
@@ -349,8 +378,8 @@ async function bootVillage(world: string) {
       controls.yaw = toward + Math.PI + 0.75; // over the shoulder, so you see both of you
       controls.pitch = 0.22;
       player.showcase = { target: new THREE.Vector3(creation.x, groundHeight(creation.x, creation.z), creation.z), height: creation.size, until: performance.now() + 4500 };
-      const by = creation.artist ? ` by ${esc(creation.artist)}` : "";
-      toast(`Meet <b>${esc(creation.name)}</b>, ${article(creation.kind)} ${esc(creation.kind)}${by}!`, 5000);
+      // [kids] celebration.trigger() already shows the joyful "Yay! Meet <name>!" banner (avoid overlapping toast).
+      void article;
     }
     return creation;
   }
@@ -475,7 +504,7 @@ async function bootVillage(world: string) {
         return false;
       }
       console.error(err);
-      toast("Couldn't reach the village. Is the server running?");
+      toast(friendlyError(err, "🐧 Oops! The village is taking a quick nap. Try again soon!"));
       return true;
     }
   }
@@ -523,12 +552,28 @@ async function bootVillage(world: string) {
     sparkle();
     const c = creationsById.get(id);
     if (c) toast(`<b>${esc(c.name)}</b>: “${esc(c.greeting)}”`);
+    if (c) speakGreeting(c.id, c.name, c.greeting, { tapped: true }); // [kids]
     if (c) sharing.offer(c); // [share]
   });
   $("jump").addEventListener("pointerdown", (e) => {
     e.stopPropagation();
+    boing(); // [kids]
     controls.jumpRequested = true;
   });
+  // [kids] Easy Wave/Dance button for the penguin — nearby friends jump & wave back!
+  $("btn-dance").onclick = () => {
+    dance.trigger();
+    let waved = 0;
+    for (const [cid, cr] of creatures.list) {
+      if (cr.root.position.distanceTo(player.pos) < 7.5) {
+        creatures.react(cid);
+        waved++;
+      }
+    }
+    toast(waved > 0 ? "👋 Yay! Your friends waved back!" : "🐧 Happy penguin dance!");
+    speak(waved > 0 ? "Hello friends!" : "Yay! Penguin dance!");
+  };
+  // [/kids]
 
   // ---------------------------------------------------------------------------
   // Panels
@@ -537,12 +582,18 @@ async function bootVillage(world: string) {
     for (const p of ["friends", "invite", "settings"]) if (p !== id) $(p).classList.remove("open");
     $(id).classList.toggle("open", force);
   }
-  document.querySelectorAll<HTMLElement>("[data-close]").forEach((b) => (b.onclick = () => togglePanel(b.dataset.close!, false)));
-  $("btn-friends").onclick = () => togglePanel("friends");
-  $("btn-invite").onclick = async () => {
-    togglePanel("invite");
-    const { default: QRCode } = await import("qrcode");
-    await QRCode.toCanvas($<HTMLCanvasElement>("qr"), location.origin + `/w/${world}`, { width: 400, margin: 1, color: { dark: "#2a2c48", light: "#ffffff" } });
+  document.querySelectorAll<HTMLElement>("[data-close]").forEach((b) => (b.onclick = () => { tap(); togglePanel(b.dataset.close!, false); }));
+  $("btn-friends").onclick = () => {
+    tap();
+    togglePanel("friends");
+  };
+  $("btn-invite").onclick = () => {
+    tap();
+    gate.require("invite from another phone", async () => {
+      togglePanel("invite");
+      const { default: QRCode } = await import("qrcode");
+      await QRCode.toCanvas($<HTMLCanvasElement>("qr"), location.origin + `/w/${world}`, { width: 400, margin: 1, color: { dark: "#2a2c48", light: "#ffffff" } });
+    });
   };
 
   const settingsPanel = setupSettingsPanel({
@@ -564,8 +615,11 @@ async function bootVillage(world: string) {
     onAuthError: () => promptUnlock("Please unlock this village to change its settings."),
   });
   $("btn-settings").onclick = () => {
-    settingsPanel.sync(worldInfo);
-    togglePanel("settings");
+    tap();
+    gate.require("open Village Settings", () => {
+      settingsPanel.sync(worldInfo);
+      togglePanel("settings");
+    });
   };
 
   async function copyLink() {
@@ -578,12 +632,18 @@ async function bootVillage(world: string) {
     }
   }
   $("copy-link").onclick = copyLink;
-  $("world-chip").onclick = copyLink;
+  $("world-chip").onclick = () => {
+    tap();
+    gate.require("copy the village link", () => void copyLink());
+  };
   $("new-world").onclick = () => {
     location.href = `/${location.search}`;
   };
   $("enter-home").onclick = () => {
-    location.href = `/${location.search}`;
+    tap();
+    gate.require("leave this village", () => {
+      location.href = `/${location.search}`;
+    });
   };
 
   // ---------------------------------------------------------------------------
@@ -629,11 +689,15 @@ async function bootVillage(world: string) {
       location.href = `/${location.search}#create`;
     },
     closePanels: () => ["friends", "invite", "settings"].forEach((p) => togglePanel(p, false)),
+    guardShare: (reason, proceed) => gate.require(reason, proceed), // [kids]
   });
-  $("btn-share").onclick = () => sharing.shareVillage();
+  $("btn-share").onclick = () => {
+    tap();
+    sharing.shareVillage();
+  };
   // [/share]
 
-  /** Walk up to a drawing (♥ list "Visit", and arriving from a share link). */
+  /** Walk up to a drawing (♥ list "Go see!", Find friend pill, and arriving from a share link). */
   function visitCreation(id: string) {
     const c = creationsById.get(id);
     if (!c) return;
@@ -643,9 +707,16 @@ async function bootVillage(world: string) {
     const dx = len > 0.1 ? at.x / len : 0, dz = len > 0.1 ? at.z / len : -1;
     const px = at.x - dx * 3.5, pz = at.z - dz * 3.5;
     player.pos.set(px, groundHeight(px, pz), pz);
+    player.heading = Math.atan2(at.x - px, at.z - pz); // [kids] face the friend
     controls.yaw = Math.atan2(player.pos.x - at.x, player.pos.z - at.z);
+    controls.pitch = 0.2;
+    player.showcase = { target: new THREE.Vector3(at.x, groundHeight(at.x, at.z), at.z), height: c.size, until: performance.now() + 2600 }; // [kids]
     togglePanel("friends", false);
     creatures.react(id);
+    sparkle(); // [kids]
+    syncFriendFinder(id); // [kids]
+    toast(`🧭 Saying hello to <b>${esc(c.name)}</b>!`);
+    speak(`Here is ${c.name}!`); // [kids]
   }
 
   function renderFriends() {
@@ -657,24 +728,42 @@ async function bootVillage(world: string) {
     list.replaceChildren(
       ...items.map((c) => {
         const li = document.createElement("li");
-        li.innerHTML = `<img alt="" src="${imageUrl(world, c.id, token)}"><div class="who"><b>${esc(c.name)}</b><small>${esc(c.kind)}${c.artist ? ` · by ${esc(c.artist)}` : ""}</small></div>`;
-        const visit = document.createElement("button");
-        visit.className = "visit";
-        visit.textContent = "Visit";
-        visit.onclick = () => visitCreation(c.id);
-        const del = document.createElement("button");
-        del.textContent = "Remove";
-        del.onclick = async () => {
-          if (!confirm(`Say goodbye to ${c.name}?`)) return;
-          try {
-            await deleteCreation(world, c.id);
-            removeCreation(c.id);
-          } catch (err) {
-            if (err instanceof AuthError) promptUnlock("Please unlock this village to continue.");
-            else toast("Couldn't remove that one. Try again?");
-          }
+        li.className = "friend-card";
+        const mainBtn = document.createElement("button");
+        mainBtn.type = "button";
+        mainBtn.className = "friend-main-btn";
+        mainBtn.setAttribute("aria-label", `Take me to ${c.name}`);
+        mainBtn.innerHTML = `<span class="friend-thumb-wrap"><img alt="" src="${imageUrl(world, c.id, token)}"></span><span class="who"><b>${esc(c.name)}</b><small>${esc(c.kind)}${c.artist ? ` · by ${esc(c.artist)}` : ""}</small></span><span class="friend-go-pill">🧭 Go see!</span>`;
+        mainBtn.onclick = () => {
+          tap();
+          visitCreation(c.id);
         };
-        li.append(visit, sharing.friendButton(c), del); // [share]
+
+        const grownRow = document.createElement("div");
+        grownRow.className = "friend-grownup-row";
+        const grownLabel = document.createElement("span");
+        grownLabel.className = "friend-grownup-label";
+        grownLabel.textContent = "Grown-ups:";
+        const del = document.createElement("button");
+        del.type = "button";
+        del.className = "remove-btn";
+        del.textContent = "Remove";
+        del.setAttribute("aria-label", `Grown-ups: Remove ${c.name}`);
+        del.onclick = () => {
+          tap();
+          gate.require(`remove ${c.name} from the village`, async () => {
+            try {
+              await deleteCreation(world, c.id);
+              removeCreation(c.id);
+              toast(`Said goodbye to <b>${esc(c.name)}</b>.`);
+            } catch (err) {
+              if (err instanceof AuthError) promptUnlock("Please unlock this village to continue.");
+              else toast(friendlyError(err, "🐧 Couldn't remove that one. Try again?"));
+            }
+          });
+        };
+        grownRow.append(grownLabel, sharing.friendButton(c), del); // [share]
+        li.append(mainBtn, grownRow);
         return li;
       }),
     );
@@ -697,12 +786,34 @@ async function bootVillage(world: string) {
     if (on) startMusic(theme.music);
     else stopMusic();
   }
-  $("btn-music").onclick = () => setMusic(!musicOn);
+  $("btn-music").onclick = () => {
+    tap();
+    setMusic(!musicOn);
+  };
   $("btn-music").setAttribute("aria-pressed", String(musicOn));
+  // [kids] Voice helper toggle (persisted in localStorage)
+  const voiceBtn = $("btn-voice");
+  const syncVoiceBtn = () => {
+    const on = isVoiceOn();
+    voiceBtn.setAttribute("aria-pressed", String(on));
+    voiceBtn.setAttribute("aria-label", on ? "Mute voice helper" : "Turn on voice helper");
+    voiceBtn.title = on ? "Voice helper: ON" : "Voice helper: OFF";
+  };
+  syncVoiceBtn();
+  voiceBtn.onclick = () => {
+    tap();
+    const next = !isVoiceOn();
+    setVoiceOn(next);
+    syncVoiceBtn();
+    toast(next ? "🔊 Voice helper is on!" : "🔇 Voice helper is muted.");
+    if (next) speak("Voice helper is on!");
+  };
+  // [/kids]
   $("start").onclick = () => {
     $("welcome").classList.add("gone");
     pop();
     if (musicOn) setMusic(true);
+    speak(`Welcome to ${worldInfo.name}! Tap Draw to add a picture!`); // [kids]
     canvas.focus();
   };
 
@@ -750,7 +861,7 @@ async function bootVillage(world: string) {
   const settingsEl = $("settings");
   runLoop(
     (dt, t, now) => {
-      const blocked = capture.isOpen || !welcomeEl.classList.contains("gone") || settingsEl.classList.contains("open") || sharing.landingOpen;
+      const blocked = capture.isOpen || !welcomeEl.classList.contains("gone") || settingsEl.classList.contains("open") || sharing.landingOpen || gate.isOpen; // [kids]
       if (!blocked) {
         player.update(dt, t, controls, env.colliders, camera, true);
         if (!hintGone && player.speed > 1) {
@@ -762,6 +873,15 @@ async function bootVillage(world: string) {
         controls.yaw += dt * 0.08;
         player.update(dt, t, controls, env.colliders, camera, false);
       }
+      // [kids] Penguin wave/dance overlay & Find-your-friends arrow update
+      dance.apply(player.penguin, t, dt);
+      if (friendFinder.targetId) {
+        const cr = creatures.get(friendFinder.targetId);
+        const c = creationsById.get(friendFinder.targetId);
+        const targetPos = cr ? cr.root.position : c ? { x: c.x, z: c.z } : null;
+        friendFinder.update(player.pos, controls.yaw, targetPos);
+      }
+      // [/kids]
       for (const v of visitors.values()) {
         const k = 1 - Math.exp(-dt * 8);
         const tx = v.target.x, tz = v.target.z;

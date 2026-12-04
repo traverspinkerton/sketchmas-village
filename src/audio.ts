@@ -153,3 +153,110 @@ export function stopMusic() {
   if (musicTimer !== null) clearInterval(musicTimer);
   musicTimer = null;
 }
+
+// ---------------------------------------------------------------------------
+// [kids] Gentle kid-friendly UI & celebration sound effects
+
+/** Soft wooden marimba tap for every kid button press. */
+export function tap() {
+  if (document.hidden) return;
+  try {
+    const a = ac();
+    const now = a.currentTime;
+    const o = a.createOscillator();
+    const g = a.createGain();
+    o.type = "sine";
+    o.frequency.setValueAtTime(520, now);
+    o.frequency.exponentialRampToValueAtTime(740, now + 0.06);
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.14, now + 0.008);
+    g.gain.exponentialRampToValueAtTime(0.0008, now + 0.11);
+    o.connect(g).connect(master!);
+    o.onended = () => g.disconnect();
+    o.start(now);
+    o.stop(now + 0.12);
+  } catch {}
+}
+
+/** Playful springy boing when the penguin jumps. */
+export function boing() {
+  if (document.hidden) return;
+  try {
+    const a = ac();
+    const now = a.currentTime;
+    const o = a.createOscillator();
+    const g = a.createGain();
+    o.type = "sine";
+    o.frequency.setValueAtTime(260, now);
+    o.frequency.exponentialRampToValueAtTime(640, now + 0.14);
+    o.frequency.exponentialRampToValueAtTime(520, now + 0.22);
+    g.gain.setValueAtTime(0.16, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+    o.connect(g).connect(master!);
+    o.onended = () => g.disconnect();
+    o.start(now);
+    o.stop(now + 0.25);
+  } catch {}
+}
+
+/** Silly happy three-note wiggle for penguin dance & wave. */
+export function wiggleSound() {
+  if (document.hidden) return;
+  try {
+    const a = ac();
+    const now = a.currentTime;
+    const notes = [523.25, 659.25, 783.99, 1046.5];
+    for (let i = 0; i < notes.length; i++) {
+      bell(notes[i]!, now + i * 0.075, 0.35, 0.09);
+    }
+  } catch {}
+}
+
+/** Celebratory rising fanfare + bell shimmer when a drawing comes to life. */
+export function cheer() {
+  if (document.hidden) return;
+  try {
+    const a = ac();
+    const now = a.currentTime;
+    const fanfare = [523.25, 659.25, 783.99, 1046.5, 1318.5];
+    for (let i = 0; i < fanfare.length; i++) {
+      bell(fanfare[i]!, now + i * 0.085, 0.85, 0.11);
+    }
+    // Bright top chord sparkle
+    bell(1567.98, now + 0.42, 1.1, 0.09);
+    bell(2093.0, now + 0.46, 1.1, 0.07);
+    const src = a.createBufferSource();
+    src.buffer = getShimmerBuffer(a);
+    const hp = a.createBiquadFilter();
+    hp.type = "highpass";
+    hp.frequency.value = 5500;
+    const g = a.createGain();
+    g.gain.value = 0.14;
+    src.connect(hp).connect(g).connect(master!);
+    src.onended = () => g.disconnect();
+    src.start(now + 0.2);
+  } catch {}
+}
+
+/** Gentle, friendly two-note "oops" (never harsh). */
+export function oops() {
+  if (document.hidden) return;
+  try {
+    const a = ac();
+    const now = a.currentTime;
+    const notes = [440, 349.23];
+    for (let i = 0; i < notes.length; i++) {
+      const o = a.createOscillator();
+      const g = a.createGain();
+      o.type = "triangle";
+      o.frequency.setValueAtTime(notes[i]!, now + i * 0.11);
+      g.gain.setValueAtTime(0.1, now + i * 0.11);
+      g.gain.exponentialRampToValueAtTime(0.001, now + i * 0.11 + 0.16);
+      o.connect(g).connect(master!);
+      o.onended = () => g.disconnect();
+      o.start(now + i * 0.11);
+      o.stop(now + i * 0.11 + 0.17);
+    }
+  } catch {}
+}
+// [/kids]

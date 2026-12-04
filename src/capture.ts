@@ -1,6 +1,8 @@
 import { loadImageForAnalysis, makeCutout, toImageData, type Analysis, type Cutout } from "./cutout.ts";
 import { BatchManager, MAX_BATCH_SIZE, type BatchItem, type BatchUploader } from "./batch.ts";
-import { shutter } from "./audio.ts";
+import { oops, shutter, tap } from "./audio.ts";
+import { friendlyError } from "./kids.ts";
+import { speak } from "./voice.ts";
 import type { Creation } from "./shared.ts";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -94,16 +96,28 @@ export class Capture {
     this.video.playsInline = true;
     this.video.muted = true;
 
-    $("capture-close").onclick = () => this.close();
+    $("capture-close").onclick = () => {
+      tap();
+      this.close();
+    };
     $("snap").onclick = () => this.snap();
     $("flip").onclick = () => {
+      tap();
       this.facing = this.facing === "environment" ? "user" : "environment";
       void this.startCamera();
     };
-    $("multi-snap-toggle").onclick = () => this.setMultiSnap(!this.multiSnap);
-    $("camera-review").onclick = () => this.openReviewOrBatch();
+    $("multi-snap-toggle").onclick = () => {
+      tap();
+      this.setMultiSnap(!this.multiSnap);
+    };
+    $("camera-review").onclick = () => {
+      tap();
+      this.openReviewOrBatch();
+    };
 
     $("retake").onclick = () => {
+      tap();
+      this.clearError();
       this.batch.clear();
       this.standaloneItemId = null;
       this.showStep("camera");
@@ -112,7 +126,10 @@ export class Capture {
     $<HTMLInputElement>("upload2").onchange = (e) => void this.fromFiles(e, "replace-if-single");
     $<HTMLInputElement>("upload-batch").onchange = (e) => void this.fromFiles(e, "append");
     $<HTMLInputElement>("sensitivity").oninput = () => this.recut();
-    $("bring").onclick = () => void this.submitSingle();
+    $("bring").onclick = () => {
+      tap();
+      void this.submitSingle();
+    };
 
     $("edit-cancel").onclick = () => this.closeItemEditor(false);
     $("edit-save").onclick = () => this.closeItemEditor(true);
@@ -216,15 +233,43 @@ export class Capture {
     this.multiSnap = on;
     const btn = $("multi-snap-toggle");
     btn.setAttribute("aria-pressed", String(on));
-    btn.textContent = on ? "Keep snapping: ON" : "Keep snapping";
+    btn.textContent = on ? "📸 Grown-ups: Keep snapping ON" : "📸 Grown-ups: Keep snapping";
     this.renderCameraTray();
+  }
+
+  private showError(message: string, onRetry?: () => void) {
+    const box = $("capture-error");
+    const txt = $("capture-error-text");
+    const btn = $<HTMLButtonElement>("capture-error-retry");
+    txt.textContent = message;
+    if (onRetry) {
+      btn.hidden = false;
+      btn.onclick = () => {
+        tap();
+        this.clearError();
+        onRetry();
+      };
+    } else {
+      btn.hidden = true;
+      btn.onclick = null;
+    }
+    box.hidden = false;
+    oops();
+    speak("Oops! Let's try that again!");
+  }
+
+  private clearError() {
+    const box = document.getElementById("capture-error");
+    if (box) box.hidden = true;
   }
 
   private showStep(step: "camera" | "review" | "batch" | "busy") {
     this.sheet.dataset.step = step;
     if (step === "camera") {
+      this.clearError();
       void this.startCamera();
       this.renderCameraTray();
+      speak("Hold your drawing up to the camera, or tap Pick photo!");
     } else {
       this.stopCamera();
     }
@@ -246,7 +291,7 @@ export class Capture {
     msg.textContent = "Waking up the camera…";
     msg.hidden = false;
     if (!navigator.mediaDevices?.getUserMedia) {
-      msg.textContent = "This browser can't use the camera here. Choose photos instead!";
+      msg.textContent = "📷 No camera here — tap Pick photo below!";
       return;
     }
     try {
@@ -259,9 +304,8 @@ export class Capture {
       await this.video.play();
       msg.hidden = true;
       this.loop();
-    } catch (err) {
-      console.warn(err);
-      msg.textContent = "We couldn't open the camera. You can choose photos of your drawings instead!";
+    } catch {
+      msg.textContent = "📷 Camera is resting — tap Pick photo below!";
     }
   }
 
@@ -445,8 +489,8 @@ export class Capture {
 
     if (!decodedAny) {
       if (this.batch.items.length === 0) {
-        alert("Hmm, those photos didn't open. Try another one?");
         this.showStep("camera");
+        this.showError("🐧 Hmm, that photo didn't open. Let's pick another one!");
       } else {
         this.openReviewOrBatch();
       }
@@ -512,9 +556,12 @@ export class Capture {
   private openStandaloneReview(item: BatchItem) {
     this.standaloneItemId = item.id;
     this.editingItemId = null;
-    $("review-title").textContent = "Here’s your cutout!";
+    this.clearError();
+    $("review-title").textContent = "✨ Look at your drawing!";
     $("review-single-actions").hidden = false;
     $("review-edit-actions").hidden = true;
+    const grownups = document.getElementById("review-grownups") as HTMLDetailsElement | null;
+    if (grownups) grownups.open = false;
 
     const src = this.batch.sources.get(item.sourceId);
     const splitBar = $("review-split-bar");
@@ -532,6 +579,7 @@ export class Capture {
 
     this.loadIntoEditor(item.analysis, item.threshold, item.erased, item.excluded);
     this.showStep("review");
+    speak("Look at your drawing! Tap Bring it to life!");
   }
 
   private toggleStandaloneSplit() {
@@ -548,10 +596,13 @@ export class Capture {
     if (!item || item.status === "uploading" || item.status === "waiting" || item.status === "done") return;
     this.editingItemId = item.id;
     this.standaloneItemId = null;
+    this.clearError();
     $("review-title").textContent = "Fine-tune this drawing";
     $("review-split-bar").hidden = true;
     $("review-single-actions").hidden = true;
     $("review-edit-actions").hidden = false;
+    const grownups = document.getElementById("review-grownups") as HTMLDetailsElement | null;
+    if (grownups) grownups.open = true;
 
     $<HTMLInputElement>("what").value = item.hint;
     const artistInput = $<HTMLInputElement>("artist");
@@ -611,8 +662,10 @@ export class Capture {
         view.width = view.height = 10;
         ctx.clearRect(0, 0, 10, 10);
         status.textContent = this.undoStack.length
-          ? "Oops, that rubbed out everything! Tap Undo to bring it back."
-          : "I can't spot a drawing yet. Slide toward “more”, or try a photo with bolder lines.";
+          ? "🐧 Oops, that rubbed out everything! Tap Undo to bring it back."
+          : "🐧 I can't spot a drawing yet! Grown-ups can slide toward “more” below, or tap Retake.";
+        const grownups = document.getElementById("review-grownups") as HTMLDetailsElement | null;
+        if (grownups) grownups.open = true;
         bring.disabled = true;
         saveBtn.disabled = false;
         return;
@@ -624,30 +677,37 @@ export class Capture {
       ctx.drawImage(src, 0, 0);
       bring.disabled = false;
       saveBtn.disabled = false;
+      if (this.cutout.coverage > 0.85) {
+        const grownups = document.getElementById("review-grownups") as HTMLDetailsElement | null;
+        if (grownups) grownups.open = true;
+      }
       status.textContent =
         this.cutout.coverage > 0.85
-          ? "That looks like the whole page. Slide toward “less”, or move closer with paper all around the edges."
+          ? "🐧 That looks like the whole page! Grown-ups can slide toward “less” below."
           : this.erasing
             ? "Rub over anything that isn’t part of your drawing."
-            : "Looking good! Use the slider or the eraser if bits are missing or extra.";
+            : "Ready! Tap the big green button below!";
     });
   }
 
   private async submitSingle() {
     if (!this.cutout) return;
+    this.clearError();
     const hint = $<HTMLInputElement>("what").value.trim();
     const artist = $<HTMLInputElement>("artist").value.trim();
     this.saveArtist(artist);
-    this.showBusy("Sprinkling village magic…", "Your drawing is getting puffed up and a name is being picked.");
+    this.showBusy("✨ Sprinkling village magic…", "Your drawing is waking up right now!");
     try {
       await this.callbacks.onSubmit(this.cutout, { hint, artist });
       this.batch.clear();
       this.standaloneItemId = null;
       this.close();
     } catch (err) {
-      console.error(err);
-      alert(`Oh no, the magic fizzled: ${(err as Error).message}. Try again?`);
       this.sheet.dataset.step = "review";
+      this.showError(
+        friendlyError(err, "🐧 Oh no, the magic wand wiggled! Your drawing is still safe right here — tap Try again!"),
+        () => void this.submitSingle(),
+      );
     }
   }
 

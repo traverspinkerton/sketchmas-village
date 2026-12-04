@@ -1,0 +1,907 @@
+/* ==========================================================================
+   Sketch Village — Kid-friendly layer for 5-year-olds (src/kids.css)
+   Imported from src/main.ts to avoid conflicts with src/style.css & mobile.css
+   ========================================================================== */
+
+/* ---------- High-contrast focus rings & accessibility ---------- */
+.continue-bar[hidden] {
+  display: none !important;
+}
+button:focus-visible,
+input:focus-visible,
+summary:focus-visible,
+label.ghost-btn:focus-within {
+  outline: 3px solid #ff9f1c;
+  outline-offset: 2px;
+}
+
+/* ---------- Big, obvious close buttons for kids ---------- */
+.close.kid-close,
+.panel .close.kid-close {
+  width: 50px;
+  height: 50px;
+  background: white;
+  color: var(--ink);
+  box-shadow: 0 4px 12px rgba(42, 44, 72, 0.16), inset 0 0 0 2.5px #d9d3eb;
+}
+.close.kid-close svg,
+.panel .close.kid-close svg {
+  width: 24px;
+  height: 24px;
+}
+.close.kid-close:hover,
+.panel .close.kid-close:hover {
+  background: #fff1f2;
+  color: var(--berry-deep);
+  box-shadow: 0 4px 12px rgba(230, 57, 70, 0.2), inset 0 0 0 2.5px var(--berry);
+}
+
+/* ---------- HUD: Kid-first hierarchy + calm grown-up pills ---------- */
+.hud-actions {
+  align-items: center;
+}
+
+#btn-friends {
+  min-height: 48px;
+  padding: 0 18px;
+  font-size: 16px;
+  font-weight: 700;
+  background: #ffffff;
+  color: var(--ink);
+  box-shadow: 0 6px 18px rgba(42, 44, 72, 0.18), inset 0 0 0 2.5px #ffd2d7;
+}
+#btn-friends svg {
+  width: 22px;
+  height: 22px;
+}
+
+.pill.kid-audio-pill {
+  min-height: 46px;
+  min-width: 46px;
+  background: rgba(255, 255, 255, 0.92);
+}
+.pill.kid-audio-pill[aria-pressed="true"] {
+  background: var(--pine);
+  color: white;
+}
+
+.pill.grownup-pill {
+  height: 40px;
+  font-size: 13.5px;
+  font-weight: 600;
+  background: rgba(255, 255, 255, 0.72);
+  color: var(--ink-soft);
+  box-shadow: 0 4px 12px rgba(42, 44, 72, 0.12), inset 0 0 0 1.5px rgba(42, 44, 72, 0.08);
+}
+.pill.grownup-pill.icon {
+  width: 40px;
+}
+.pill.grownup-pill .lock-pip {
+  font-size: 11px;
+  line-height: 1;
+  opacity: 0.78;
+}
+
+/* Primary kid Draw! button: >= 64px tall, high contrast, joyful icon-first */
+.add-btn {
+  min-height: 68px;
+  padding: 14px 32px 14px 24px;
+  font-size: 23px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+  border: 3px solid rgba(255, 255, 255, 0.85);
+}
+.add-btn svg {
+  width: 32px;
+  height: 32px;
+}
+
+/* ---------- Kid action dock: Jump & Wave/Dance ---------- */
+body.mode-home .kid-dock,
+body.mode-locked .kid-dock,
+body.mode-home .friend-finder,
+body.mode-locked .friend-finder {
+  display: none !important;
+}
+
+.kid-dock {
+  position: fixed;
+  right: 16px;
+  bottom: calc(22px + var(--safe-b));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  z-index: 6;
+}
+
+.kid-dock .jump,
+.kid-action-btn {
+  position: static;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  width: 68px;
+  height: 68px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.94);
+  color: var(--ink);
+  box-shadow: 0 6px 0 rgba(42, 44, 72, 0.18), 0 10px 22px rgba(42, 44, 72, 0.22), inset 0 0 0 3px white;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+.kid-dock .jump:active,
+.kid-action-btn:active {
+  transform: translateY(4px) scale(0.95);
+  box-shadow: 0 2px 0 rgba(42, 44, 72, 0.18), 0 6px 12px rgba(42, 44, 72, 0.18);
+}
+.kid-dock .jump {
+  background: linear-gradient(180deg, #3da378, var(--pine));
+  color: white;
+  box-shadow: 0 6px 0 #1d5a40, 0 10px 22px rgba(29, 90, 64, 0.3), inset 0 0 0 2.5px rgba(255, 255, 255, 0.65);
+}
+.kid-dock .jump svg {
+  width: 26px;
+  height: 26px;
+  color: white;
+}
+.kid-action-btn.dance-btn {
+  background: linear-gradient(180deg, #ffe27a, #ffbe2e);
+  color: #2a2c48;
+  box-shadow: 0 6px 0 #c78b00, 0 10px 22px rgba(199, 139, 0, 0.28), inset 0 0 0 2.5px rgba(255, 255, 255, 0.8);
+}
+.kid-action-btn .kid-emoji {
+  font-size: 24px;
+  line-height: 1;
+}
+
+/* ---------- Find Your Friends on-screen arrow pill ---------- */
+.friend-finder {
+  position: fixed;
+  top: calc(74px + var(--safe-t));
+  left: 16px;
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 58px;
+  max-width: min(260px, calc(100vw - 32px));
+  padding: 6px 14px 6px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.94);
+  color: var(--ink);
+  box-shadow: 0 8px 22px rgba(42, 44, 72, 0.2), inset 0 0 0 2.5px #ffd54a;
+  transition: transform 0.15s ease, box-shadow 0.2s ease;
+}
+.friend-finder[hidden] {
+  display: none;
+}
+.friend-finder:hover {
+  transform: translateY(-2px);
+}
+.friend-finder:active {
+  transform: scale(0.96);
+}
+.friend-finder.is-near {
+  box-shadow: 0 8px 22px rgba(47, 125, 91, 0.25), inset 0 0 0 2.5px var(--pine);
+}
+.ff-thumb {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: #fff7e6;
+  border: 2px solid #ffe08a;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  padding: 3px;
+}
+.ff-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.ff-text {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+  text-align: left;
+}
+.ff-text small {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  color: var(--pine);
+}
+.ff-name {
+  font-size: 15.5px;
+  font-weight: 700;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 120px;
+}
+.ff-arrow {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: var(--berry);
+  color: white;
+  display: grid;
+  place-items: center;
+  transition: transform 0.12s linear;
+}
+.friend-finder.is-near .ff-arrow {
+  background: var(--pine);
+}
+.ff-arrow svg {
+  width: 20px;
+  height: 20px;
+}
+
+/* ---------- Home & Welcome screens: Picture-first for kids ---------- */
+.kid-steps {
+  list-style: none;
+  margin: 0 0 22px;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+}
+.kid-steps li {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: white;
+  border-radius: 20px;
+  padding: 14px 8px;
+  box-shadow: 0 4px 12px rgba(42, 44, 72, 0.08), inset 0 0 0 2px #ede8f6;
+  text-align: center;
+}
+.kid-step-pic {
+  font-size: 34px;
+  line-height: 1;
+}
+.kid-step-word {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.15;
+}
+
+.big-btn.kid-primary {
+  min-height: 66px;
+  font-size: 22px;
+  font-weight: 700;
+  padding: 16px 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+
+.grownup-footer {
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1.5px dashed #e6e0f2;
+  font-size: 13px;
+  color: var(--ink-soft);
+}
+.grownup-footer .link-btn {
+  margin-top: 2px;
+  font-size: 13.5px;
+}
+
+/* Theme cards with big friendly emojis */
+.theme-emoji {
+  position: absolute;
+  left: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 20px;
+  line-height: 1;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.25));
+}
+.theme-swatch {
+  height: 40px;
+}
+.theme-card {
+  min-height: 70px;
+}
+
+/* ---------- Collapsible "Grown-ups" sections ---------- */
+.grownup-box {
+  background: #f8f5fd;
+  border-radius: 18px;
+  border: 2px solid #e4ddf2;
+  padding: 10px 14px;
+  text-align: left;
+}
+.grownup-box summary {
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink-soft);
+  min-height: 36px;
+}
+.grownup-box summary::-webkit-details-marker {
+  display: none;
+}
+.grownup-box summary::after {
+  content: "▾";
+  font-size: 15px;
+  transition: transform 0.15s ease;
+}
+.grownup-box[open] summary::after {
+  transform: rotate(180deg);
+}
+.grownup-box-body {
+  display: grid;
+  gap: 12px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1.5px solid #e9e3f5;
+}
+
+.grownup-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  color: var(--ink-soft);
+  background: #efeaf8;
+  padding: 3px 10px;
+  border-radius: 999px;
+}
+
+/* ---------- Capture sheet: Big friendly buttons & tucked grown-up tools ---------- */
+.sheet h3 {
+  margin: 4px 56px 14px 4px;
+  font-size: 23px;
+  font-weight: 700;
+}
+
+.camera-primary-row {
+  gap: 14px;
+}
+.camera-primary-row .ghost-btn {
+  min-height: 60px;
+  padding: 12px 18px;
+  font-size: 16px;
+  font-weight: 700;
+  gap: 8px;
+  border-radius: 20px;
+  box-shadow: 0 4px 12px rgba(42, 44, 72, 0.1), inset 0 0 0 2.5px #ddd7ee;
+}
+.snap {
+  width: 84px;
+  height: 84px;
+}
+.snap span {
+  width: 64px;
+  height: 64px;
+}
+.camera-grownup-row {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1.5px dashed #e6e0f2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+.camera-grownup-row .tip {
+  margin: 0;
+  font-size: 12.5px;
+}
+
+/* Review step: Bring it to life right below preview, grown-up controls tucked away */
+.step-review .review-kid-actions {
+  position: static;
+  margin: 14px 0 12px;
+  padding: 0;
+  background: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.step-review .review-kid-actions .big-btn {
+  flex: 1 1 220px;
+  min-height: 66px;
+  font-size: 21px;
+  font-weight: 700;
+}
+.step-review .review-kid-actions .ghost-btn {
+  min-height: 58px;
+  padding: 12px 20px;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.capture-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0 0 12px;
+  padding: 12px 14px;
+  border-radius: 18px;
+  background: #fff3d6;
+  color: #5c3a00;
+  box-shadow: inset 0 0 0 2px #ffd06b;
+  font-size: 15px;
+  font-weight: 600;
+  text-align: left;
+}
+.capture-error[hidden] {
+  display: none !important;
+}
+.capture-error-retry {
+  flex: none;
+  min-height: 44px;
+  padding: 8px 16px;
+  border-radius: 999px;
+  background: var(--pine);
+  color: white;
+  font-size: 14.5px;
+  font-weight: 700;
+}
+
+/* ---------- Friends list: Big picture cards for kids ---------- */
+.panel#friends {
+  width: min(410px, calc(100vw - 24px));
+}
+.friends-list {
+  gap: 12px;
+}
+.friends-list li.friend-card {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  background: white;
+  border-radius: 22px;
+  padding: 12px;
+  box-shadow: 0 4px 14px rgba(42, 44, 72, 0.1), inset 0 0 0 2px #ebe6f6;
+}
+.friend-main-btn {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 76px;
+  padding: 4px;
+  border-radius: 16px;
+  text-align: left;
+  transition: transform 0.12s ease, background 0.12s ease;
+}
+.friend-main-btn:hover {
+  background: #f5fbf8;
+}
+.friend-main-btn:active {
+  transform: scale(0.98);
+}
+.friend-thumb-wrap {
+  flex: none;
+  width: 72px;
+  height: 72px;
+  border-radius: 16px;
+  background: #fff8eb;
+  border: 2px solid #f4e6c8;
+  display: grid;
+  place-items: center;
+  padding: 4px;
+  overflow: hidden;
+}
+.friends-list li.friend-card .friend-thumb-wrap img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.friend-main-btn .who {
+  flex: 1;
+  min-width: 0;
+}
+.friend-main-btn .who b {
+  display: block;
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.friend-main-btn .who small {
+  display: block;
+  font-size: 13.5px;
+  color: var(--ink-soft);
+}
+.friend-go-pill {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 54px;
+  padding: 0 16px;
+  border-radius: 999px;
+  background: var(--pine);
+  color: white;
+  font-size: 15.5px;
+  font-weight: 700;
+  box-shadow: 0 4px 0 #1d5a40;
+}
+.friend-grownup-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1.5px dashed #ede8f6;
+}
+.friend-grownup-label {
+  margin-right: auto;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-soft);
+}
+.friends-list .friend-grownup-row button {
+  min-height: 36px;
+  padding: 6px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-soft);
+  background: #f9f7fd;
+}
+.friends-list .friend-grownup-row button.remove-btn:hover {
+  color: var(--berry-deep);
+  background: #fff0f1;
+}
+
+/* ---------- Grown-up Gate modal ---------- */
+.gate-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgba(28, 30, 56, 0.58);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s ease;
+}
+.gate-overlay.open {
+  opacity: 1;
+  pointer-events: auto;
+}
+.gate-card {
+  position: relative;
+  width: min(400px, 100%);
+  background: var(--cream);
+  border-radius: 30px;
+  border: 4px solid white;
+  padding: 24px 22px 24px;
+  text-align: center;
+  box-shadow: 0 30px 80px rgba(20, 22, 46, 0.45);
+  transform: translateY(16px) scale(0.96);
+  transition: transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.gate-overlay.open .gate-card {
+  transform: none;
+}
+.gate-card.shake {
+  animation: gate-shake 0.35s ease;
+}
+@keyframes gate-shake {
+  20% { transform: translateX(-8px); }
+  45% { transform: translateX(8px); }
+  70% { transform: translateX(-5px); }
+  100% { transform: translateX(0); }
+}
+.gate-badge {
+  font-size: 40px;
+  line-height: 1;
+  margin-bottom: 6px;
+}
+.gate-card h3 {
+  margin: 0 0 4px;
+  font-size: 24px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.gate-reason {
+  margin: 0 0 16px;
+  font-size: 14.5px;
+  color: var(--ink-soft);
+}
+.gate-math {
+  background: white;
+  border-radius: 20px;
+  padding: 14px;
+  box-shadow: inset 0 0 0 2px #e6e2f0;
+}
+.gate-question {
+  margin: 0 0 12px;
+  font-size: 22px;
+  font-weight: 700;
+  color: var(--berry-deep);
+}
+.gate-choices {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+}
+.gate-choice {
+  min-height: 58px;
+  border-radius: 16px;
+  background: #f5f3fc;
+  color: var(--ink);
+  font-size: 22px;
+  font-weight: 700;
+  box-shadow: inset 0 0 0 2px #ded8ef;
+  transition: transform 0.1s ease, background 0.12s ease;
+}
+.gate-choice:hover {
+  background: #e9f6f0;
+  box-shadow: inset 0 0 0 2px var(--pine);
+}
+.gate-choice:active {
+  transform: scale(0.95);
+}
+.gate-choice.wrong {
+  background: #fde8ea;
+  color: var(--berry-deep);
+  box-shadow: inset 0 0 0 2px var(--berry);
+}
+.gate-feedback {
+  min-height: 1.4em;
+  margin: 10px 0 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--berry-deep);
+}
+.gate-or {
+  position: relative;
+  margin: 14px 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-soft);
+}
+.gate-or::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 1.5px;
+  background: #e6e0f2;
+}
+.gate-or span {
+  position: relative;
+  padding: 0 10px;
+  background: var(--cream);
+}
+.gate-hold-btn {
+  position: relative;
+  overflow: hidden;
+  width: 100%;
+  min-height: 54px;
+  border-radius: 999px;
+  background: white;
+  color: var(--ink);
+  font-size: 16px;
+  font-weight: 700;
+  box-shadow: inset 0 0 0 2.5px #d9d3eb;
+  touch-action: none;
+}
+.gate-hold-fill {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, #49b084, var(--pine));
+  transform: scaleX(0);
+  transform-origin: left center;
+  pointer-events: none;
+}
+.gate-hold-label {
+  position: relative;
+  z-index: 1;
+}
+.gate-hold-btn.holding .gate-hold-label {
+  color: white;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+
+/* ---------- Celebration confetti & banner ---------- */
+.confetti-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 45;
+}
+.celebrate-banner {
+  position: fixed;
+  left: 50%;
+  top: calc(78px + var(--safe-t));
+  transform: translate(-50%, -24px) scale(0.9);
+  z-index: 12;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 24px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #fffdf7, #fff4d6);
+  color: var(--ink);
+  font-size: 21px;
+  font-weight: 700;
+  box-shadow: 0 14px 36px rgba(42, 44, 72, 0.25), inset 0 0 0 3px #ffd54a;
+  opacity: 0;
+  pointer-events: none;
+  max-width: calc(100vw - 24px);
+  text-align: center;
+  transition: opacity 0.3s ease, transform 0.35s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.celebrate-banner.show {
+  opacity: 1;
+  transform: translate(-50%, 0) scale(1);
+}
+.celebrate-banner b {
+  color: var(--berry);
+}
+.celebrate-banner small {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink-soft);
+}
+.celebrate-icon {
+  font-size: 24px;
+  line-height: 1;
+}
+
+/* ---------- Responsive polish for phone (390x844) & tablet (1024x768) ---------- */
+@media (max-width: 560px) {
+  .brand {
+    max-width: calc(100vw - 210px);
+  }
+  .hud-actions {
+    gap: 5px;
+  }
+  #btn-friends {
+    min-height: 42px;
+    padding: 0 12px;
+    font-size: 14.5px;
+  }
+  .pill.kid-audio-pill {
+    min-height: 40px;
+    min-width: 40px;
+    width: 40px;
+    height: 40px;
+  }
+  .pill.grownup-pill {
+    height: 36px;
+    padding: 0 9px;
+    font-size: 12px;
+  }
+  .pill.grownup-pill.icon {
+    width: 36px;
+  }
+  .add-btn {
+    min-height: 64px;
+    font-size: 20px;
+    padding: 12px 24px 12px 18px;
+    bottom: calc(18px + var(--safe-b));
+  }
+  .kid-dock {
+    right: 12px;
+    bottom: calc(18px + var(--safe-b));
+    gap: 8px;
+  }
+  .kid-dock .jump,
+  .kid-action-btn {
+    width: 64px;
+    height: 64px;
+    font-size: 11px;
+  }
+  .friend-finder {
+    top: calc(70px + var(--safe-t));
+    left: 12px;
+    min-height: 52px;
+    padding: 5px 10px 5px 6px;
+    gap: 8px;
+  }
+  .ff-thumb {
+    width: 38px;
+    height: 38px;
+  }
+  .ff-name {
+    font-size: 14px;
+    max-width: 96px;
+  }
+  .ff-arrow {
+    width: 30px;
+    height: 30px;
+  }
+  .kid-steps {
+    gap: 8px;
+  }
+  .kid-steps li {
+    padding: 11px 6px;
+  }
+  .kid-step-pic {
+    font-size: 28px;
+  }
+  .kid-step-word {
+    font-size: 13.5px;
+  }
+  .celebrate-banner {
+    top: calc(134px + var(--safe-t));
+    font-size: 17px;
+    padding: 10px 16px;
+  }
+  .hint {
+    bottom: calc(164px + var(--safe-b));
+  }
+  .friend-thumb-wrap {
+    width: 60px;
+    height: 60px;
+  }
+  .friend-go-pill {
+    min-height: 48px;
+    padding: 0 13px;
+    font-size: 14px;
+  }
+}
+
+/* ---------- Reduced motion accessibility ---------- */
+@media (prefers-reduced-motion: reduce) {
+  .brand-mark,
+  .snowglobe,
+  .magic,
+  .mini-spin,
+  .batch-pill-dot {
+    animation: none !important;
+  }
+  .sheet-card,
+  .gate-card,
+  .celebrate-banner,
+  .toast,
+  .welcome,
+  .panel,
+  .friend-finder,
+  .ff-arrow,
+  .add-btn,
+  .big-btn,
+  .kid-dock .jump,
+  .kid-action-btn,
+  .share-chip {
+    transition: none !important;
+    animation: none !important;
+  }
+  .flash.go {
+    animation: none !important;
+  }
+}

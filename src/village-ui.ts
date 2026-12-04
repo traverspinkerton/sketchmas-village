@@ -22,8 +22,19 @@ import {
   unlockWorld,
   updateWorldSettings,
 } from "./net.ts";
+import { oops, tap } from "./audio.ts";
+import { friendlyError } from "./kids.ts";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+
+const THEME_EMOJIS: Record<ThemeId, string> = {
+  christmas: "🎄",
+  winter: "❄️",
+  spring: "🌸",
+  summer: "☀️",
+  autumn: "🍂",
+  halloween: "🎃",
+};
 
 const PARTICLE_LABELS: Record<ParticleKind, string> = {
   snow: "Snow",
@@ -88,6 +99,10 @@ export function mountThemePicker(
     const swatch = document.createElement("span");
     swatch.className = "theme-swatch";
     swatch.style.background = `linear-gradient(180deg, ${t.sky.top} 0%, ${t.sky.horizon} 62%, ${t.ground} 62%, ${t.ground} 100%)`;
+    const emoji = document.createElement("span");
+    emoji.className = "theme-emoji";
+    emoji.setAttribute("aria-hidden", "true");
+    emoji.textContent = THEME_EMOJIS[id];
     const dots = document.createElement("span");
     dots.className = "theme-dots";
     for (const c of t.accents.slice(0, 3)) {
@@ -95,7 +110,7 @@ export function mountThemePicker(
       dot.style.background = c;
       dots.append(dot);
     }
-    swatch.append(dots);
+    swatch.append(emoji, dots);
 
     const label = document.createElement("span");
     label.className = "theme-label";
@@ -103,6 +118,7 @@ export function mountThemePicker(
 
     btn.append(swatch, label);
     btn.onclick = () => {
+      tap();
       state = { preset: id };
       syncUI();
       opts?.onChange?.(getValue());
@@ -111,11 +127,11 @@ export function mountThemePicker(
     grid.append(btn);
   }
 
-  // Optional colour & weather overrides
+  // Optional colour & weather overrides (tucked cleanly for grown-ups)
   const details = document.createElement("details");
   details.className = "customize-box";
   const summary = document.createElement("summary");
-  summary.textContent = "Customize colours & weather";
+  summary.textContent = "🎨 Grown-ups: Colours & weather";
   details.append(summary);
 
   const body = document.createElement("div");
@@ -351,7 +367,7 @@ export function initHomeScreen() {
     const password = pwInput.value || undefined;
 
     createSubmit.disabled = true;
-    createSubmit.textContent = "Creating village…";
+    createSubmit.textContent = "✨ Building village…";
     try {
       let created: { world: WorldInfo; token?: string } | null = null;
       let code = "";
@@ -374,10 +390,11 @@ export function initHomeScreen() {
       markJustEntered(code);
       location.href = `/w/${code}${location.search}`;
     } catch (err) {
-      createErr.textContent = err instanceof Error ? err.message : "Could not create village.";
+      oops();
+      createErr.textContent = friendlyError(err, "🐧 Oops! We couldn't build that village yet. Tap to try again!");
       createErr.hidden = false;
       createSubmit.disabled = false;
-      createSubmit.textContent = "Create village";
+      createSubmit.textContent = "🚀 Make Village!";
     }
   };
 

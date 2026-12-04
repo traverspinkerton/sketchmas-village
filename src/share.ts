@@ -56,6 +56,8 @@ export interface ShareHost {
   /** Start making a brand-new village (the create-village screen). */
   startNewVillage(): void;
   closePanels(): void;
+  /** Optional grown-up gate before opening the share sheet (and its external links). */
+  guardShare?: (reason: string, proceed: () => void) => void;
 }
 
 type Img = HTMLImageElement | HTMLCanvasElement;
@@ -148,12 +150,16 @@ export class Sharing {
   // Entry points
 
   shareVillage() {
-    this.open({ kind: "village", showArtist: false, version: 0 });
+    const run = () => this.open({ kind: "village", showArtist: false, version: 0 });
+    if (this.host.guardShare) this.host.guardShare("share this village", run);
+    else run();
   }
 
   shareCreation(c: Creation) {
     this.hideChip();
-    this.open({ kind: "creation", creation: c, showArtist: false, version: 0 });
+    const run = () => this.open({ kind: "creation", creation: c, showArtist: false, version: 0 });
+    if (this.host.guardShare) this.host.guardShare(`share ${c.name}`, run);
+    else run();
   }
 
   /** After tapping a drawing: a big "Share <name>" button for a few seconds. */
@@ -201,7 +207,7 @@ export class Sharing {
     el.setAttribute("aria-labelledby", "share-title");
     el.innerHTML = `
       <div class="sheet-card">
-        <button class="close" data-share="close" aria-label="Close">${ICON.close}</button>
+        <button class="close kid-close" data-share="close" aria-label="Close">${ICON.close}</button>
         <h3 id="share-title">Share</h3>
         <figure class="share-preview">
           <img alt="" />
