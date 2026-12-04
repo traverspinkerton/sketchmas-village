@@ -3,9 +3,8 @@ import * as THREE from "three";
 /**
  * "Balloon" inflation: turns a flat cutout's silhouette into a puffy,
  * plush-toy-like mesh. Height at each pixel grows with its distance from the
- * outline, so fat bodies get round and thin arms stay slim. Front and back
- * surfaces meet exactly at the outline, so the result is a closed shape with
- * the drawing printed on both sides.
+ * outline using a pillowy dome profile, outlines are softly smoothed, seam
+ * normals wrap cleanly around the rim, and the drawing appears on both sides.
  */
 
 const INF = 1e20;
@@ -54,16 +53,57 @@ function distanceTransform(inside: Uint8Array, W: number, H: number): Float32Arr
   return out;
 }
 
+export interface Point3 {
+  x: number;
+  y: number;
+  z: number;
+}
+
+/**
+ * Normalized silhouette landmarks (height = 1, feet at y = 0, x centered on 0)
+ * extracted during inflation so procedural cartoon features (eyes, cheeks,
+ * feet, wings, wheels, shadow) sit flush on the puffed surface.
+ */
+export interface BodyAnatomy {
+  /** Normalized width (aspect ratio). */
+  width: number;
+  /** Maximum front half-thickness (normalized). */
+  maxZ: number;
+  /** Front-facing eye anchors (left & right on +Z) and suggested radius. */
+  frontEyes: { left: Point3; right: Point3; radius: number };
+  /** Side-facing head anchor (on +Z; mirror z for -Z) for left & right facings. */
+  sideEye: {
+    left: Point3 & { radius: number };
+    right: Point3 & { radius: number };
+  };
+  /** Bottom silhouette span for placing feet or wheels. */
+  bottom: { minX: number; maxX: number; centerX: number; width: number; z: number };
+  /** Mid-body span for placing wings on flyers. */
+  mid: { minX: number; maxX: number; centerX: number; y: number; z: number };
+  /** Dominant drawing RGB (0..255) for tinting matching nubs/wings. */
+  dominantRgb: [number, number, number];
+}
+
 export interface Inflated {
   geometry: THREE.BufferGeometry;
   /** Width / height of the resulting shape (height is normalized to 1). */
   aspect: number;
+  /** Precomputed landmarks for cartoon features. */
+  anatomy: BodyAnatomy;
 }
 
-export function inflate(image: CanvasImageSource & { width: number; height: number }, resolution = 84, puff = 0.4): Inflated {
+function clamp(v: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(hi, v));
+}
+
+export function inflate(
+  image: CanvasImageSource & { width: number; height: number },
+  resolution = 80,
+  puff = 0.56,
+): Inflated {
   const iw = image.width, ih = image.height;
   const s = resolution / Math.max(iw, ih);
-  const gw = Math.max(4, Math.round(iw * s)), gh = Math.max(4, Math.round(ih * s));
+  const gw = Math.max(6, Math.round(iw * s)), gh = Math.max(6, Math.round(ih * s));
   const canvas = document.createElement("canvas");
   canvas.width = gw;
   canvas.height = gh;
@@ -71,77 +111,160 @@ export function inflate(image: CanvasImageSource & { width: number; height: numb
   ctx.drawImage(image, 0, 0, gw, gh);
   const data = ctx.getImageData(0, 0, gw, gh).data;
 
-  // Pad by one pixel so the outline always has outside neighbours.
-  const W = gw + 2, H = gh + 2;
+  // Pad by two pixels so soft silhouette smoothing always has outside neighbours.
+  const PAD = 2;
+  const W = gw + PAD * 2, H = gh + PAD * 2;
+  const rawAlpha = new Float32Array(W * H);
+  for (let y = 0; y < gh; y++) {
+    for (let x = 0; x < gw; x++) {
+      rawAlpha[(y + PAD) * W + (x + PAD)] = data[(y * gw + x) * 4 + 3]! / 255;
+    }
+  }
+
+  // Subtle 3x3 Gaussian blur + slightly generous threshold rounds jagged
+  // cutout edges and thickens spindly limbs so they inflate into cute plush shapes.
+  const blurred = new Float32Array(W * H);
+  for (let y = 1; y < H - 1; y++) {
+    for (let x = 1; x < W - 1; x++) {
+      const i = y * W + x;
+      blurred[i] =
+        (rawAlpha[i]! * 4 +
+          (rawAlpha[i - 1]! + rawAlpha[i + 1]! + rawAlpha[i - W]! + rawAlpha[i + W]!) * 2 +
+          (rawAlpha[i - W - 1]! + rawAlpha[i - W + 1]! + rawAlpha[i + W - 1]! + rawAlpha[i + W + 1]!)) /
+        16;
+    }
+  }
+
   const inside = new Uint8Array(W * H);
-  for (let y = 0; y < gh; y++)
-    for (let x = 0; x < gw; x++) if (data[(y * gw + x) * 4 + 3]! > 127) inside[(y + 1) * W + x + 1] = 1;
+  let insideCount = 0;
+  for (let y = 1; y < H - 1; y++) {
+    for (let x = 1; x < W - 1; x++) {
+      const i = y * W + x;
+      if (blurred[i]! > 0.42 || rawAlpha[i]! > 0.5) {
+        inside[i] = 1;
+        insideCount++;
+      }
+    }
+  }
+  // Fallback in case a tiny/faint image had no pixels pass the threshold.
+  if (insideCount < 9) {
+    const cx = Math.floor(W / 2), cy = Math.floor(H / 2);
+    for (let dy = -2; dy <= 2; dy++) {
+      for (let dx = -2; dx <= 2; dx++) {
+        inside[(cy + dy) * W + (cx + dx)] = 1;
+      }
+    }
+  }
 
   const dist = distanceTransform(inside, W, H);
   const boundary = new Uint8Array(W * H);
-  for (let y = 1; y < H - 1; y++)
+  for (let y = 1; y < H - 1; y++) {
     for (let x = 1; x < W - 1; x++) {
       const i = y * W + x;
-      if (inside[i] && (!inside[i - 1] || !inside[i + 1] || !inside[i - W] || !inside[i + W])) boundary[i] = 1;
+      if (inside[i] && (!inside[i - 1] || !inside[i + 1] || !inside[i - W] || !inside[i + W])) {
+        boundary[i] = 1;
+      }
     }
+  }
 
   let dmax = 1;
   for (let i = 0; i < W * H; i++) if (inside[i]) dmax = Math.max(dmax, dist[i]! - 1);
+
+  // Pillowy, chubby plush profile: blends a spherical dome sqrt(2t - t^2)
+  // (vertical tangent at the rim so edges feel rounded, not flat-sided) with
+  // a gentle power curve so thick areas bulge softly like a stuffed toy.
+  const maxDim = Math.max(gw, gh);
+  const targetPeak = clamp(puff * dmax, maxDim * 0.085, maxDim * 0.21);
   let height = new Float32Array(W * H);
   for (let i = 0; i < W * H; i++) {
     if (!inside[i] || boundary[i]) continue;
-    const d = Math.max(0, dist[i]! - 1);
-    height[i] = puff * dmax * Math.pow(d / dmax, 0.6) + 0.35;
+    const t = clamp((dist[i]! - 1) / Math.max(1, dmax), 0, 1);
+    const dome = Math.sqrt(Math.max(0, 2 * t - t * t));
+    const soft = Math.pow(t, 0.55);
+    const profile = dome * 0.65 + soft * 0.35;
+    height[i] = targetPeak * profile + 0.3;
   }
-  // Relax heights for a rounder, smoother surface (outline stays pinned at 0).
-  for (let it = 0; it < 4; it++) {
+
+  // Relax interior heights for a silky-smooth plush cushion surface (outline pinned at 0).
+  for (let it = 0; it < 12; it++) {
     const next = new Float32Array(height);
-    for (let y = 1; y < H - 1; y++)
+    for (let y = 1; y < H - 1; y++) {
       for (let x = 1; x < W - 1; x++) {
         const i = y * W + x;
         if (!inside[i] || boundary[i]) continue;
-        const avg = (height[i - 1]! + height[i + 1]! + height[i - W]! + height[i + W]!) / 4;
-        next[i] = height[i]! * 0.5 + avg * 0.5;
+        const avg =
+          (height[i - 1]! + height[i + 1]! + height[i - W]! + height[i + W]!) * 0.2 +
+          (height[i - W - 1]! + height[i - W + 1]! + height[i + W - 1]! + height[i + W + 1]!) * 0.05;
+        next[i] = height[i]! * 0.35 + avg * 0.65;
       }
+    }
     height = next;
   }
 
-  // Pixel-centre positions, then smooth the staircase outline.
+  // Pixel-centre positions, then Taubin-style smoothing of the staircase outline
+  // (smooths jagged steps without shrinking the silhouette).
   const px = new Float32Array(W * H), py = new Float32Array(W * H);
-  for (let y = 0; y < H; y++)
+  for (let y = 0; y < H; y++) {
     for (let x = 0; x < W; x++) {
       px[y * W + x] = x;
       py[y * W + x] = y;
     }
-  for (let it = 0; it < 3; it++) {
+  }
+  const smoothBoundary = (weight: number) => {
     const nx = new Float32Array(px), ny = new Float32Array(py);
-    for (let y = 1; y < H - 1; y++)
+    for (let y = 1; y < H - 1; y++) {
       for (let x = 1; x < W - 1; x++) {
         const i = y * W + x;
         if (!boundary[i]) continue;
         let sx = 0, sy = 0, c = 0;
-        for (let dy = -1; dy <= 1; dy++)
+        for (let dy = -1; dy <= 1; dy++) {
           for (let dx = -1; dx <= 1; dx++) {
             const j = i + dy * W + dx;
             if (boundary[j]) { sx += px[j]!; sy += py[j]!; c++; }
           }
-        nx[i] = px[i]! * 0.5 + (sx / c) * 0.5;
-        ny[i] = py[i]! * 0.5 + (sy / c) * 0.5;
+        }
+        if (c > 0) {
+          nx[i] = px[i]! + (sx / c - px[i]!) * weight;
+          ny[i] = py[i]! + (sy / c - py[i]!) * weight;
+        }
       }
+    }
+    px.set(nx);
+    py.set(ny);
+  };
+  for (let it = 0; it < 5; it++) {
+    smoothBoundary(0.5);
+    smoothBoundary(-0.32);
+  }
+  // Lightly relax the ring of interior vertices adjacent to the boundary so edge quads stay clean.
+  {
+    const nx = new Float32Array(px), ny = new Float32Array(py);
+    for (let y = 1; y < H - 1; y++) {
+      for (let x = 1; x < W - 1; x++) {
+        const i = y * W + x;
+        if (!inside[i] || boundary[i]) continue;
+        if (boundary[i - 1] || boundary[i + 1] || boundary[i - W] || boundary[i + W]) {
+          nx[i] = (px[i]! * 2 + px[i - 1]! + px[i + 1]! + px[i - W]! + px[i + W]!) / 6;
+          ny[i] = (py[i]! * 2 + py[i - 1]! + py[i + 1]! + py[i - W]! + py[i + W]!) / 6;
+        }
+      }
+    }
     px.set(nx);
     py.set(ny);
   }
 
   const index = new Int32Array(W * H).fill(-1);
+  const isBoundaryVertex: boolean[] = [];
   const positions: number[] = [];
   const uvs: number[] = [];
   let count = 0;
   for (let i = 0; i < W * H; i++) {
     if (!inside[i]) continue;
     index[i] = count++;
-    const u = (px[i]! - 1 + 0.5) / gw;
-    const v = (py[i]! - 1 + 0.5) / gh;
-    positions.push(u * gw, (1 - v) * gh, height[i]!);
+    isBoundaryVertex.push(boundary[i] === 1);
+    const u = clamp((px[i]! - PAD + 0.5) / gw, 0, 1);
+    const v = clamp((py[i]! - PAD + 0.5) / gh, 0, 1);
+    positions.push((px[i]! - PAD + 0.5), gh - (py[i]! - PAD + 0.5), height[i]!);
     uvs.push(u, 1 - v);
   }
   // Back side duplicates every vertex with mirrored depth.
@@ -156,7 +279,7 @@ export function inflate(image: CanvasImageSource & { width: number; height: numb
     indices.push(a, b, c);
     indices.push(c + frontCount, b + frontCount, a + frontCount);
   };
-  for (let y = 0; y < H - 1; y++)
+  for (let y = 0; y < H - 1; y++) {
     for (let x = 0; x < W - 1; x++) {
       const a = index[y * W + x]!, b = index[y * W + x + 1]!;
       const c = index[(y + 1) * W + x]!, d = index[(y + 1) * W + x + 1]!;
@@ -169,12 +292,14 @@ export function inflate(image: CanvasImageSource & { width: number; height: numb
         else tri(a, c, b);
       }
     }
+  }
 
   // Normalize: height 1, feet at y=0, centred on x.
-  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, maxZ = 0;
   for (let k = 0; k < positions.length; k += 3) {
     minX = Math.min(minX, positions[k]!); maxX = Math.max(maxX, positions[k]!);
     minY = Math.min(minY, positions[k + 1]!); maxY = Math.max(maxY, positions[k + 1]!);
+    maxZ = Math.max(maxZ, Math.abs(positions[k + 2]!));
   }
   const scale = 1 / Math.max(1e-6, maxY - minY);
   const cx = (minX + maxX) / 2;
@@ -183,14 +308,257 @@ export function inflate(image: CanvasImageSource & { width: number; height: numb
     positions[k + 1] = (positions[k + 1]! - minY) * scale;
     positions[k + 2] = positions[k + 2]! * scale;
   }
+  const normMaxZ = maxZ * scale;
+  const aspect = (maxX - minX) * scale;
 
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
   geometry.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
   geometry.setIndex(indices);
   geometry.computeVertexNormals();
+
+  // Weld seam normals between front & back boundary vertices so the rim wraps
+  // smoothly like a plush pillow AND inverted-hull ink outlines expand cleanly
+  // with zero seam crack.
+  const normAttr = geometry.attributes.normal as THREE.BufferAttribute;
+  for (let k = 0; k < frontCount; k++) {
+    if (!isBoundaryVertex[k]) continue;
+    const kb = k + frontCount;
+    let nx = normAttr.getX(k) + normAttr.getX(kb);
+    let ny = normAttr.getY(k) + normAttr.getY(kb);
+    const len = Math.hypot(nx, ny);
+    if (len > 1e-4) {
+      nx /= len;
+      ny /= len;
+      normAttr.setXYZ(k, nx, ny, 0);
+      normAttr.setXYZ(kb, nx, ny, 0);
+    }
+  }
+  normAttr.needsUpdate = true;
   geometry.computeBoundingSphere();
-  return { geometry, aspect: (maxX - minX) / Math.max(1e-6, maxY - minY) };
+
+  const anatomy = extractAnatomy({
+    W, H, PAD, gw, gh, inside, dist, dmax, height, data,
+    scale, cx, minY, aspect, normMaxZ,
+  });
+
+  return { geometry, aspect, anatomy };
+}
+
+interface AnatomyInput {
+  W: number;
+  H: number;
+  PAD: number;
+  gw: number;
+  gh: number;
+  inside: Uint8Array;
+  dist: Float32Array;
+  dmax: number;
+  height: Float32Array;
+  data: Uint8ClampedArray;
+  scale: number;
+  cx: number;
+  minY: number;
+  aspect: number;
+  normMaxZ: number;
+}
+
+function extractAnatomy(inp: AnatomyInput): BodyAnatomy {
+  const { W, H, PAD, gw, gh, inside, dist, dmax, height, data, scale, cx, minY, aspect, normMaxZ } = inp;
+
+  const gridToNormX = (gx: number) => (gx - PAD + 0.5 - cx) * scale;
+  const gridToNormY = (gy: number) => (gh - (gy - PAD + 0.5) - minY) * scale;
+  const normToGridX = (nx: number) => nx / scale + cx + PAD - 0.5;
+  const normToGridY = (ny: number) => gh - (ny / scale + minY) + PAD - 0.5;
+
+  // Bilinear sample of the normalized front surface Z at any normalized (nx, ny).
+  const sampleSurfaceZ = (nx: number, ny: number): number => {
+    const gx = clamp(normToGridX(nx), 0, W - 2);
+    const gy = clamp(normToGridY(ny), 0, H - 2);
+    const x0 = Math.floor(gx), y0 = Math.floor(gy);
+    const fx = gx - x0, fy = gy - y0;
+    const h00 = height[y0 * W + x0]!;
+    const h10 = height[y0 * W + x0 + 1]!;
+    const h01 = height[(y0 + 1) * W + x0]!;
+    const h11 = height[(y0 + 1) * W + x0 + 1]!;
+    const h = (h00 * (1 - fx) + h10 * fx) * (1 - fy) + (h01 * (1 - fx) + h11 * fx) * fy;
+    return h * scale;
+  };
+
+  // Precompute contiguous horizontal runs per row so we know head width vs thin ears/hats.
+  const rowSpanW = new Float32Array(W * H);
+  const rowSpanCenterX = new Float32Array(W * H);
+  let maxRowSpan = 1e-4;
+  for (let y = 1; y < H - 1; y++) {
+    let x = 1;
+    while (x < W - 1) {
+      if (!inside[y * W + x]) { x++; continue; }
+      const start = x;
+      while (x < W - 1 && inside[y * W + x]) x++;
+      const end = x - 1;
+      const wNorm = (end - start + 1) * scale;
+      const cNorm = gridToNormX((start + end) * 0.5);
+      if (wNorm > maxRowSpan) maxRowSpan = wNorm;
+      for (let k = start; k <= end; k++) {
+        rowSpanW[y * W + k] = wNorm;
+        rowSpanCenterX[y * W + k] = cNorm;
+      }
+    }
+  }
+
+  // --- Front-facing head search ---
+  let bestFrontScore = -1;
+  let frontHeadX = 0, frontHeadY = 0.66, frontHeadSpanW = aspect * 0.6;
+  const searchFront = (minSpanFrac: number) => {
+    for (let y = 1; y < H - 1; y++) {
+      const ny = gridToNormY(y);
+      if (ny < 0.44 || ny > 0.88) continue;
+      const yPref = Math.exp(-Math.pow((ny - 0.70) / 0.19, 2));
+      for (let x = 1; x < W - 1; x++) {
+        const i = y * W + x;
+        if (!inside[i]) continue;
+        const sw = rowSpanW[i]!;
+        if (sw < maxRowSpan * minSpanFrac) continue;
+        const nx = gridToNormX(x);
+        const thickness = dist[i]! / Math.max(1, dmax);
+        const centerBias = 1 - 0.45 * clamp(Math.abs(nx) / Math.max(0.1, aspect * 0.5), 0, 1);
+        const spanCenter = rowSpanCenterX[i]!;
+        const spanCenterBonus = 1 - 0.55 * clamp(Math.abs(nx - spanCenter) / (sw * 0.5 + 1e-4), 0, 1);
+        const score = (0.28 + 0.72 * thickness) * yPref * centerBias * spanCenterBonus;
+        if (score > bestFrontScore) {
+          bestFrontScore = score;
+          frontHeadX = spanCenter;
+          frontHeadY = ny;
+          frontHeadSpanW = sw;
+        }
+      }
+    }
+  };
+  searchFront(0.24);
+  if (bestFrontScore < 0) searchFront(0.1);
+
+  const eyeRadius = clamp(frontHeadSpanW * 0.135, 0.044, 0.070);
+  let eyeSep = clamp(frontHeadSpanW * 0.195, eyeRadius * 1.18, Math.min(0.138, frontHeadSpanW * 0.32));
+  // Ensure both front eyes sit securely on inflated surface (not overhanging thin silhouettes).
+  while (eyeSep > eyeRadius * 0.85) {
+    const zl = sampleSurfaceZ(frontHeadX - eyeSep, frontHeadY);
+    const zr = sampleSurfaceZ(frontHeadX + eyeSep, frontHeadY);
+    if (zl > normMaxZ * 0.22 && zr > normMaxZ * 0.22) break;
+    eyeSep *= 0.85;
+  }
+  const frontLeftZ = Math.max(normMaxZ * 0.3, sampleSurfaceZ(frontHeadX - eyeSep, frontHeadY));
+  const frontRightZ = Math.max(normMaxZ * 0.3, sampleSurfaceZ(frontHeadX + eyeSep, frontHeadY));
+
+  // --- Side-facing head search (facing "left" = -1, facing "right" = +1) ---
+  const findSideEye = (dir: -1 | 1): Point3 & { radius: number } => {
+    let bestScore = -1;
+    let bx = dir * aspect * 0.2, by = 0.68, bSpan = aspect * 0.5;
+    for (let y = 1; y < H - 1; y++) {
+      const ny = gridToNormY(y);
+      if (ny < 0.42 || ny > 0.89) continue;
+      const yPref = Math.exp(-Math.pow((ny - 0.69) / 0.21, 2));
+      for (let x = 1; x < W - 1; x++) {
+        const i = y * W + x;
+        if (!inside[i]) continue;
+        const thickness = dist[i]! / Math.max(1, dmax);
+        if (thickness < 0.22) continue;
+        const nx = gridToNormX(x);
+        const sideNorm = clamp(((nx / Math.max(0.1, aspect * 0.5)) * dir + 1) * 0.5, 0, 1);
+        // Prefer head area near the facing edge without crowding right onto the tip of the nose.
+        const sidePref = 0.2 + 0.8 * Math.pow(sideNorm, 1.35);
+        const score = (0.3 + 0.7 * thickness) * yPref * sidePref;
+        if (score > bestScore) {
+          bestScore = score;
+          bx = nx;
+          by = ny;
+          bSpan = rowSpanW[i]!;
+        }
+      }
+    }
+    // Nudge slightly forward toward the facing edge while staying comfortably inflated.
+    const nudge = dir * clamp(bSpan * 0.08, 0.015, 0.055);
+    const nudgedZ = sampleSurfaceZ(bx + nudge, by);
+    if (nudgedZ > normMaxZ * 0.35) bx += nudge;
+    const bz = Math.max(normMaxZ * 0.32, sampleSurfaceZ(bx, by));
+    const r = clamp(Math.min(bSpan, 0.55) * 0.145, 0.045, 0.074);
+    return { x: bx, y: by, z: bz, radius: r };
+  };
+
+  // --- Bottom span (feet & wheels) and Mid-body span (wings) ---
+  let botMinX = Infinity, botMaxX = -Infinity, botZ = 0;
+  let midMinX = Infinity, midMaxX = -Infinity, midZ = 0;
+  for (let y = 1; y < H - 1; y++) {
+    const ny = gridToNormY(y);
+    for (let x = 1; x < W - 1; x++) {
+      const i = y * W + x;
+      if (!inside[i]) continue;
+      const nx = gridToNormX(x);
+      const nz = height[i]! * scale;
+      if (ny >= 0.02 && ny <= 0.20) {
+        if (nx < botMinX) botMinX = nx;
+        if (nx > botMaxX) botMaxX = nx;
+        if (nz > botZ) botZ = nz;
+      }
+      if (ny >= 0.44 && ny <= 0.64) {
+        if (nx < midMinX) midMinX = nx;
+        if (nx > midMaxX) midMaxX = nx;
+        if (nz > midZ) midZ = nz;
+      }
+    }
+  }
+  if (!isFinite(botMinX)) { botMinX = -aspect * 0.3; botMaxX = aspect * 0.3; botZ = normMaxZ * 0.6; }
+  if (!isFinite(midMinX)) { midMinX = -aspect * 0.4; midMaxX = aspect * 0.4; midZ = normMaxZ * 0.8; }
+
+  // --- Dominant vibrant drawing color (for harmonizing feet/wings) ---
+  let rSum = 0, gSum = 0, bSum = 0, wSum = 0;
+  for (let y = 0; y < gh; y++) {
+    for (let x = 0; x < gw; x++) {
+      const p = (y * gw + x) * 4;
+      if (data[p + 3]! < 160) continue;
+      const r = data[p]!, g = data[p + 1]!, b = data[p + 2]!;
+      const maxC = Math.max(r, g, b), minC = Math.min(r, g, b);
+      const sat = (maxC - minC) / Math.max(1, maxC);
+      // Weight colorful crayon strokes higher than white paper fills.
+      const weight = 0.15 + sat * 2.5;
+      rSum += r * weight;
+      gSum += g * weight;
+      bSum += b * weight;
+      wSum += weight;
+    }
+  }
+  const dominantRgb: [number, number, number] =
+    wSum > 0
+      ? [Math.round(rSum / wSum), Math.round(gSum / wSum), Math.round(bSum / wSum)]
+      : [235, 145, 95];
+
+  return {
+    width: aspect,
+    maxZ: normMaxZ,
+    frontEyes: {
+      left: { x: frontHeadX - eyeSep, y: frontHeadY, z: frontLeftZ },
+      right: { x: frontHeadX + eyeSep, y: frontHeadY, z: frontRightZ },
+      radius: eyeRadius,
+    },
+    sideEye: {
+      left: findSideEye(-1),
+      right: findSideEye(1),
+    },
+    bottom: {
+      minX: botMinX,
+      maxX: botMaxX,
+      centerX: (botMinX + botMaxX) * 0.5,
+      width: Math.max(0.1, botMaxX - botMinX),
+      z: Math.max(normMaxZ * 0.35, botZ),
+    },
+    mid: {
+      minX: midMinX,
+      maxX: midMaxX,
+      centerX: (midMinX + midMaxX) * 0.5,
+      y: 0.54,
+      z: Math.max(normMaxZ * 0.45, midZ),
+    },
+    dominantRgb,
+  };
 }
 
 /**
@@ -208,7 +576,7 @@ export function cutoutTexture(image: CanvasImageSource & { width: number; height
   const d = img.data;
   let known = new Uint8Array(w * h);
   for (let i = 0; i < w * h; i++) known[i] = d[i * 4 + 3]! >= 128 ? 1 : 0;
-  for (let pass = 0; pass < 10; pass++) {
+  for (let pass = 0; pass < 12; pass++) {
     const next = new Uint8Array(known);
     let changed = false;
     for (let y = 0; y < h; y++)
