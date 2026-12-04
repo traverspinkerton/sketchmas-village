@@ -7,7 +7,7 @@ Create a named village with your choice of theme (**Christmas** by default, plus
 ## How it works
 
 ```
- camera / photo ──► cutout.ts ──► inflate.ts ──► creatures.ts ──► 3D world (Three.js)
+ camera / photo ──► cutout.ts ──► inflate.ts ──► creatures.ts ──► 3D world (three.js scene, drawn by Filament)
                      │                               ▲
                      ▼                               │ WebSocket
                 POST /api/worlds/:id/creations ──► World Durable Object ──► everyone in the world
@@ -57,13 +57,13 @@ Local dev runs workerd, the Durable Object and R2 on your machine. Workers AI al
 
 Phones only allow camera access over HTTPS, so test on a phone with the deployed URL, or use **Choose a photo**.
 
-## Filament renderer (test build)
+## Rendering (Filament)
 
-Add `?renderer=filament` to any page (for example `/w/<code>?renderer=filament`) to draw the same village with [Google Filament](https://github.com/google/filament) (WebAssembly) instead of three.js. three.js stays the scene graph, so gameplay, creatures and labels are unchanged; [`src/filament/bridge.ts`](./src/filament/bridge.ts) mirrors the visible scene into Filament every frame. `?style=` still works, and a badge in the bottom-left corner shows which renderer is drawing, with a link back to three.js.
+The village is drawn by [Google Filament](https://github.com/google/filament) (WebAssembly + WebGL 2). three.js is still the scene graph, so world building, characters, creatures, animation and labels all live in three.js objects. Each frame, [`src/filament/bridge.ts`](./src/filament/bridge.ts) copies the visible scene into Filament. The look (clay/toon lighting, ground, sky, pond, particles, and the Storybook post chain of bloom, ACES, ink outlines, grading, paper grain, vignette and FXAA) is defined as Filament materials in [`filament/materials/`](./filament/materials). The native iOS (Metal) and Android (Vulkan/GLES) apps compile the same sources, so all platforms look the same.
 
-The look is rebuilt as Filament materials in [`filament/materials/`](./filament/materials): clay/toon lighting, ground, sky, pond, particles and the storybook post chain (bloom, ACES, ink outlines, grading, paper grain, vignette, FXAA). These `.mat` sources are what the native iOS (Metal) and Android (Vulkan/GLES) apps would compile too.
+Until December 2026 three.js rendered the village. [`docs/renderer-migration.md`](./docs/renderer-migration.md) explains the switch, gives before/after performance numbers, and shows how to find the old renderer in git (tag `threejs-renderer-final`).
 
-After editing a `.mat` file, run `./scripts/build-filament.sh`. It downloads the pinned Filament release into `.filament/` on first run, compiles the materials into `public/filament/`, and copies the matching `filament.js`/`filament.wasm` there.
+After editing a `.mat` file, run `./scripts/build-filament.sh`. It downloads the pinned Filament release into `.filament/` on first run, compiles the materials into `public/filament/`, and copies the matching `filament.js`/`filament.wasm` there. `?stats` shows a small renderer badge with per-frame CPU time.
 
 ## Deploy
 

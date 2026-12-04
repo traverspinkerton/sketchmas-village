@@ -418,17 +418,6 @@ export interface VillageCardInput {
   palette: CardPalette;
 }
 
-/** Copies the main WebGL canvas right after a fresh render (before the browser clears it). */
-export function snapshotScene(gl: HTMLCanvasElement, render: () => void, maxW = 1400): HTMLCanvasElement {
-  render();
-  const k = Math.min(1, maxW / gl.width);
-  const c = document.createElement("canvas");
-  c.width = Math.round(gl.width * k);
-  c.height = Math.round(gl.height * k);
-  c.getContext("2d")!.drawImage(gl, 0, 0, c.width, c.height);
-  return c;
-}
-
 export async function renderVillageCard(o: VillageCardInput): Promise<{ canvas: HTMLCanvasElement; blob: Blob }> {
   await fontsReady();
   const W = SHARE_CARD_W, H = SHARE_CARD_H;

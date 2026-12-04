@@ -6,23 +6,25 @@ import {
   type GraphicsPipeline,
   type GraphicsStyle,
   type GraphicsTier,
+  type StyleController,
 } from "../graphics.ts";
 import { loadFilament, materialUrl, type FilamentNS, type MaterialName } from "./loader.ts";
 
 /**
- * Renders the live three.js scene graph with Google Filament instead of
- * WebGLRenderer.
+ * The village renderer: draws the live three.js scene graph with Google
+ * Filament (WebAssembly). There is no three.js WebGLRenderer for the village;
+ * see docs/renderer-migration.md for the history.
  *
  * three.js stays the scene graph: world building, characters, creatures,
  * animation, raycasting and labels are untouched. Every frame this bridge
  * mirrors visible meshes/points/sprites into Filament renderables, maps each
  * three.js material onto one of the Sketch Village Filament materials
  * (filament/materials/*.mat), and renders with Filament's sun shadows followed
- * by a post chain that reproduces graphics.ts (bloom, ACES, ink, grading,
- * paper grain, vignette, FXAA).
+ * by a post chain driven by the style presets in graphics.ts (bloom, ACES,
+ * ink, grading, paper grain, vignette, FXAA).
  *
- * The same .mat sources compile for Metal/Vulkan, which is what the native
- * iOS/Android apps would use.
+ * The same .mat sources compile for Metal/Vulkan for the native iOS/Android
+ * apps.
  */
 
 // ---------------------------------------------------------------------------
@@ -323,37 +325,40 @@ export interface FilamentGraphicsOptions {
   camera: THREE.PerspectiveCamera;
   theme: Theme;
   sun: THREE.DirectionalLight;
-  /** The regular three.js pipeline: owns style presets & shared uniforms. */
-  three: GraphicsPipeline;
-  threeRenderer: THREE.WebGLRenderer;
-  initialTier: GraphicsTier;
+  /** Current style & tier; owns the shared uniforms. */
+  style: StyleController;
 }
 
 export interface FilamentGraphics extends GraphicsPipeline {
   readonly ready: boolean;
   readonly stats: { renderables: number; drawn: number; frameMs: number };
   readonly error: string | null;
+  /**
+   * Copy of the next frame Filament draws (scaled to at most `maxW` wide), for
+   * share cards. Resolves null if no frame is drawn within a second.
+   */
+  capture(maxW?: number): Promise<HTMLCanvasElement | null>;
 }
 
 export function createFilamentGraphics(opts: FilamentGraphicsOptions): FilamentGraphics {
-  const { canvas, scene, camera, theme, sun, three, threeRenderer } = opts;
-  let tier: GraphicsTier = opts.initialTier;
+  const { canvas, scene, camera, theme, sun, style: three } = opts;
+  const showStats = new URLSearchParams(location.search).has("stats");
   let size = { w: 1, h: 1, dpr: 1 };
   let bridge: Bridge | null = null;
   let error: string | null = null;
   const stats = { renderables: 0, drawn: 0, frameMs: 0 };
 
-  const badge = createBadge();
+  const badge = createBadge(showStats);
   badge.set("Filament · loading…");
 
   loadFilament()
     .then((Filament) => {
-      bridge = new Bridge(Filament, canvas, scene, camera, theme, sun, threeRenderer);
+      bridge = new Bridge(Filament, canvas, scene, camera, theme, sun);
       bridge.resize(size.w, size.h, size.dpr);
     })
     .catch((e: unknown) => {
       error = e instanceof Error ? e.message : String(e);
-      badge.set(`Filament failed: ${error}`);
+      badge.fail(`Sketch Village couldn't start 3D graphics on this browser (${error}). Try an up-to-date Chrome, Safari or Firefox.`);
       // eslint-disable-next-line no-console
       console.error("[filament]", e);
     });
@@ -361,6 +366,16 @@ export function createFilamentGraphics(opts: FilamentGraphicsOptions): FilamentG
   let badgeAt = 0;
   let ms = 0;
   let frames = 0;
+  const captures: { maxW: number; resolve: (c: HTMLCanvasElement | null) => void }[] = [];
+
+  function copyCanvas(maxW: number) {
+    const k = Math.min(1, maxW / canvas.width);
+    const c = document.createElement("canvas");
+    c.width = Math.round(canvas.width * k);
+    c.height = Math.round(canvas.height * k);
+    c.getContext("2d")!.drawImage(canvas, 0, 0, c.width, c.height);
+    return c;
+  }
 
   return {
     get style() {
@@ -380,10 +395,7 @@ export function createFilamentGraphics(opts: FilamentGraphicsOptions): FilamentG
     },
     setStyle: (s: GraphicsStyle, persist?: boolean) => three.setStyle(s, persist),
     cycleStyle: () => three.cycleStyle(),
-    setTier(t: GraphicsTier) {
-      tier = t;
-      three.setTier(t);
-    },
+    setTier: (t: GraphicsTier) => three.setTier(t),
     resize(w: number, h: number, dpr: number) {
       size = { w, h, dpr };
       bridge?.resize(w, h, dpr);
@@ -394,16 +406,19 @@ export function createFilamentGraphics(opts: FilamentGraphicsOptions): FilamentG
     render() {
       if (!bridge) return;
       const t0 = performance.now();
+      let drewFrame = false;
       try {
-        bridge.render(three.style, tier);
+        drewFrame = bridge.render(three.style, three.tier);
       } catch (e) {
         error = `${describeError(e)} at ${bridge.stage}`;
-        badge.set(`Filament error: ${error}`);
+        badge.fail(`3D graphics stopped working (${error}). Reload the page to try again.`);
         // eslint-disable-next-line no-console
         console.error("[filament]", e);
         bridge = null;
         return;
       }
+      // The drawing buffer is only readable until the browser presents it, so copy now.
+      if (drewFrame) for (const c of captures.splice(0)) c.resolve(copyCanvas(c.maxW));
       const now = performance.now();
       stats.frameMs = now - t0;
       stats.renderables = bridge.recordCount;
@@ -411,16 +426,28 @@ export function createFilamentGraphics(opts: FilamentGraphicsOptions): FilamentG
       ms += stats.frameMs;
       frames++;
       if (now - badgeAt > 500) {
-        badge.set(`Filament · ${three.style} · ${tier} · ${stats.drawn} objects · ${(ms / frames).toFixed(1)} ms CPU/frame`);
+        badge.set(`Filament · ${three.style} · ${three.tier} · ${stats.drawn} objects · ${(ms / frames).toFixed(1)} ms CPU/frame`);
         badgeAt = now;
         ms = 0;
         frames = 0;
       }
     },
     onChange: (fn) => three.onChange(fn),
+    capture(maxW = 1400) {
+      return new Promise((resolve) => {
+        const entry = { maxW, resolve };
+        captures.push(entry);
+        setTimeout(() => {
+          const i = captures.indexOf(entry);
+          if (i >= 0) {
+            captures.splice(i, 1);
+            resolve(null);
+          }
+        }, 1000);
+      });
+    },
     dispose() {
       bridge?.dispose();
-      three.dispose();
     },
   };
 }
@@ -489,7 +516,6 @@ class Bridge {
     private camera: THREE.PerspectiveCamera,
     private theme: Theme,
     private sun: THREE.DirectionalLight,
-    private threeRenderer: THREE.WebGLRenderer,
   ) {
     const params = new URLSearchParams(location.search);
     this.depthMode = Number(params.get("filamentDepth") ?? "1");
@@ -1310,8 +1336,9 @@ class Bridge {
   // -------------------------------------------------------------------------
   // Frame
 
-  render(style: GraphicsStyle, tier: GraphicsTier) {
-    if (!this.post) return;
+  /** Returns whether a frame was actually submitted (Filament may skip one when the GPU is behind). */
+  render(style: GraphicsStyle, tier: GraphicsTier): boolean {
+    if (!this.post) return false;
     const p = PRESETS[style];
     const postActive = p.usePost && tier !== "low";
 
@@ -1336,7 +1363,7 @@ class Bridge {
     const g = graphicsUniforms;
     this.view.setMaterialGlobal(0, [g.uTime.value, g.uStyleAmount.value, g.uWindStrength.value, g.uGrainStrength.value]);
     this.view.setMaterialGlobal(1, [g.uRimStrength.value, g.uAoStrength.value, g.uWrapStrength.value, g.uGouacheStrength.value]);
-    this.view.setMaterialGlobal(2, [g.uHatchStrength.value, this.fog.near, this.fog.far, this.scene.environmentIntensity]);
+    this.view.setMaterialGlobal(2, [g.uHatchStrength.value, this.fog.near, this.fog.far, tier === "low" ? p.envIntensity * 0.6 : p.envIntensity]);
     this.view.setMaterialGlobal(3, [0, 0, 0, 1]);
 
     // Post settings (same derivation as graphics.ts syncSettings)
@@ -1344,7 +1371,7 @@ class Bridge {
     const fm = post.final.mi;
     const bloomOn = postActive && p.bloomStrength > 0.001;
     fm.setFloatParameter("bloomStrength", bloomOn ? (tier === "medium" ? p.bloomStrength * 0.78 : p.bloomStrength) : 0);
-    fm.setFloatParameter("exposure", this.threeRenderer.toneMappingExposure);
+    fm.setFloatParameter("exposure", p.exposure);
     fm.setFloatParameter("cameraNear", cam.near);
     fm.setFloatParameter("cameraFar", cam.far);
     setInt(fm, "depthMode", this.depthMode);
@@ -1366,7 +1393,8 @@ class Bridge {
     post.bright.mi.setFloatParameter("threshold", p.bloomThreshold);
 
     this.stage = "frame";
-    if (this.renderer.beginFrame(this.swapChain)) {
+    const drew = this.renderer.beginFrame(this.swapChain);
+    if (drew) {
       this.renderer.renderView(this.view);
       if (bloomOn) {
         this.renderer.renderView(post.bright.view);
@@ -1380,6 +1408,7 @@ class Bridge {
       this.renderer.endFrame();
     }
     this.engine.execute();
+    return !!drew;
   }
 
   dispose() {
@@ -1405,24 +1434,25 @@ function describeError(e: unknown): string {
   return String(e);
 }
 
-/** Small fixed label so testers can tell which renderer is drawing, with a link back to three.js. */
-function createBadge() {
+/**
+ * Bottom-left label. Hidden unless `?stats` is in the URL; always shown (as a
+ * friendly message) when Filament fails to start or stops rendering.
+ */
+function createBadge(visible: boolean) {
   const el = document.createElement("div");
   el.style.cssText =
     "position:fixed;left:8px;bottom:8px;z-index:9999;font:600 11px/1.3 system-ui,sans-serif;" +
-    "background:rgba(20,18,40,.72);color:#fff;padding:5px 8px;border-radius:8px;pointer-events:auto;max-width:70vw";
-  const text = document.createElement("span");
-  const link = document.createElement("a");
-  link.textContent = " · view three.js";
-  link.style.color = "#ffd54a";
-  const url = new URL(location.href);
-  url.searchParams.delete("renderer");
-  link.href = url.toString();
-  el.append(text, link);
+    "background:rgba(20,18,40,.72);color:#fff;padding:5px 8px;border-radius:8px;pointer-events:none;max-width:70vw";
+  el.style.display = visible ? "" : "none";
   document.body.appendChild(el);
   return {
     set(msg: string) {
-      text.textContent = msg;
+      el.textContent = msg;
+    },
+    fail(msg: string) {
+      el.textContent = msg;
+      el.style.display = "";
+      el.style.cssText += ";font-size:14px;padding:10px 14px;max-width:min(520px,90vw)";
     },
   };
 }
