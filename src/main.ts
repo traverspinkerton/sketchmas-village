@@ -1,4 +1,3 @@
-import "./mobile.css"; // [mobile]
 import { enhanceMobileCamera, setupMobileViewport, setupWebGLContextRecovery } from "./mobile.ts"; // [mobile]
 import * as THREE from "three";
 import { CSS2DRenderer } from "three/examples/jsm/renderers/CSS2DRenderer.js";
@@ -43,6 +42,7 @@ import { snapshotScene } from "./sharecard.ts"; // [share]
 import { prettyVillageName } from "./shareTypes.ts"; // [share]
 // [kids]
 import "./kids.css";
+import "./mobile.css"; // [mobile] after kids.css so the responsive fixes win
 import { Celebration, FriendFinder, friendlyError, GrownUpGate, PenguinDance } from "./kids.ts";
 // [/kids]
 

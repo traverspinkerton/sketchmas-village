@@ -424,6 +424,13 @@ body.keyboard-open .panel {
     padding: 0;
   }
 
+  /* The kids' "Find friend" pill goes under the 2-row phone header, not on top of the pills */
+  .friend-finder {
+    top: calc(122px + var(--safe-t));
+    left: calc(10px + var(--safe-l));
+    min-height: 52px;
+  }
+
   /* Panels sit cleanly below the 2-row phone header with full width */
   .panel {
     top: calc(114px + var(--safe-t));
