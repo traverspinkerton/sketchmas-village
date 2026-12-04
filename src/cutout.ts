@@ -1,9 +1,12 @@
 /**
  * Turns a photo of a drawing on paper into a clean cutout:
- *  1. model the paper's lighting from the photo border (quadratic fit per channel)
- *  2. divide it out so paper becomes white and crayon colours pop
- *  3. score every pixel's "inkiness" (darkness or colourfulness vs. paper)
- *  4. threshold, close gaps, fill enclosed regions, keep the main shapes
+ *  1. decode the photo at up to MAX_SOURCE px so thin pen lines survive
+ *  2. model the paper's lighting from bright, uncoloured areas anywhere in the
+ *     photo (not just the border), and divide it out so paper becomes white
+ *  3. score "inkiness" per pixel: local darkness vs. the paper (max-pooled down
+ *     to the analysis size so 1px outlines stay solid) or colourfulness
+ *  4. threshold, close outline gaps at two scales, fill enclosed regions,
+ *     drop clutter touching the photo edge, keep the main shapes
  *  5. feather the edge and crop
  */
 
@@ -29,15 +32,18 @@ export interface Cutout {
   crop: { x: number; y: number; w: number; h: number };
 }
 
+/** Size of the analysis grid (masks, eraser, cutout source). */
 const MAX_ANALYSIS = 640;
+/** Photos are decoded this large so thin pen outlines are still visible before pooling. */
+export const MAX_SOURCE = 1440;
 
-/** Draws any image source into an ImageData no larger than maxSize (default MAX_ANALYSIS). */
+/** Draws any image source into an ImageData no larger than maxSize (default MAX_SOURCE). */
 export function toImageData(
   src: CanvasImageSource,
   sw: number,
   sh: number,
   crop?: { x: number; y: number; w: number; h: number },
-  maxSize = MAX_ANALYSIS,
+  maxSize = MAX_SOURCE,
 ): ImageData {
   const c = crop ?? { x: 0, y: 0, w: sw, h: sh };
   const scale = Math.min(1, maxSize / Math.max(c.w, c.h));
@@ -57,7 +63,7 @@ export function toImageData(
  * releasing the full-resolution decoded bitmap right away so phones don't
  * run out of memory on multi-photo batches.
  */
-export async function loadImageForAnalysis(file: Blob, maxSize = MAX_ANALYSIS): Promise<ImageData> {
+export async function loadImageForAnalysis(file: Blob, maxSize = MAX_SOURCE): Promise<ImageData> {
   if (typeof createImageBitmap === "function") {
     try {
       const bmp = await createImageBitmap(file, { imageOrientation: "from-image" } as ImageBitmapOptions);
@@ -85,111 +91,177 @@ export async function loadImageForAnalysis(file: Blob, maxSize = MAX_ANALYSIS): 
 }
 
 // ---------------------------------------------------------------------------
-// Background (paper) model
+// Paper (background) model
 
-function solve(A: number[][], b: number[]): number[] {
-  const n = b.length;
-  const M = A.map((row, i) => [...row, b[i]!]);
-  for (let col = 0; col < n; col++) {
-    let pivot = col;
-    for (let r = col + 1; r < n; r++) if (Math.abs(M[r]![col]!) > Math.abs(M[pivot]![col]!)) pivot = r;
-    [M[col], M[pivot]] = [M[pivot]!, M[col]!];
-    const p = M[col]![col]! || 1e-9;
-    for (let k = col; k <= n; k++) M[col]![k]! /= p;
-    for (let r = 0; r < n; r++) {
-      if (r === col) continue;
-      const f = M[r]![col]!;
-      if (!f) continue;
-      for (let k = col; k <= n; k++) M[r]![k]! -= f * M[col]![k]!;
+/** Box blur with running sums: O(n) regardless of radius. */
+function fastBlur(src: Float32Array, w: number, h: number, r: number): Float32Array {
+  const tmp = new Float32Array(w * h);
+  const out = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) {
+    const row = y * w;
+    let s = 0, c = 0;
+    for (let x = 0; x < Math.min(w, r + 1); x++) { s += src[row + x]!; c++; }
+    for (let x = 0; x < w; x++) {
+      tmp[row + x] = s / c;
+      const add = x + r + 1, rem = x - r;
+      if (add < w) { s += src[row + add]!; c++; }
+      if (rem >= 0) { s -= src[row + rem]!; c--; }
     }
   }
-  return M.map((row) => row[n]!);
-}
-
-const features = (u: number, v: number) => [1, u, v, u * u, v * v, u * v];
-
-function fitSurface(samples: Array<{ u: number; v: number; val: number }>): number[] {
-  const A = Array.from({ length: 6 }, () => new Array(6).fill(0));
-  const b = new Array(6).fill(0);
-  for (const s of samples) {
-    const f = features(s.u, s.v);
-    for (let i = 0; i < 6; i++) {
-      b[i] += f[i]! * s.val;
-      for (let j = 0; j < 6; j++) A[i]![j] += f[i]! * f[j]!;
+  for (let x = 0; x < w; x++) {
+    let s = 0, c = 0;
+    for (let y = 0; y < Math.min(h, r + 1); y++) { s += tmp[y * w + x]!; c++; }
+    for (let y = 0; y < h; y++) {
+      out[y * w + x] = s / c;
+      const add = y + r + 1, rem = y - r;
+      if (add < h) { s += tmp[add * w + x]!; c++; }
+      if (rem >= 0) { s -= tmp[rem * w + x]!; c--; }
     }
-  }
-  for (let i = 0; i < 6; i++) A[i]![i] += 1e-4; // ridge for stability
-  return solve(A, b);
-}
-
-const evalSurface = (c: number[], u: number, v: number) =>
-  c[0]! + c[1]! * u + c[2]! * v + c[3]! * u * u + c[4]! * v * v + c[5]! * u * v;
-
-/** Bright-percentile colour of each border cell; these are almost always paper. */
-function borderSamples(img: ImageData) {
-  const { width: w, height: h, data } = img;
-  const band = Math.max(4, Math.round(Math.min(w, h) * 0.07));
-  const cells: Array<{ x0: number; y0: number; x1: number; y1: number }> = [];
-  const nx = Math.max(4, Math.round(w / band));
-  const ny = Math.max(4, Math.round(h / band));
-  for (let i = 0; i < nx; i++) {
-    const x0 = Math.floor((i * w) / nx);
-    const x1 = Math.floor(((i + 1) * w) / nx);
-    cells.push({ x0, x1, y0: 0, y1: band }, { x0, x1, y0: h - band, y1: h });
-  }
-  for (let j = 1; j < ny - 1; j++) {
-    const y0 = Math.floor((j * h) / ny);
-    const y1 = Math.floor(((j + 1) * h) / ny);
-    cells.push({ x0: 0, x1: band, y0, y1 }, { x0: w - band, x1: w, y0, y1 });
-  }
-  const out: Array<{ u: number; v: number; r: number; g: number; b: number }> = [];
-  for (const c of cells) {
-    const px: Array<[number, number, number, number]> = [];
-    for (let y = c.y0; y < c.y1; y++)
-      for (let x = c.x0; x < c.x1; x++) {
-        const k = (y * w + x) * 4;
-        const r = data[k]! / 255, g = data[k + 1]! / 255, b = data[k + 2]! / 255;
-        px.push([0.299 * r + 0.587 * g + 0.114 * b, r, g, b]);
-      }
-    if (px.length < 4) continue;
-    px.sort((a, b) => a[0] - b[0]);
-    const lo = Math.floor(px.length * 0.6), hi = Math.max(lo + 1, Math.floor(px.length * 0.92));
-    let r = 0, g = 0, b = 0;
-    for (let i = lo; i < hi; i++) {
-      r += px[i]![1]; g += px[i]![2]; b += px[i]![3];
-    }
-    const n = hi - lo;
-    out.push({
-      u: (((c.x0 + c.x1) / 2) / w) * 2 - 1,
-      v: (((c.y0 + c.y1) / 2) / h) * 2 - 1,
-      r: r / n, g: g / n, b: b / n,
-    });
   }
   return out;
 }
 
-function fitPaper(img: ImageData) {
-  let samples = borderSamples(img);
-  let coeffs: number[][] = [];
-  // Two passes: fit, drop the worst outliers (ink touching the border), refit.
-  for (let pass = 0; pass < 2; pass++) {
-    coeffs = (["r", "g", "b"] as const).map((ch) =>
-      fitSurface(samples.map((s) => ({ u: s.u, v: s.v, val: s[ch] }))),
-    );
-    if (pass === 0 && samples.length > 12) {
-      const resid = samples.map((s) => {
-        const pr = evalSurface(coeffs[0]!, s.u, s.v);
-        const pg = evalSurface(coeffs[1]!, s.u, s.v);
-        const pb = evalSurface(coeffs[2]!, s.u, s.v);
-        return Math.abs(s.r - pr) + Math.abs(s.g - pg) + Math.abs(s.b - pb);
-      });
-      const sorted = [...resid].sort((a, b) => a - b);
-      const cut = Math.max(0.03, sorted[Math.floor(sorted.length * 0.5)]! * 2.5);
-      const kept = samples.filter((_, i) => resid[i]! <= cut);
-      if (kept.length >= 8) samples = kept;
+interface PaperModel {
+  tw: number;
+  th: number;
+  /** Paper colour per thumbnail cell, 3 floats per cell, 0..1. */
+  rgb: Float32Array;
+  /** 1 = cell is on the sheet of paper (or a drawing on it); null when no clear sheet was found. */
+  sheet: Uint8Array | null;
+}
+
+/**
+ * The sheet is the biggest connected patch of paper-like cells with its holes
+ * (the drawing) filled in. Anything outside it (table, wall, floor) is ignored.
+ */
+function findSheet(weight: Float32Array, tw: number, th: number): Uint8Array | null {
+  const cells = tw * th;
+  const label = new Int32Array(cells).fill(-1);
+  let best = -1, bestSize = 0;
+  const stack: number[] = [];
+  for (let start = 0; start < cells; start++) {
+    if (!weight[start] || label[start] !== -1) continue;
+    let size = 0;
+    label[start] = start;
+    stack.push(start);
+    while (stack.length) {
+      const t = stack.pop()!;
+      size++;
+      const x = t % tw, y = (t - x) / tw;
+      const visit = (u: number) => {
+        if (weight[u] && label[u] === -1) { label[u] = start; stack.push(u); }
+      };
+      if (x > 0) visit(t - 1);
+      if (x < tw - 1) visit(t + 1);
+      if (y > 0) visit(t - tw);
+      if (y < th - 1) visit(t + tw);
+    }
+    if (size > bestSize) { bestSize = size; best = start; }
+  }
+  if (best < 0 || bestSize < cells * 0.12) return null;
+  const sheet = new Uint8Array(cells);
+  for (let t = 0; t < cells; t++) if (label[t] === best) sheet[t] = 1;
+  // Fill holes: cells not reachable from the border without crossing the sheet.
+  const outside = new Uint8Array(cells);
+  const push = (t: number) => {
+    if (!outside[t] && !sheet[t]) { outside[t] = 1; stack.push(t); }
+  };
+  for (let x = 0; x < tw; x++) { push(x); push((th - 1) * tw + x); }
+  for (let y = 0; y < th; y++) { push(y * tw); push(y * tw + tw - 1); }
+  while (stack.length) {
+    const t = stack.pop()!;
+    const x = t % tw, y = (t - x) / tw;
+    if (x > 0) push(t - 1);
+    if (x < tw - 1) push(t + 1);
+    if (y > 0) push(t - tw);
+    if (y < th - 1) push(t + tw);
+  }
+  // Shrink by one cell: the paper's own edge (and its shadow) would otherwise
+  // read as a dark frame around everything and get filled solid.
+  const inner = new Uint8Array(cells);
+  for (let y = 1; y < th - 1; y++)
+    for (let x = 1; x < tw - 1; x++) {
+      const t = y * tw + x;
+      if (outside[t]) continue;
+      if (outside[t - 1] || outside[t + 1] || outside[t - tw] || outside[t + tw]) continue;
+      inner[t] = 1;
+    }
+  return inner;
+}
+
+/**
+ * Estimates the paper colour everywhere. Each ~1/200th cell takes its brightest
+ * pixel (so pen lines vanish); cells that are bright and grey count as paper;
+ * the rest (colouring-in, black fills, clutter) are filled in from nearby paper
+ * by normalized blurs at growing radii.
+ */
+function fitPaper(img: ImageData): PaperModel {
+  const { width: W, height: H, data } = img;
+  const q = Math.max(1, Math.round(Math.max(W, H) / 200));
+  const tw = Math.ceil(W / q), th = Math.ceil(H / q);
+  const cells = tw * th;
+  const cr = new Float32Array(cells), cg = new Float32Array(cells), cb = new Float32Array(cells), cl = new Float32Array(cells);
+  cl.fill(-1);
+  for (let y = 0; y < H; y++) {
+    const ty = Math.floor(y / q) * tw;
+    for (let x = 0; x < W; x++) {
+      const k = (y * W + x) * 4;
+      const r = data[k]! / 255, g = data[k + 1]! / 255, b = data[k + 2]! / 255;
+      const l = 0.299 * r + 0.587 * g + 0.114 * b;
+      const t = ty + Math.floor(x / q);
+      if (l > cl[t]!) { cl[t] = l; cr[t] = r; cg[t] = g; cb[t] = b; }
     }
   }
-  return coeffs;
+  // Paper = bright relative to the photo and not saturated.
+  const sorted = Float32Array.from(cl).sort();
+  const bright = sorted[Math.floor(cells * 0.9)]!;
+  const weight = new Float32Array(cells);
+  for (let t = 0; t < cells; t++) {
+    const mx = Math.max(cr[t]!, cg[t]!, cb[t]!), mn = Math.min(cr[t]!, cg[t]!, cb[t]!);
+    const sat = mx > 0 ? (mx - mn) / mx : 0;
+    weight[t] = cl[t]! > bright * 0.6 && sat < 0.22 ? 1 : 0;
+  }
+  const rgb = new Float32Array(cells * 3);
+  const chans = [cr, cg, cb];
+  const filled = new Uint8Array(cells);
+  for (const radius of [Math.max(2, Math.round(Math.max(tw, th) * 0.03)), Math.round(Math.max(tw, th) * 0.12), Math.max(tw, th)]) {
+    const wsum = fastBlur(weight, tw, th, radius);
+    const sums = chans.map((ch) => {
+      const v = new Float32Array(cells);
+      for (let t = 0; t < cells; t++) v[t] = ch[t]! * weight[t]!;
+      return fastBlur(v, tw, th, radius);
+    });
+    for (let t = 0; t < cells; t++) {
+      if (filled[t] || wsum[t]! < 0.05) continue;
+      for (let c = 0; c < 3; c++) rgb[t * 3 + c] = sums[c]![t]! / wsum[t]!;
+      filled[t] = 1;
+    }
+  }
+  for (let t = 0; t < cells; t++) {
+    if (filled[t]) continue;
+    rgb[t * 3] = rgb[t * 3 + 1] = rgb[t * 3 + 2] = Math.max(0.5, bright);
+  }
+  // Smooth the cell grid so the model has no blocky seams.
+  for (let c = 0; c < 3; c++) {
+    const ch = new Float32Array(cells);
+    for (let t = 0; t < cells; t++) ch[t] = rgb[t * 3 + c]!;
+    const sm = fastBlur(ch, tw, th, 2);
+    for (let t = 0; t < cells; t++) rgb[t * 3 + c] = Math.max(0.12, sm[t]!);
+  }
+  return { tw, th, rgb, sheet: findSheet(weight, tw, th) };
+}
+
+/** Bilinear paper colour at a fractional cell position. */
+function paperAt(p: PaperModel, fx: number, fy: number, out: Float32Array) {
+  const x = Math.min(p.tw - 1, Math.max(0, fx - 0.5)), y = Math.min(p.th - 1, Math.max(0, fy - 0.5));
+  const x0 = Math.floor(x), y0 = Math.floor(y);
+  const x1 = Math.min(p.tw - 1, x0 + 1), y1 = Math.min(p.th - 1, y0 + 1);
+  const ax = x - x0, ay = y - y0;
+  for (let c = 0; c < 3; c++) {
+    const a = p.rgb[(y0 * p.tw + x0) * 3 + c]!, b = p.rgb[(y0 * p.tw + x1) * 3 + c]!;
+    const d = p.rgb[(y1 * p.tw + x0) * 3 + c]!, e = p.rgb[(y1 * p.tw + x1) * 3 + c]!;
+    out[c] = (a * (1 - ax) + b * ax) * (1 - ay) + (d * (1 - ax) + e * ax) * ay;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -216,46 +288,74 @@ function otsu(values: Float32Array): number {
 }
 
 export function analyze(img: ImageData): Analysis {
-  const { width: w, height: h, data } = img;
+  const { width: W, height: H, data } = img;
   const paper = fitPaper(img);
+  const q = Math.max(W / paper.tw, H / paper.th);
+  const scale = Math.min(1, MAX_ANALYSIS / Math.max(W, H));
+  const w = Math.max(1, Math.round(W * scale)), h = Math.max(1, Math.round(H * scale));
   const n = w * h;
-  const norm = new Float32Array(n * 3);
-  const raw = new Float32Array(n);
-  for (let y = 0; y < h; y++) {
-    const v = (y / h) * 2 - 1;
-    for (let x = 0; x < w; x++) {
-      const u = (x / w) * 2 - 1;
-      const i = y * w + x;
-      let mx = 0, mn = 1, lum = 0;
-      for (let ch = 0; ch < 3; ch++) {
-        const bg = Math.max(0.08, evalSurface(paper[ch]!, u, v));
-        const val = Math.min(1, data[i * 4 + ch]! / 255 / bg);
-        norm[i * 3 + ch] = val;
-        mx = Math.max(mx, val);
-        mn = Math.min(mn, val);
-        lum += val * (ch === 0 ? 0.299 : ch === 1 ? 0.587 : 0.114);
+
+  // Pool the full-size photo into the analysis grid: average colour, but the
+  // *darkest* relative darkness, so a 1-2px pen line still fills its cell.
+  const sum = new Float32Array(n * 3);
+  const count = new Float32Array(n);
+  const dark = new Float32Array(n);
+  const bg = new Float32Array(3);
+  // Paper changes slowly, so sample it once per paper cell row segment.
+  for (let y = 0; y < H; y++) {
+    const ay = Math.min(h - 1, Math.floor((y * h) / H));
+    let lastCell = -1;
+    let bgL = 1;
+    for (let x = 0; x < W; x++) {
+      const cell = Math.floor(x / q);
+      if (cell !== lastCell) {
+        paperAt(paper, (x + 0.5) / q, (y + 0.5) / q, bg);
+        bgL = 0.299 * bg[0]! + 0.587 * bg[1]! + 0.114 * bg[2]!;
+        lastCell = cell;
       }
-      raw[i] = Math.max(1 - lum, (mx - mn) * 1.3);
+      const k = (y * W + x) * 4;
+      const r = data[k]! / 255, g = data[k + 1]! / 255, b = data[k + 2]! / 255;
+      const i = ay * w + Math.min(w - 1, Math.floor((x * w) / W));
+      sum[i * 3] += r; sum[i * 3 + 1] += g; sum[i * 3 + 2] += b;
+      count[i]++;
+      const l = 0.299 * r + 0.587 * g + 0.114 * b;
+      const d = (bgL - l) / bgL;
+      if (d > dark[i]!) dark[i] = d;
     }
   }
-  // Light 3x3 blur to tame sensor noise and paper texture.
+
+  const norm = new Float32Array(n * 3);
+  const chroma = new Float32Array(n);
+  const lumInk = new Float32Array(n);
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      paperAt(paper, ((x + 0.5) * W) / w / q, ((y + 0.5) * H) / h / q, bg);
+      let mx = 0, mn = 1, lum = 0;
+      for (let c = 0; c < 3; c++) {
+        const val = Math.min(1, sum[i * 3 + c]! / Math.max(1, count[i]!) / bg[c]!);
+        norm[i * 3 + c] = val;
+        mx = Math.max(mx, val);
+        mn = Math.min(mn, val);
+        lum += val * (c === 0 ? 0.299 : c === 1 ? 0.587 : 0.114);
+      }
+      chroma[i] = mx - mn;
+      lumInk[i] = 1 - lum;
+    }
+  // Colourfulness is smoothed (crayon texture is speckly); darkness is not (lines are thin).
+  const chromaSm = fastBlur(chroma, w, h, 1);
   const ink = new Float32Array(n);
   for (let y = 0; y < h; y++)
     for (let x = 0; x < w; x++) {
-      let s = 0, c = 0;
-      for (let dy = -1; dy <= 1; dy++) {
-        const yy = y + dy;
-        if (yy < 0 || yy >= h) continue;
-        for (let dx = -1; dx <= 1; dx++) {
-          const xx = x + dx;
-          if (xx < 0 || xx >= w) continue;
-          s += raw[yy * w + xx]!;
-          c++;
-        }
+      const i = y * w + x;
+      if (paper.sheet) {
+        const tx = Math.min(paper.tw - 1, Math.floor(((x + 0.5) * W) / w / q));
+        const ty = Math.min(paper.th - 1, Math.floor(((y + 0.5) * H) / h / q));
+        if (!paper.sheet[ty * paper.tw + tx]) continue; // off the paper: table, wall, floor
       }
-      ink[y * w + x] = Math.min(1, s / c);
+      ink[i] = Math.min(1, Math.max(0, dark[i]! * 0.9, lumInk[i]!, chromaSm[i]! * 1.3));
     }
-  const autoThreshold = Math.min(0.38, Math.max(0.13, otsu(ink) * 0.85));
+  const autoThreshold = Math.min(0.32, Math.max(0.14, otsu(ink) * 0.8));
   return { w, h, norm, ink, autoThreshold };
 }
 
@@ -366,6 +466,79 @@ function keepMainComponents(obj: Uint8Array, w: number, h: number, minRelative =
   return { mask, largest };
 }
 
+/** Removes 8-connected blobs smaller than minArea pixels (paper grain, dust, JPEG noise). */
+function dropSpecks(mask: Uint8Array, w: number, h: number, minArea: number): Uint8Array {
+  const n = w * h;
+  const seen = new Uint8Array(n);
+  const out = new Uint8Array(n);
+  const stack: number[] = [];
+  const comp: number[] = [];
+  for (let start = 0; start < n; start++) {
+    if (!mask[start] || seen[start]) continue;
+    seen[start] = 1;
+    stack.push(start);
+    comp.length = 0;
+    while (stack.length) {
+      const i = stack.pop()!;
+      comp.push(i);
+      const x = i % w, y = (i - x) / w;
+      for (let dy = -1; dy <= 1; dy++) {
+        const yy = y + dy;
+        if (yy < 0 || yy >= h) continue;
+        for (let dx = -1; dx <= 1; dx++) {
+          const xx = x + dx;
+          if (xx < 0 || xx >= w) continue;
+          const j = yy * w + xx;
+          if (mask[j] && !seen[j]) { seen[j] = 1; stack.push(j); }
+        }
+      }
+    }
+    if (comp.length >= minArea) for (const i of comp) out[i] = 1;
+  }
+  return out;
+}
+
+/**
+ * Removes shapes that touch the photo edge (the edge of another sheet, a table,
+ * a hand or toy in frame) unless one is clearly the drawing itself: the largest
+ * shape is kept, and so is anything at least 40% of its size.
+ */
+function dropEdgeClutter(mask: Uint8Array, w: number, h: number): Uint8Array {
+  const n = w * h;
+  const label = new Int32Array(n).fill(-1);
+  const sizes: number[] = [];
+  const touches: boolean[] = [];
+  const stack: number[] = [];
+  for (let start = 0; start < n; start++) {
+    if (!mask[start] || label[start] !== -1) continue;
+    const id = sizes.length;
+    let size = 0, edge = false;
+    label[start] = id;
+    stack.push(start);
+    while (stack.length) {
+      const i = stack.pop()!;
+      size++;
+      const x = i % w, y = (i - x) / w;
+      if (x === 0 || y === 0 || x === w - 1 || y === h - 1) edge = true;
+      if (x > 0 && mask[i - 1] && label[i - 1] === -1) { label[i - 1] = id; stack.push(i - 1); }
+      if (x < w - 1 && mask[i + 1] && label[i + 1] === -1) { label[i + 1] = id; stack.push(i + 1); }
+      if (y > 0 && mask[i - w] && label[i - w] === -1) { label[i - w] = id; stack.push(i - w); }
+      if (y < h - 1 && mask[i + w] && label[i + w] === -1) { label[i + w] = id; stack.push(i + w); }
+    }
+    sizes.push(size);
+    touches.push(edge);
+  }
+  if (!sizes.length) return mask;
+  const largest = Math.max(...sizes);
+  const out = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    const id = label[i]!;
+    if (id < 0) continue;
+    if (!touches[id] || sizes[id] === largest || sizes[id]! >= largest * 0.4) out[i] = 1;
+  }
+  return out;
+}
+
 /** Builds the closed, speck-filtered, enclosed-filled binary drawing mask. */
 export function buildFilledMask(
   a: Analysis,
@@ -378,13 +551,26 @@ export function buildFilledMask(
   let mask: Uint8Array = new Uint8Array(n);
   for (let i = 0; i < n; i++) mask[i] = ink[i]! > threshold && !erased?.[i] && !excluded?.[i] ? 1 : 0;
 
-  const r = Math.max(1, Math.round(Math.min(w, h) / 180));
-  mask = morph(morph(mask, w, h, r, true), w, h, r, false); // close small gaps in outlines
-  mask = morph(morph(mask, w, h, 1, false), w, h, 1, true); // open: drop specks
+  const dim = Math.min(w, h);
+  const rSmall = Math.max(1, Math.round(dim / 220));
+  mask = morph(morph(mask, w, h, rSmall, true), w, h, rSmall, false); // close tiny gaps in outlines
+  mask = dropSpecks(mask, w, h, Math.max(6, Math.round(n * 0.00012))); // by size, so 1px pen lines survive
   if (erased || excluded) {
     for (let i = 0; i < n; i++) if (erased?.[i] || excluded?.[i]) mask[i] = 0;
   }
-  const filled = fillEnclosed(mask, w, h);
+  mask = dropEdgeClutter(mask, w, h);
+
+  // Pen outlines often have small breaks (where lines meet, or a light stroke).
+  // Fill once as drawn, and once with gaps up to ~3% of the photo bridged; the
+  // bridged fill only adds shapes thick enough to be real interiors.
+  const filledSmall = fillEnclosed(mask, w, h);
+  const rBig = Math.max(rSmall + 1, Math.round(dim / 70));
+  const bridged = morph(morph(mask, w, h, rBig, true), w, h, rBig, false);
+  const filledBig = fillEnclosed(bridged, w, h);
+  const interiors = morph(morph(filledBig, w, h, rBig, false), w, h, rBig, true);
+  const filled = new Uint8Array(n);
+  for (let i = 0; i < n; i++) filled[i] = filledSmall[i]! || (interiors[i]! && filledBig[i]!) ? 1 : 0;
+
   // Erasing or excluding inside a closed outline should still remove it.
   if (erased || excluded) {
     for (let i = 0; i < n; i++) if (erased?.[i] || excluded?.[i]) filled[i] = 0;
