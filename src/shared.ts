@@ -38,19 +38,55 @@ export interface PlayerState {
   moving: boolean;
 }
 
+export const THEME_IDS = ["christmas", "winter", "spring", "summer", "autumn", "halloween"] as const;
+export type ThemeId = (typeof THEME_IDS)[number];
+
+export const PARTICLE_KINDS = ["snow", "petals", "fireflies", "leaves", "none"] as const;
+export type ParticleKind = (typeof PARTICLE_KINDS)[number];
+
+export interface ThemeSettings {
+  preset: ThemeId;
+  skyTop?: string;
+  ground?: string;
+  accent?: string;
+  particles?: ParticleKind;
+}
+
+export const DEFAULT_THEME_SETTINGS: ThemeSettings = { preset: "christmas" };
+
+export interface WorldInfo {
+  id: string;
+  name: string;
+  theme: ThemeSettings;
+  locked: boolean;
+  exists: boolean;
+  createdAt?: number;
+}
+
 export type ServerMessage =
   | { t: "hello"; you: string; color: string; players: PlayerState[] }
   | { t: "creation"; creation: Creation }
   | { t: "removed"; id: string }
   | { t: "player"; p: PlayerState }
-  | { t: "left"; id: string };
+  | { t: "left"; id: string }
+  | {
+      t: "settings";
+      name: string;
+      theme: ThemeSettings;
+      locked: boolean;
+      themeChanged?: boolean;
+      authChanged?: boolean;
+    };
 
 export type ClientMessage = { t: "move"; x: number; z: number; ry: number; moving: boolean };
 
 export const WORLD_ID_RE = /^[a-z0-9][a-z0-9-]{2,39}$/;
+export const HEX_COLOR_RE = /^#[0-9a-f]{6}$/i;
 export const MAX_CREATIONS_PER_WORLD = 150;
 export const MAX_IMAGE_BYTES = 1_500_000;
 export const MAX_ARTIST_LENGTH = 24;
+export const MAX_VILLAGE_NAME_LENGTH = 40;
+export const MAX_PASSWORD_LENGTH = 128;
 
 /** Keeps a typed-in name to plain, short, single-line text. */
 export function cleanName(raw: unknown, max = MAX_ARTIST_LENGTH): string {
@@ -58,4 +94,59 @@ export function cleanName(raw: unknown, max = MAX_ARTIST_LENGTH): string {
   return raw.replace(/[\u0000-\u001f<>{}"`\\]/g, "").replace(/\s+/g, " ").trim().slice(0, max);
 }
 
-export const imageUrl = (world: string, id: string) => `/api/worlds/${world}/images/${id}.png`;
+/** Validates and strips unknown fields from a village's theme settings. */
+export function sanitizeThemeSettings(raw: unknown): ThemeSettings {
+  if (!raw || typeof raw !== "object") return { preset: "christmas" };
+  const obj = raw as Record<string, unknown>;
+  const preset =
+    typeof obj.preset === "string" && (THEME_IDS as readonly string[]).includes(obj.preset)
+      ? (obj.preset as ThemeId)
+      : "christmas";
+  const out: ThemeSettings = { preset };
+  if (typeof obj.skyTop === "string" && HEX_COLOR_RE.test(obj.skyTop.trim())) {
+    out.skyTop = obj.skyTop.trim().toLowerCase();
+  }
+  if (typeof obj.ground === "string" && HEX_COLOR_RE.test(obj.ground.trim())) {
+    out.ground = obj.ground.trim().toLowerCase();
+  }
+  if (typeof obj.accent === "string" && HEX_COLOR_RE.test(obj.accent.trim())) {
+    out.accent = obj.accent.trim().toLowerCase();
+  }
+  if (typeof obj.particles === "string" && (PARTICLE_KINDS as readonly string[]).includes(obj.particles)) {
+    out.particles = obj.particles as ParticleKind;
+  }
+  return out;
+}
+
+const CODE_CHARS = "abcdefghjkmnpqrstuvwxyz23456789";
+
+/** Builds a URL-safe village code from a name plus a short random suffix. */
+export function makeVillageCode(name: string): string {
+  const slug = name
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 28)
+    .replace(/-+$/, "");
+  const base = slug.length >= 2 ? slug : "village";
+  const bytes = new Uint8Array(4);
+  crypto.getRandomValues(bytes);
+  let suffix = "";
+  for (const b of bytes) suffix += CODE_CHARS[b % CODE_CHARS.length];
+  return `${base}-${suffix}`;
+}
+
+let imageKeyProvider: ((world: string) => string | null) | null = null;
+
+/** Registers a client-side token lookup used by imageUrl when no explicit key is passed. */
+export function setImageKeyProvider(provider: ((world: string) => string | null) | null): void {
+  imageKeyProvider = provider;
+}
+
+export function imageUrl(world: string, id: string, key?: string | null): string {
+  const token = key !== undefined ? key : (imageKeyProvider?.(world) ?? null);
+  const base = `/api/worlds/${encodeURIComponent(world)}/images/${id}.png`;
+  return token ? `${base}?key=${encodeURIComponent(token)}` : base;
+}

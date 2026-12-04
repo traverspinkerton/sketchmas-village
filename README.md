@@ -1,8 +1,8 @@
-# Sketchmas Village
+# Sketch Village
 
 Draw something on paper, hold it up to your phone or laptop camera, and it comes to life in a cozy 3D village that you can walk around in as a little penguin.
 
-The world changes with the seasons. Right now it's **Christmas**: snow, a giant tree with twinkling lights, candy canes, presents, gingerbread-coloured cottages and a frozen pond. Other times of year it becomes a winter hollow, a spring meadow, a summer island, an autumn grove or a spooky Halloween town. To preview one, add `?theme=spring` (or `winter`, `summer`, `autumn`, `halloween`, `christmas`) to the URL.
+Create a named village with your choice of theme (**Christmas** by default, plus **Winter**, **Spring**, **Summer**, **Autumn**, or **Halloween**) and optional colour, weather, and password settings. To preview any preset theme on the fly, add `?theme=spring` (or `winter`, `summer`, `autumn`, `halloween`, `christmas`) to the URL.
 
 ## How it works
 
@@ -21,7 +21,7 @@ The world changes with the seasons. Right now it's **Christmas**: snow, a giant 
 2. **Inflate** (`src/inflate.ts`). This turns the silhouette into a puffy plush-toy mesh. Height grows with the distance from the outline (an exact Euclidean distance transform), the outline is smoothed, and the drawing appears on both sides.
 3. **Bring it to life**. The Worker stores the PNG in R2 and asks a Workers AI vision model (`llama-4-scout`) what the drawing is. The model returns a cute name, a greeting, a size, which way it faces, and how it moves: `walker`, `hopper`, `flyer` (circles overhead), `vehicle` (drives the ring road) or `still`. If the vision model is unavailable, a captioning model is tried next, and after that friendly defaults are used.
    You can add the **artist's first name** ("Who drew it?"). It shows under the drawing's name tag and in the ♥ list, the drawing may thank the child by name, and the name is remembered on that device for next time. Everyone with the world's link can see it, so first names only.
-4. **Shared worlds**. Each world code (`/w/jolly-elf-42`) is one SQLite-backed Durable Object. New drawings and other visitors' penguins are pushed live over hibernatable WebSockets. Use **Invite** to scan a QR code on a phone: draw on the phone and the drawing pops up on the laptop.
+4. **Shared villages**. Each village code (`/w/maple-street-a4k9`) is one SQLite-backed Durable Object storing its drawings, name, theme, and optional password hash. New drawings, settings updates, and other visitors' penguins are pushed live over hibernatable WebSockets. Use **Invite** to scan a QR code on a phone: draw on the phone and the drawing pops up on the laptop. Use the gear icon to rename the village, change its theme, or manage its password.
 
 Controls: WASD or arrow keys to walk, Shift to run, drag to look, scroll to zoom, Space to jump. On touch screens, drag the left side to walk and the right side to look. Tap a drawing to make it hop.
 

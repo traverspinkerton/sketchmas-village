@@ -28,6 +28,9 @@ export class Website extends Cloudflare.Website.Vite<Website>()("Website", {
 
 export type Env = Cloudflare.InferEnv<typeof Website>;
 
+// Keep the stack id "SketchmasVillage" (and resource ids above) unchanged even
+// though the game is named Sketch Village: renaming them would cause Alchemy to
+// create a new Cloudflare deployment with a different URL and orphan the existing one.
 export default Alchemy.Stack(
   "SketchmasVillage",
   {

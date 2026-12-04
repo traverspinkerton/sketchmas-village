@@ -366,7 +366,7 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
         const y = 2.4 + t * 7.6;
         const r = (4.0 * (1 - t) + 0.4) * 0.92;
         const a = rand() * Math.PI * 2;
-        ornaments.push(paint(at(new THREE.IcosahedronGeometry(0.2 + rand() * 0.1, 1), Math.cos(a) * r, y, Math.sin(a) * r), pick(["#e63946", "#f4c430", "#4cc9f0", "#c77dff", "#ffffff"])));
+        ornaments.push(paint(at(new THREE.IcosahedronGeometry(0.2 + rand() * 0.1, 1), Math.cos(a) * r, y, Math.sin(a) * r), pick(theme.accents)));
       }
       const orn = new THREE.Mesh(merged(ornaments), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.25, metalness: 0.4 }));
       center.add(orn);
@@ -617,58 +617,60 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
   }
 
   // --- Falling particles ---------------------------------------------------
-  const count = theme.particles === "fireflies" ? 160 : 1600;
-  const box = { w: 70, h: 26 };
-  const pPos = new Float32Array(count * 3);
-  const pSpeed = new Float32Array(count);
-  const pCol = new Float32Array(count * 3);
-  for (let i = 0; i < count; i++) {
-    pPos[i * 3] = (rand() - 0.5) * box.w;
-    pPos[i * 3 + 1] = rand() * box.h;
-    pPos[i * 3 + 2] = (rand() - 0.5) * box.w;
-    pSpeed[i] = 0.6 + rand() * 1.0;
-    const c = new THREE.Color(pick(theme.particleColors));
-    pCol.set([c.r, c.g, c.b], i * 3);
-  }
-  const pGeo = new THREE.BufferGeometry();
-  pGeo.setAttribute("position", new THREE.BufferAttribute(pPos, 3));
-  pGeo.setAttribute("color", new THREE.BufferAttribute(pCol, 3));
-  const glowy = theme.particles === "fireflies";
-  const particles = new THREE.Points(
-    pGeo,
-    new THREE.PointsMaterial({
-      size: glowy ? 0.5 : theme.particles === "snow" ? 0.28 : 0.35,
-      map: glowTexture(),
-      vertexColors: true,
-      transparent: true,
-      opacity: 0.95,
-      depthWrite: false,
-      blending: glowy ? THREE.AdditiveBlending : THREE.NormalBlending,
-    }),
-  );
-  particles.frustumCulled = false;
-  scene.add(particles);
-  animators.push((t, dt, focus) => {
-    const p = pGeo.attributes.position as THREE.BufferAttribute;
-    const arr = p.array as Float32Array;
-    const fall = theme.particles === "snow" ? 1 : theme.particles === "fireflies" ? 0 : 0.6;
+  if (theme.particles !== "none" && theme.particleColors.length > 0) {
+    const count = theme.particles === "fireflies" ? 160 : 1600;
+    const box = { w: 70, h: 26 };
+    const pPos = new Float32Array(count * 3);
+    const pSpeed = new Float32Array(count);
+    const pCol = new Float32Array(count * 3);
     for (let i = 0; i < count; i++) {
-      const k = i * 3;
-      const sp = pSpeed[i]!;
-      arr[k] += Math.sin(t * 0.7 + i) * dt * 0.4 * sp;
-      arr[k + 2] += Math.cos(t * 0.5 + i * 1.3) * dt * 0.3 * sp;
-      if (glowy) arr[k + 1] = 0.6 + ((i * 0.37) % 3) + Math.sin(t * sp + i) * 0.5;
-      else arr[k + 1] -= dt * sp * fall;
-      // Keep the particle box centred on the player.
-      const dx = arr[k]! - focus.x, dz = arr[k + 2]! - focus.z;
-      if (dx > box.w / 2) arr[k] -= box.w;
-      if (dx < -box.w / 2) arr[k] += box.w;
-      if (dz > box.w / 2) arr[k + 2] -= box.w;
-      if (dz < -box.w / 2) arr[k + 2] += box.w;
-      if (arr[k + 1]! < groundHeight(arr[k]!, arr[k + 2]!) - 0.2) arr[k + 1] = box.h + focus.y;
+      pPos[i * 3] = (rand() - 0.5) * box.w;
+      pPos[i * 3 + 1] = rand() * box.h;
+      pPos[i * 3 + 2] = (rand() - 0.5) * box.w;
+      pSpeed[i] = 0.6 + rand() * 1.0;
+      const c = new THREE.Color(pick(theme.particleColors));
+      pCol.set([c.r, c.g, c.b], i * 3);
     }
-    p.needsUpdate = true;
-  });
+    const pGeo = new THREE.BufferGeometry();
+    pGeo.setAttribute("position", new THREE.BufferAttribute(pPos, 3));
+    pGeo.setAttribute("color", new THREE.BufferAttribute(pCol, 3));
+    const glowy = theme.particles === "fireflies";
+    const particles = new THREE.Points(
+      pGeo,
+      new THREE.PointsMaterial({
+        size: glowy ? 0.5 : theme.particles === "snow" ? 0.28 : 0.35,
+        map: glowTexture(),
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.95,
+        depthWrite: false,
+        blending: glowy ? THREE.AdditiveBlending : THREE.NormalBlending,
+      }),
+    );
+    particles.frustumCulled = false;
+    scene.add(particles);
+    animators.push((t, dt, focus) => {
+      const p = pGeo.attributes.position as THREE.BufferAttribute;
+      const arr = p.array as Float32Array;
+      const fall = theme.particles === "snow" ? 1 : theme.particles === "fireflies" ? 0 : 0.6;
+      for (let i = 0; i < count; i++) {
+        const k = i * 3;
+        const sp = pSpeed[i]!;
+        arr[k] += Math.sin(t * 0.7 + i) * dt * 0.4 * sp;
+        arr[k + 2] += Math.cos(t * 0.5 + i * 1.3) * dt * 0.3 * sp;
+        if (glowy) arr[k + 1] = 0.6 + ((i * 0.37) % 3) + Math.sin(t * sp + i) * 0.5;
+        else arr[k + 1] -= dt * sp * fall;
+        // Keep the particle box centred on the player.
+        const dx = arr[k]! - focus.x, dz = arr[k + 2]! - focus.z;
+        if (dx > box.w / 2) arr[k] -= box.w;
+        if (dx < -box.w / 2) arr[k] += box.w;
+        if (dz > box.w / 2) arr[k + 2] -= box.w;
+        if (dz < -box.w / 2) arr[k + 2] += box.w;
+        if (arr[k + 1]! < groundHeight(arr[k]!, arr[k + 2]!) - 0.2) arr[k + 1] = box.h + focus.y;
+      }
+      p.needsUpdate = true;
+    });
+  }
 
   return {
     colliders,

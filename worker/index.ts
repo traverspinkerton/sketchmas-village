@@ -2,20 +2,27 @@ import type { Env } from "../alchemy.run.ts";
 import {
   cleanName,
   MAX_IMAGE_BYTES,
+  MAX_PASSWORD_LENGTH,
+  MAX_VILLAGE_NAME_LENGTH,
+  sanitizeThemeSettings,
   WORLD_ID_RE,
   type Creation,
 } from "../src/shared.ts";
 import { identifyDrawing } from "./ai.ts";
+import { extractToken } from "./world.ts";
 
 export { World } from "./world.ts";
 
-const json = (body: unknown, status = 200) =>
+const json = (body: unknown, status = 200, extraHeaders?: Record<string, string>) =>
   new Response(JSON.stringify(body), {
     status,
-    headers: { "content-type": "application/json", "cache-control": "no-store" },
+    headers: { "content-type": "application/json", "cache-control": "no-store", ...extraHeaders },
   });
 
-const error = (status: number, message: string) => json({ error: message }, status);
+const error = (status: number, message: string, extra?: Record<string, unknown>, extraHeaders?: Record<string, string>) =>
+  json({ error: message, ...extra }, status, extraHeaders);
+
+const lockedError = () => error(401, "This village is password-protected.", { code: "LOCKED" });
 
 const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47];
 const JPEG_MAGIC = [0xff, 0xd8, 0xff];
@@ -25,6 +32,15 @@ const num = (v: File | string | null, min: number, max: number, fallback: number
   const n = Number(v);
   return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
 };
+
+async function readJsonBody(request: Request): Promise<Record<string, unknown> | null> {
+  try {
+    const body = await request.json();
+    return body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
 
 async function fileBytes(form: FormData, field: string): Promise<Uint8Array | null> {
   const entry = form.get(field);
@@ -89,10 +105,87 @@ export default {
     if (!m) return error(404, "Not found");
     const world = decodeURIComponent(m[1]!);
     const rest = m[2] ?? "";
-    if (!WORLD_ID_RE.test(world)) return error(400, "Invalid world code.");
+    if (!WORLD_ID_RE.test(world)) return error(400, "Invalid village code.");
     const stub = env.WORLD.getByName(world);
 
+    // Public village info
+    if ((rest === "" || rest === "/") && method === "GET") {
+      return json(await stub.getInfo(world));
+    }
+
+    // Create a new village
+    if ((rest === "" || rest === "/") && method === "POST") {
+      const body = await readJsonBody(request);
+      if (!body) return error(400, "Expected JSON body.");
+      const name = cleanName(body.name, MAX_VILLAGE_NAME_LENGTH);
+      if (!name) return error(400, "Please give your village a name.");
+      const theme = sanitizeThemeSettings(body.theme);
+      let password: string | undefined;
+      if (body.password !== undefined && body.password !== null && body.password !== "") {
+        if (typeof body.password !== "string" || body.password.length > MAX_PASSWORD_LENGTH) {
+          return error(400, `Password must be at most ${MAX_PASSWORD_LENGTH} characters.`);
+        }
+        password = body.password;
+      }
+      const result = await stub.createWorld(world, { name, theme, password });
+      if (!result.ok) return error(result.status, result.error);
+      return json({ world: result.world, ...(result.token ? { token: result.token } : {}) }, 201);
+    }
+
+    // Unlock a password-protected village
+    if (rest === "/unlock" && method === "POST") {
+      const body = await readJsonBody(request);
+      if (!body || typeof body.password !== "string") return error(400, "Please enter a password.");
+      if (body.password.length > MAX_PASSWORD_LENGTH) return error(400, "Password is too long.");
+      const result = await stub.unlock(world, body.password);
+      if (!result.ok) {
+        const headers = result.retryAfterSeconds ? { "retry-after": String(result.retryAfterSeconds) } : undefined;
+        return error(
+          result.status,
+          result.error,
+          result.retryAfterSeconds ? { retryAfterSeconds: result.retryAfterSeconds } : undefined,
+          headers,
+        );
+      }
+      return json({ ok: true, world: result.world, ...(result.token ? { token: result.token } : {}) });
+    }
+
+    // WebSocket upgrade (auth checked inside World.fetch)
     if (rest === "/ws") return stub.fetch(request);
+
+    // Every remaining route requires a valid access token if the village is locked.
+    const token = extractToken(request, url);
+    const access = await stub.checkAccess(token);
+    if (!access.allowed) return lockedError();
+
+    // Update village settings (name, theme, password)
+    if (rest === "/settings" && method === "PATCH") {
+      const body = await readJsonBody(request);
+      if (!body) return error(400, "Expected JSON body.");
+      const patch: { name?: string; theme?: ReturnType<typeof sanitizeThemeSettings>; password?: string | null } = {};
+      if (body.name !== undefined) {
+        const cleaned = cleanName(body.name, MAX_VILLAGE_NAME_LENGTH);
+        if (!cleaned) return error(400, "Village name cannot be empty.");
+        patch.name = cleaned;
+      }
+      if (body.theme !== undefined) {
+        patch.theme = sanitizeThemeSettings(body.theme);
+      }
+      if (body.password !== undefined) {
+        if (body.password === null || body.password === "") {
+          patch.password = null;
+        } else if (typeof body.password === "string") {
+          if (body.password.length > MAX_PASSWORD_LENGTH) {
+            return error(400, `Password must be at most ${MAX_PASSWORD_LENGTH} characters.`);
+          }
+          patch.password = body.password;
+        } else {
+          return error(400, "Invalid password value.");
+        }
+      }
+      const result = await stub.updateSettings(world, patch);
+      return json({ world: result.world, ...(result.token ? { token: result.token } : {}) });
+    }
 
     if (rest === "/creations" && method === "GET") {
       return json({ creations: await stub.list() });
@@ -116,7 +209,7 @@ export default {
       return new Response(object.body, {
         headers: {
           "content-type": "image/png",
-          "cache-control": "public, max-age=31536000, immutable",
+          "cache-control": access.locked ? "private, no-store" : "public, max-age=31536000, immutable",
           etag: object.httpEtag,
         },
       });

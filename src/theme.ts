@@ -1,12 +1,22 @@
-/**
- * Seasonal themes. The world picks one from today's date (override with ?theme=).
- * Christmas is the showpiece; the others reuse the same builders with new
- * palettes, props and particles.
- */
-export type ThemeId = "christmas" | "winter" | "spring" | "summer" | "autumn" | "halloween";
+import {
+  HEX_COLOR_RE,
+  THEME_IDS,
+  type ParticleKind,
+  type ThemeId,
+  type ThemeSettings,
+} from "./shared.ts";
 
+export { THEME_IDS, type ParticleKind, type ThemeId, type ThemeSettings };
+
+/**
+ * Village themes. Each village stores its chosen preset and optional colour /
+ * particle overrides (defaulting to Christmas). `?theme=` remains a preview
+ * override in the URL.
+ */
 export interface Theme {
   id: ThemeId;
+  /** Short display name for theme picker cards. */
+  label: string;
   /** Used in AI prompts ("a cozy Christmas village"). */
   holiday: string;
   title: string;
@@ -23,7 +33,7 @@ export interface Theme {
   /** Whether trees are pines (with snow caps) or round deciduous trees. */
   pines: boolean;
   snowCaps: boolean;
-  particles: "snow" | "petals" | "fireflies" | "leaves";
+  particles: ParticleKind;
   particleColors: string[];
   pondFrozen: boolean;
   /** Accent palette for ornaments, flowers, gifts, lights. */
@@ -37,12 +47,21 @@ const base = {
   hemi: { sky: "#dfe9ff", ground: "#c8b8d8", intensity: 1.15 },
 };
 
+export const PARTICLE_COLORS: Record<ParticleKind, string[]> = {
+  snow: ["#ffffff"],
+  petals: ["#ffc2dc", "#ffffff", "#ffd6e8"],
+  fireflies: ["#fff59d"],
+  leaves: ["#e76f51", "#f4a261", "#e9c46a"],
+  none: [],
+};
+
 export const THEMES: Record<ThemeId, Theme> = {
   christmas: {
     ...base,
     id: "christmas",
+    label: "Christmas",
     holiday: "Christmas",
-    title: "Sketchmas Village",
+    title: "Sketch Village",
     tagline: "Draw something. Hold it up. Watch it come to life in the snow.",
     sky: { top: "#6f8fd8", horizon: "#f6c9d9", bottom: "#fde7ef" },
     fog: "#f1dbe8",
@@ -63,8 +82,9 @@ export const THEMES: Record<ThemeId, Theme> = {
   winter: {
     ...base,
     id: "winter",
+    label: "Winter",
     holiday: "winter",
-    title: "Snowdoodle Hollow",
+    title: "Sketch Village",
     tagline: "Draw something. Hold it up. Watch it come to life in the snow.",
     sky: { top: "#7ea6e0", horizon: "#e3ecfb", bottom: "#f4f8ff" },
     fog: "#e6eefb",
@@ -84,8 +104,9 @@ export const THEMES: Record<ThemeId, Theme> = {
   spring: {
     ...base,
     id: "spring",
+    label: "Spring",
     holiday: "springtime",
-    title: "Doodle Meadow",
+    title: "Sketch Village",
     tagline: "Draw something. Hold it up. Watch it bloom into the meadow.",
     sky: { top: "#78b7f0", horizon: "#fde2f0", bottom: "#fff6fb" },
     fog: "#f5e6f2",
@@ -107,8 +128,9 @@ export const THEMES: Record<ThemeId, Theme> = {
   summer: {
     ...base,
     id: "summer",
+    label: "Summer",
     holiday: "summer",
-    title: "Doodle Island",
+    title: "Sketch Village",
     tagline: "Draw something. Hold it up. Watch it come to life in the sunshine.",
     sky: { top: "#3d9be9", horizon: "#bfe7ff", bottom: "#eaf8ff" },
     fog: "#cdeefe",
@@ -130,8 +152,9 @@ export const THEMES: Record<ThemeId, Theme> = {
   autumn: {
     ...base,
     id: "autumn",
+    label: "Autumn",
     holiday: "autumn",
-    title: "Doodle Grove",
+    title: "Sketch Village",
     tagline: "Draw something. Hold it up. Watch it come to life among the leaves.",
     sky: { top: "#6e9ad6", horizon: "#ffd9b0", bottom: "#fff0de" },
     fog: "#f6dcc0",
@@ -153,8 +176,9 @@ export const THEMES: Record<ThemeId, Theme> = {
   halloween: {
     ...base,
     id: "halloween",
+    label: "Halloween",
     holiday: "Halloween",
-    title: "Spookydoodle Town",
+    title: "Sketch Village",
     tagline: "Draw something. Hold it up. Watch it come to life under the moon.",
     sky: { top: "#2b2a5a", horizon: "#c06c84", bottom: "#f8b195" },
     fog: "#6c5b7b",
@@ -175,19 +199,67 @@ export const THEMES: Record<ThemeId, Theme> = {
   },
 };
 
-export function themeForDate(d: Date): ThemeId {
-  const m = d.getMonth() + 1;
-  const day = d.getDate();
-  if ((m === 11 && day >= 25) || m === 12 || (m === 1 && day <= 6)) return "christmas";
-  if (m === 10) return "halloween";
-  if (m <= 2) return "winter";
-  if (m <= 5) return "spring";
-  if (m <= 8) return "summer";
-  return "autumn";
+function parseHex(hex: string): [number, number, number] {
+  const n = parseInt(hex.slice(1), 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
 
-export function pickTheme(): Theme {
-  const override = new URLSearchParams(location.search).get("theme") as ThemeId | null;
-  if (override && override in THEMES) return THEMES[override];
-  return THEMES[themeForDate(new Date())];
+function toHex(r: number, g: number, b: number): string {
+  const clamp = (v: number) => Math.max(0, Math.min(255, Math.round(v)));
+  return `#${((1 << 24) | (clamp(r) << 16) | (clamp(g) << 8) | clamp(b)).toString(16).slice(1)}`;
+}
+
+function mixHex(a: string, b: string, t: number): string {
+  const [ar, ag, ab] = parseHex(a);
+  const [br, bg, bb] = parseHex(b);
+  return toHex(ar + (br - ar) * t, ag + (bg - ag) * t, ab + (bb - ab) * t);
+}
+
+/** Merges optional village overrides onto a base preset Theme. */
+export function buildTheme(settings?: ThemeSettings | null): Theme {
+  const presetId: ThemeId = settings?.preset && settings.preset in THEMES ? settings.preset : "christmas";
+  const preset = THEMES[presetId];
+  const theme: Theme = {
+    ...preset,
+    sky: { ...preset.sky },
+    sun: { ...preset.sun },
+    hemi: { ...preset.hemi },
+    foliage: [...preset.foliage],
+    particleColors: [...preset.particleColors],
+    accents: [...preset.accents],
+  };
+
+  if (settings?.skyTop && HEX_COLOR_RE.test(settings.skyTop)) {
+    const top = settings.skyTop.toLowerCase();
+    theme.sky.top = top;
+    theme.sky.horizon = mixHex(preset.sky.horizon, top, 0.25);
+    theme.fog = mixHex(preset.fog, top, 0.2);
+  }
+  if (settings?.ground && HEX_COLOR_RE.test(settings.ground)) {
+    const ground = settings.ground.toLowerCase();
+    theme.ground = ground;
+    theme.groundShade = mixHex(ground, "#1e2438", 0.14);
+  }
+  if (settings?.accent && HEX_COLOR_RE.test(settings.accent)) {
+    const accent = settings.accent.toLowerCase();
+    const rest = preset.accents.filter((c) => c.toLowerCase() !== accent);
+    theme.accents = [accent, accent, ...rest];
+  }
+  if (settings?.particles && settings.particles in PARTICLE_COLORS) {
+    theme.particles = settings.particles;
+    theme.particleColors =
+      settings.particles === preset.particles ? [...preset.particleColors] : [...PARTICLE_COLORS[settings.particles]];
+  }
+  return theme;
+}
+
+/**
+ * Resolves the effective Theme for a village. `?theme=` acts as a preview
+ * override only; otherwise the theme comes from the village settings
+ * (defaulting to Christmas).
+ */
+export function resolveTheme(settings?: ThemeSettings | null, search = location.search): Theme {
+  const override = new URLSearchParams(search).get("theme") as ThemeId | null;
+  if (override && override in THEMES) return buildTheme({ preset: override });
+  return buildTheme(settings);
 }
