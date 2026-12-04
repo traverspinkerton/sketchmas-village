@@ -1,0 +1,50 @@
+// Sketch Village: unlit meshes (Three.js MeshBasicMaterial equivalents):
+// googly eyes, ink outlines, contact shadows, lamp light pools, walk ring.
+// Compiled once per blending mode: matc -TBLENDING=opaque|transparent|add
+//
+// outlineMode: 0 none, 1 thin eye rim (cartoon.ts makeOutlineMaterial),
+//              2 bold distance-scaled body ink (makeBodyOutlineMaterial)
+material {
+    name : sv_unlit_${BLENDING},
+    shadingModel : unlit,
+    blending : ${BLENDING},
+    requires : [ color, uv0, custom2 ],
+    parameters : [
+        { type : float4, name : tint },
+        { type : sampler2d, name : map },
+        { type : float, name : useMap },
+        { type : float, name : outlineMode },
+        { type : float, name : useFog },
+        { type : float3, name : fogColor }
+    ]
+}
+
+vertex {
+    void materialVertex(inout MaterialVertexInputs material) {
+        if (int(materialParams.outlineMode + 0.5) == 1) {
+            vec3 n = normalize(getCustom2().xyz) * 0.017;
+            material.worldPosition.xyz += mulMat3x3Float3(getWorldFromModelMatrix(), n).xyz;
+        } else if (int(materialParams.outlineMode + 0.5) == 2) {
+            vec3 wn = normalize(getWorldFromModelNormalMatrix() * getCustom2().xyz);
+            float depth = -mulMat4x4Float3(getViewFromWorldMatrix(), material.worldPosition.xyz).z;
+            float inkW = clamp(0.026 + 0.0042 * depth, 0.026, 0.11);
+            material.worldPosition.xyz += wn * inkW;
+        }
+    }
+}
+
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        vec4 c = materialParams.tint * getColor();
+        if (materialParams.useMap > 0.5) {
+            c *= texture(materialParams_map, getUV0());
+        }
+        if (materialParams.useFog > 0.5) {
+            vec4 g2 = getMaterialGlobal2();
+            float viewDepth = -mulMat4x4Float3(getViewFromWorldMatrix(), getWorldPosition()).z;
+            c.rgb = mix(c.rgb, materialParams.fogColor, smoothstep(g2.y, g2.z, viewDepth));
+        }
+        material.baseColor = vec4(c.rgb * c.a, c.a);
+    }
+}

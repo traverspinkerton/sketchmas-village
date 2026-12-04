@@ -4,6 +4,7 @@ import { CSS2DRenderer } from "three/examples/jsm/renderers/CSS2DRenderer.js";
 import { resolveTheme } from "./theme.ts";
 import { buildWorld, groundHeight, POND, WORLD_RADIUS } from "./world.ts";
 import { createGraphicsPipeline } from "./graphics.ts";
+import { createFilamentGraphics } from "./filament/bridge.ts";
 import { Controls, makeCharacter, Player, waddle, angleLerp, raycastGround, type CharacterModel } from "./player.ts";
 import {
   CHARACTERS,
@@ -92,7 +93,15 @@ function createSceneBase(theme: ReturnType<typeof resolveTheme>) {
     low: { maxDpr: 1, shadows: false, shadowMapSize: 512, shadowRadius: 20, shadowInterval: 4, particleRatio: 0.3 },
   };
 
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance", stencil: false });
+  // `?renderer=filament` renders the same three.js scene graph with Google Filament
+  // (WebAssembly). three.js then only keeps an offscreen context for its helpers.
+  const useFilament = new URLSearchParams(location.search).get("renderer") === "filament";
+  const renderer = new THREE.WebGLRenderer({
+    canvas: useFilament ? document.createElement("canvas") : canvas,
+    antialias: !useFilament,
+    powerPreference: "high-performance",
+    stencil: false,
+  });
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.autoUpdate = false;
   renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -108,7 +117,19 @@ function createSceneBase(theme: ReturnType<typeof resolveTheme>) {
   env.sun.shadow.radius = 2.4;
 
   let currentTier: QualityTier = lowEnd ? "medium" : "high";
-  const graphics = createGraphicsPipeline(renderer, scene, camera, theme, currentTier);
+  const threeGraphics = createGraphicsPipeline(renderer, scene, camera, theme, currentTier);
+  const graphics = useFilament
+    ? createFilamentGraphics({
+        canvas,
+        scene,
+        camera,
+        theme,
+        sun: env.sun,
+        three: threeGraphics,
+        threeRenderer: renderer,
+        initialTier: currentTier,
+      })
+    : threeGraphics;
   let qualityLocked = false;
   const qualityListeners = new Set<(tier: QualityTier) => void>(); // [mobile]
   const quality = {

@@ -6,3 +6,6 @@ dist
 .DS_Store
 *.tsbuildinfo
 .playwright-mcp
+
+# Filament tools (downloaded by scripts/build-filament.sh)
+.filament/

@@ -118,7 +118,7 @@ function clayToonMat(opts: ClayMatOptions = {}): THREE.MeshStandardMaterial {
     metalness,
     envMapIntensity: 0.35,
   });
-  const cacheKey = `sv-clay-v1-${flatShading ? "f" : "s"}-${sway ? "w" : "n"}-${aoMode}`;
+  const cacheKey = `sv-clay-v2-${flatShading ? "f" : "s"}-${sway ? "w" : "n"}-${aoMode}`;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = graphicsUniforms.uTime;
     shader.uniforms.uStyleAmount = graphicsUniforms.uStyleAmount;
@@ -127,8 +127,11 @@ function clayToonMat(opts: ClayMatOptions = {}): THREE.MeshStandardMaterial {
     shader.uniforms.uAoStrength = graphicsUniforms.uAoStrength;
     shader.uniforms.uWrapStrength = graphicsUniforms.uWrapStrength;
     shader.uniforms.uWindStrength = graphicsUniforms.uWindStrength;
+    shader.uniforms.uGouacheStrength = graphicsUniforms.uGouacheStrength;
+    shader.uniforms.uHatchStrength = graphicsUniforms.uHatchStrength;
     shader.uniforms.uRimColor = graphicsUniforms.uRimColor;
     shader.uniforms.uShadowTint = graphicsUniforms.uShadowTint;
+    shader.uniforms.uInkColor = graphicsUniforms.uInkColor;
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -199,8 +202,11 @@ function clayToonMat(opts: ClayMatOptions = {}): THREE.MeshStandardMaterial {
         uniform float uGrainStrength;
         uniform float uAoStrength;
         uniform float uWrapStrength;
+        uniform float uGouacheStrength;
+        uniform float uHatchStrength;
         uniform vec3 uRimColor;
         uniform vec3 uShadowTint;
+        uniform vec3 uInkColor;
         varying vec3 vSvWorldPos;
         varying float vSvBaseH;
         float svHash3(vec3 p) {
@@ -226,17 +232,53 @@ function clayToonMat(opts: ClayMatOptions = {}): THREE.MeshStandardMaterial {
         `if (uStyleAmount > 0.01) {
           vec3 svN = normalize(normal);
           vec3 svV = normalize(vViewPosition);
-          // Tactile clay / hand-painted subtle micro-grain
+          float svBaseLuma = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
+          float svLitLuma = dot(outgoingLight, vec3(0.299, 0.587, 0.114));
+          float svLightRatio = clamp(svLitLuma / max(0.08, svBaseLuma), 0.0, 1.8);
+
+          // Painterly gouache brushwork + soft illustrated 3-band shading + cool-violet colored shadows
+          if (uGouacheStrength > 0.01) {
+            float washBroad = svNoise3(vSvWorldPos * 1.15) - 0.5;
+            float washBrush = svNoise3(vSvWorldPos * vec3(4.2, 2.8, 4.2)) - 0.5;
+            float brushVar = (washBroad * 0.65 + washBrush * 0.35) * 0.24 * uGouacheStrength;
+            // Soft stepped storybook shading (warm lit -> midtone -> cozy violet shadow)
+            float band1 = smoothstep(0.32, 0.44, svLightRatio + brushVar * 0.5);
+            float band2 = smoothstep(0.68, 0.82, svLightRatio + brushVar * 0.4);
+            float stepped = 0.46 + band1 * 0.30 + band2 * 0.28;
+            float ratioScale = mix(1.0, stepped / max(0.22, svLightRatio), 0.52 * uGouacheStrength);
+            outgoingLight *= ratioScale * (1.0 + brushVar);
+            // Shift shadowed faces toward painterly cool lavender/indigo instead of dull grey
+            float coolShadow = (1.0 - band1) * uGouacheStrength;
+            outgoingLight = mix(outgoingLight, outgoingLight * mix(vec3(1.0), uShadowTint * 1.45, 0.48), coolShadow);
+          }
+
+          // Tactile clay / hand-painted micro-grain
           float svGrain = (svNoise3(vSvWorldPos * 3.8) - 0.5) * 0.65 + (svNoise3(vSvWorldPos * 11.5) - 0.5) * 0.35;
-          outgoingLight *= 1.0 + svGrain * uGrainStrength * 2.2;
+          outgoingLight *= 1.0 + svGrain * uGrainStrength * 2.1;
+
           // Soft ground-hugging contact AO so cottages & trees feel nestled into the snow/grass
           float svGroundAo = mix(1.0 - uAoStrength, 1.0, smoothstep(-0.05, 1.35, vSvBaseH));
-          outgoingLight = mix(outgoingLight * mix(vec3(1.0), uShadowTint * 1.15, 0.25), outgoingLight, svGroundAo);
+          outgoingLight = mix(outgoingLight * mix(vec3(1.0), uShadowTint * 1.2, 0.3), outgoingLight, svGroundAo);
           outgoingLight *= svGroundAo;
+
+          // Delicate hand-drawn diagonal pencil hatching inside deeper shadows (Storybook mode)
+          if (uHatchStrength > 0.01) {
+            float distFadeH = 1.0 - smoothstep(22.0, 62.0, length(vViewPosition));
+            float darkMask = (1.0 - smoothstep(0.34, 0.64, svLightRatio * svGroundAo)) * distFadeH;
+            if (darkMask > 0.02) {
+              vec2 sc = gl_FragCoord.xy;
+              float wobble = (svNoise3(vSvWorldPos * 2.5) - 0.5) * 2.6;
+              float h1 = smoothstep(0.55, 0.92, sin((sc.x + sc.y) * 0.78 + wobble));
+              float h2 = smoothstep(0.65, 0.95, sin((sc.x - sc.y) * 0.72 - wobble));
+              float crossMask = (1.0 - smoothstep(0.18, 0.38, svLightRatio * svGroundAo)) * 0.55;
+              float hatch = clamp(h1 * 0.7 + h2 * crossMask, 0.0, 1.0) * darkMask * uHatchStrength * 0.34;
+              outgoingLight = mix(outgoingLight, outgoingLight * mix(vec3(1.0), uInkColor * 1.15, 0.72), hatch);
+            }
+          }
+
           // Velvety clay/felt Fresnel rim highlight (attenuated on white snow caps so they stay crisp)
           float svRim = pow(1.0 - max(dot(svN, svV), 0.0), 2.8);
           float svUpMask = smoothstep(-0.35, 0.75, svN.y);
-          float svBaseLuma = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
           float svRimAtten = 1.0 - smoothstep(0.6, 0.96, svBaseLuma) * 0.7;
           outgoingLight += mix(diffuseColor.rgb, uRimColor, 0.55) * svRim * (0.5 + 0.5 * svUpMask) * uRimStrength * 0.42 * svRimAtten;
           // Subtle storybook shadow lift
@@ -246,6 +288,8 @@ function clayToonMat(opts: ClayMatOptions = {}): THREE.MeshStandardMaterial {
       );
   };
   mat.customProgramCacheKey = () => cacheKey;
+  // Read by the Filament renderer (src/filament/) to rebuild the same material.
+  mat.userData.clay = { flatShading, sway, swayAmp, aoMode };
   return mat;
 }
 
@@ -751,6 +795,10 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
   groundMat.onBeforeCompile = (shader) => {
     shader.uniforms.uStyleAmount = graphicsUniforms.uStyleAmount;
     shader.uniforms.uGrainStrength = graphicsUniforms.uGrainStrength;
+    shader.uniforms.uGouacheStrength = graphicsUniforms.uGouacheStrength;
+    shader.uniforms.uHatchStrength = graphicsUniforms.uHatchStrength;
+    shader.uniforms.uShadowTint = graphicsUniforms.uShadowTint;
+    shader.uniforms.uInkColor = graphicsUniforms.uInkColor;
     shader.uniforms.uIsSnow = { value: isSnowGround };
     shader.uniforms.uSunDir = { value: sunDir };
     shader.vertexShader = shader.vertexShader
@@ -765,6 +813,10 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
         `#include <common>
         uniform float uStyleAmount;
         uniform float uGrainStrength;
+        uniform float uGouacheStrength;
+        uniform float uHatchStrength;
+        uniform vec3 uShadowTint;
+        uniform vec3 uInkColor;
         uniform float uIsSnow;
         uniform vec3 uSunDir;
         varying vec3 vGrdPos;
@@ -772,6 +824,9 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
           p = fract(p * vec2(234.34, 435.345));
           p += dot(p, p + 34.23);
           return fract(p.x * p.y);
+        }
+        vec2 gHash2(vec2 p) {
+          return vec2(gHash(p), gHash(p + vec2(37.2, 17.9)));
         }
         float gNoise(vec2 p) {
           vec2 i = floor(p);
@@ -782,6 +837,29 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
             mix(gHash(i + vec2(0.0, 1.0)), gHash(i + vec2(1.0, 1.0)), f.x),
             f.y
           );
+        }
+        // Returns vec2(edgeDist, cellId) for hand-painted storybook cobblestones
+        vec2 gCobble(vec2 p) {
+          vec2 ip = floor(p);
+          vec2 fp = fract(p);
+          float d1 = 8.0, d2 = 8.0;
+          float id = 0.0;
+          for (int y = -1; y <= 1; y++) {
+            for (int x = -1; x <= 1; x++) {
+              vec2 nb = vec2(float(x), float(y));
+              vec2 rnd = gHash2(ip + nb);
+              vec2 pt = nb + 0.18 + 0.64 * rnd - fp;
+              float d = dot(pt, pt);
+              if (d < d1) {
+                d2 = d1;
+                d1 = d;
+                id = rnd.x;
+              } else if (d < d2) {
+                d2 = d;
+              }
+            }
+          }
+          return vec2(sqrt(d2) - sqrt(d1), id);
         }`,
       )
       .replace(
@@ -789,39 +867,66 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
         `#include <color_fragment>
         if (uStyleAmount > 0.01) {
           float ringDist = abs(length(vGrdPos.xz) - ${RING_RADIUS.toFixed(1)});
-          float pathMask = 1.0 - smoothstep(1.35, 2.05, ringDist);
-          // Painterly micro-dapple + gentle cobblestone pattern along the ring road
-          float nMed = gNoise(vGrdPos.xz * 0.55);
+          float pathMask = 1.0 - smoothstep(1.32, 2.02, ringDist);
+          // Painterly watercolor ground wash
+          float nBroad = gNoise(vGrdPos.xz * 0.22);
+          float nMed = gNoise(vGrdPos.xz * 0.65);
           float nFine = gNoise(vGrdPos.xz * 2.6);
-          float cobble = gNoise(vGrdPos.xz * 3.4) * 0.65 + gNoise(vGrdPos.xz * 7.2) * 0.35;
-          float surfaceVar = mix((nMed - 0.5) * 0.11 + (nFine - 0.5) * 0.06, (cobble - 0.5) * 0.18, pathMask);
-          diffuseColor.rgb *= 1.0 + surfaceVar * uStyleAmount;
-          // Subtle warm-edged path border
-          float edgeLine = smoothstep(1.25, 1.65, ringDist) * (1.0 - smoothstep(1.65, 2.1, ringDist));
-          diffuseColor.rgb *= 1.0 - edgeLine * 0.08 * uStyleAmount;
+          float terrainVar = (nBroad - 0.5) * (0.09 + 0.08 * uGouacheStrength) + (nMed - 0.5) * 0.09 + (nFine - 0.5) * 0.05;
+
+          // Hand-painted rounded storybook cobblestones along the ring road
+          vec2 cob = gCobble(vGrdPos.xz * 1.45);
+          float mortar = 1.0 - smoothstep(0.04, 0.14, cob.x);
+          float stoneTint = (cob.y - 0.5) * 0.22;
+          float pathVar = stoneTint - mortar * (0.14 + 0.12 * uGouacheStrength);
+
+          diffuseColor.rgb *= 1.0 + mix(terrainVar, pathVar, pathMask) * uStyleAmount;
+          // Delicate inked/shaded border along the edges of the cobblestone path
+          float edgeLine = smoothstep(1.28, 1.65, ringDist) * (1.0 - smoothstep(1.65, 2.08, ringDist));
+          diffuseColor.rgb *= 1.0 - edgeLine * (0.09 + 0.07 * uGouacheStrength) * uStyleAmount;
         }`,
       )
       .replace(
         "#include <opaque_fragment>",
-        `if (uStyleAmount > 0.01 && uIsSnow > 0.5) {
-          // View-dependent snow crystal sparkles glistening in sunlight
-          vec3 svViewDir = normalize(cameraPosition - vGrdPos);
-          float ringDist2 = abs(length(vGrdPos.xz) - ${RING_RADIUS.toFixed(1)});
-          float snowMask = smoothstep(1.3, 2.1, ringDist2);
-          float distFade = 1.0 - smoothstep(16.0, 42.0, length(cameraPosition - vGrdPos));
-          vec2 cell = floor(vGrdPos.xz * 7.5);
-          float r1 = gHash(cell);
-          float r2 = gHash(cell + 19.37);
-          vec3 flakeN = normalize(vec3((r1 - 0.5) * 1.2, 1.0, (r2 - 0.5) * 1.2));
-          vec3 halfV = normalize(uSunDir + svViewDir);
-          float glint = pow(max(dot(flakeN, halfV), 0.0), 48.0);
-          float sparkle = step(0.86, r1) * glint * snowMask * distFade * uStyleAmount;
-          outgoingLight += vec3(0.95, 1.0, 1.15) * sparkle * 0.65;
+        `if (uStyleAmount > 0.01) {
+          float grdBaseLuma = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
+          float grdLitLuma = dot(outgoingLight, vec3(0.299, 0.587, 0.114));
+          float grdRatio = clamp(grdLitLuma / max(0.08, grdBaseLuma), 0.0, 1.6);
+
+          // Cool illustrated lavender tint + delicate pencil hatching inside cast shadows on snow/meadow
+          if (uGouacheStrength > 0.01) {
+            float shadowArea = 1.0 - smoothstep(0.45, 0.72, grdRatio);
+            outgoingLight = mix(outgoingLight, outgoingLight * mix(vec3(1.0), uShadowTint * 1.42, 0.42), shadowArea * uGouacheStrength);
+            if (uHatchStrength > 0.01 && shadowArea > 0.05) {
+              float distFadeG = 1.0 - smoothstep(18.0, 52.0, length(cameraPosition - vGrdPos));
+              vec2 sc = gl_FragCoord.xy;
+              float wob = (gNoise(vGrdPos.xz * 2.2) - 0.5) * 2.4;
+              float hLine = smoothstep(0.56, 0.92, sin((sc.x + sc.y) * 0.74 + wob));
+              float hAmt = hLine * shadowArea * distFadeG * uHatchStrength * 0.24;
+              outgoingLight = mix(outgoingLight, outgoingLight * mix(vec3(1.0), uInkColor * 1.2, 0.65), hAmt);
+            }
+          }
+
+          if (uIsSnow > 0.5) {
+            // View-dependent snow crystal sparkles glistening in sunlight
+            vec3 svViewDir = normalize(cameraPosition - vGrdPos);
+            float ringDist2 = abs(length(vGrdPos.xz) - ${RING_RADIUS.toFixed(1)});
+            float snowMask = smoothstep(1.3, 2.1, ringDist2);
+            float distFade = 1.0 - smoothstep(16.0, 42.0, length(cameraPosition - vGrdPos));
+            vec2 cell = floor(vGrdPos.xz * 7.5);
+            float r1 = gHash(cell);
+            float r2 = gHash(cell + 19.37);
+            vec3 flakeN = normalize(vec3((r1 - 0.5) * 1.2, 1.0, (r2 - 0.5) * 1.2));
+            vec3 halfV = normalize(uSunDir + svViewDir);
+            float glint = pow(max(dot(flakeN, halfV), 0.0), 48.0);
+            float sparkle = step(0.86, r1) * glint * snowMask * distFade * uStyleAmount;
+            outgoingLight += vec3(0.95, 1.0, 1.15) * sparkle * 0.65;
+          }
         }
         #include <opaque_fragment>`,
       );
   };
-  groundMat.customProgramCacheKey = () => `sv-ground-v1-${theme.snowCaps ? "snow" : "grass"}`;
+  groundMat.customProgramCacheKey = () => `sv-ground-v2-${theme.snowCaps ? "snow" : "grass"}`;
 
   const groundMesh = new THREE.Mesh(ground, groundMat);
   groundMesh.receiveShadow = true;
@@ -1369,6 +1474,81 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
   freezeStatic(lampsInst);
   freezeStatic(lampPoolsInst);
   scene.add(polesInst, lampsInst, lampPoolsInst, batchedGlowBillboards(lampGlowPositions, "#ffd27a", 2.8, 0.55));
+
+  // --- Cozy storybook wooden fences & village signposts (2 draw calls) -----
+  {
+    const wood = "#8b5c3c";
+    const woodDark = "#6e472d";
+    const fenceParts: THREE.BufferGeometry[] = [
+      paint(at(new THREE.BoxGeometry(0.16, 1.05, 0.16), -1.1, 0.52, 0), woodDark),
+      paint(at(new THREE.BoxGeometry(0.16, 1.08, 0.16), 1.1, 0.54, 0, 0, 0, -0.03), woodDark),
+      paint(at(new THREE.BoxGeometry(2.35, 0.14, 0.09), 0, 0.78, 0), wood),
+      paint(at(new THREE.BoxGeometry(2.35, 0.14, 0.09), 0, 0.36, 0), wood),
+    ];
+    if (theme.snowCaps) {
+      fenceParts.push(
+        paint(at(new THREE.BoxGeometry(2.3, 0.09, 0.13), 0, 0.88, 0), "#ffffff"),
+        paint(at(new THREE.BoxGeometry(0.2, 0.08, 0.2), -1.1, 1.07, 0), "#ffffff"),
+        paint(at(new THREE.BoxGeometry(0.2, 0.08, 0.2), 1.1, 1.1, 0), "#ffffff"),
+      );
+    }
+    const fenceUnitGeo = merged(fenceParts);
+    const fencePlacements: Array<{ x: number; y: number; z: number; ry: number }> = [];
+    // 4 short curving fence arcs nestled between the 4 cottages outside the ring road
+    const arcCenters = [1.18, 2.55, 4.3, 5.72];
+    for (const ac of arcCenters) {
+      for (let seg = -1; seg <= 1; seg++) {
+        const a = ac + seg * 0.125;
+        const r = RING_RADIUS + 3.4;
+        const x = Math.cos(a) * r, z = Math.sin(a) * r;
+        if (Math.hypot(x - POND.x, z - POND.z) < POND.r + 2.2) continue;
+        fencePlacements.push({ x, y: groundHeight(x, z) - 0.04, z, ry: -a + Math.PI / 2 });
+        colliders.push({ x, z, r: 0.9 });
+      }
+    }
+    if (fencePlacements.length > 0) {
+      const fenceInst = new THREE.InstancedMesh(fenceUnitGeo, flatToonMat, fencePlacements.length);
+      for (let i = 0; i < fencePlacements.length; i++) {
+        const f = fencePlacements[i]!;
+        _v3.set(f.x, f.y, f.z);
+        _q.setFromAxisAngle(_yAxis, f.ry);
+        _s3.set(1, 1, 1);
+        _m4.compose(_v3, _q, _s3);
+        fenceInst.setMatrixAt(i, _m4);
+      }
+      fenceInst.instanceMatrix.needsUpdate = true;
+      fenceInst.computeBoundingSphere();
+      fenceInst.castShadow = fenceInst.receiveShadow = true;
+      freezeStatic(fenceInst);
+      scene.add(fenceInst);
+    }
+
+    // Charming crooked wooden signposts near the square & pond
+    const makeSignpost = () => {
+      const sp: THREE.BufferGeometry[] = [
+        paint(at(new THREE.CylinderGeometry(0.08, 0.11, 2.2, 6), 0, 1.1, 0, 0, 0, 0.04), woodDark),
+        paint(at(new THREE.BoxGeometry(1.15, 0.34, 0.09), 0.22, 1.78, 0.06, 0.12, 0, 0.05), "#d9a96e"),
+        paint(at(new THREE.BoxGeometry(0.98, 0.3, 0.09), -0.18, 1.36, -0.06, -0.35, 0, -0.06), "#c9945a"),
+      ];
+      if (theme.snowCaps) {
+        sp.push(paint(at(new THREE.BoxGeometry(1.1, 0.08, 0.12), 0.22, 1.97, 0.06, 0.12, 0, 0.05), "#ffffff"));
+      }
+      return merged(sp);
+    };
+    const signCoords: ReadonlyArray<[number, number, number]> = [
+      [3.8, RING_RADIUS - 3.6, 0.45],
+      [POND.x + POND.r + 2.1, POND.z - 2.4, -0.9],
+    ];
+    const signParts: THREE.BufferGeometry[] = [];
+    for (const [sx, sz, sry] of signCoords) {
+      signParts.push(at(makeSignpost(), sx, groundHeight(sx, sz) - 0.05, sz, sry));
+      colliders.push({ x: sx, z: sz, r: 0.4 });
+    }
+    const signsMesh = new THREE.Mesh(merged(signParts), worldClayMat);
+    signsMesh.castShadow = signsMesh.receiveShadow = true;
+    freezeStatic(signsMesh);
+    scene.add(signsMesh);
+  }
 
   // --- Seasonal decorations (all instanced) --------------------------------
   if (isXmas) {

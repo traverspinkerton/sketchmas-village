@@ -1,0 +1,204 @@
+// Sketch Village post: the full graphics.ts chain after the scene render in
+// one pass: bloom composite -> ACES filmic tone mapping (three.js variant) ->
+// sRGB -> tilt-shift -> hand-inked depth outlines -> storybook grading ->
+// watercolour paper grain -> vignette. Writes display-ready sRGB values.
+material {
+    name : sv_post_final,
+    shadingModel : unlit,
+    blending : opaque,
+    vertexDomain : device,
+    depthWrite : false,
+    depthCulling : false,
+    culling : none,
+    requires : [ uv0 ],
+    flipUV : false,
+    parameters : [
+        { type : sampler2d, name : sceneColor, precision : high },
+        { type : sampler2d, name : sceneDepth, precision : high, filterable : false },
+        { type : sampler2d, name : bloomA },
+        { type : sampler2d, name : bloomB },
+        { type : float, name : bloomStrength },
+        { type : float, name : exposure },
+        { type : float, name : cameraNear },
+        { type : float, name : cameraFar },
+        { type : float, name : depthMode },
+        { type : float2, name : resolution },
+        { type : float, name : dpr },
+        { type : float, name : inkStrength },
+        { type : float, name : inkThickness },
+        { type : float, name : inkDetailStrength },
+        { type : float3, name : inkColor },
+        { type : float, name : tiltStrength },
+        { type : float, name : focusY },
+        { type : float, name : focusBand },
+        { type : float, name : vignette },
+        { type : float, name : paperGrain },
+        { type : float, name : saturation },
+        { type : float, name : warmth },
+        { type : float, name : shadowLift },
+        { type : float3, name : shadowTint },
+        { type : float, name : debug }
+    ]
+}
+
+fragment {
+    vec3 RRTAndODTFit(vec3 v) {
+        vec3 a = v * (v + 0.0245786) - 0.000090537;
+        vec3 b = v * (0.983729 * v + 0.4329510) + 0.238081;
+        return a / b;
+    }
+    vec3 acesFilmic(vec3 color) {
+        const mat3 ACESInputMat = mat3(
+            vec3(0.59719, 0.07600, 0.02840),
+            vec3(0.35458, 0.90834, 0.13383),
+            vec3(0.04823, 0.01566, 0.83777));
+        const mat3 ACESOutputMat = mat3(
+            vec3(1.60475, -0.10208, -0.00327),
+            vec3(-0.53108, 1.10813, -0.07276),
+            vec3(-0.07367, -0.00605, 1.07602));
+        color *= materialParams.exposure / 0.6;
+        color = ACESInputMat * color;
+        color = RRTAndODTFit(color);
+        color = ACESOutputMat * color;
+        return saturate(color);
+    }
+    vec3 srgbOETF(vec3 c) {
+        vec3 lo = c * 12.92;
+        vec3 hi = pow(c, vec3(0.41666)) * 1.055 - vec3(0.055);
+        return mix(hi, lo, vec3(lessThanEqual(c, vec3(0.0031308))));
+    }
+    // What three.js' OutputPass hands to the storybook pass.
+    vec3 ldr(vec2 uv) {
+        vec3 hdr = texture(materialParams_sceneColor, uv).rgb;
+        vec3 bloom = texture(materialParams_bloomA, uv).rgb * 1.35 + texture(materialParams_bloomB, uv).rgb * 1.65;
+        hdr += bloom * materialParams.bloomStrength;
+        return srgbOETF(acesFilmic(hdr));
+    }
+    float hash21(vec2 p) {
+        p = fract(p * vec2(234.34, 435.345));
+        p += dot(p, p + 34.23);
+        return fract(p.x * p.y);
+    }
+    float paperNoise(vec2 px) {
+        vec2 i = floor(px);
+        vec2 f = fract(px);
+        f = f * f * (3.0 - 2.0 * f);
+        float a = hash21(i);
+        float b = hash21(i + vec2(1.0, 0.0));
+        float c = hash21(i + vec2(0.0, 1.0));
+        float d = hash21(i + vec2(1.0, 1.0));
+        return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+    }
+    float readLinearDepth(vec2 uv) {
+        float d = texture(materialParams_sceneDepth, clamp(uv, 0.001, 0.999)).r;
+        float n = materialParams.cameraNear;
+        float f = materialParams.cameraFar;
+        if (int(materialParams.depthMode + 0.5) == 2) {
+            return min(f, n / max(d, 1e-6));
+        }
+        float z = int(materialParams.depthMode + 0.5) == 1 ? 1.0 - 2.0 * d : d * 2.0 - 1.0;
+        return (2.0 * n * f) / max(0.0001, (f + n - z * (f - n)));
+    }
+
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        vec2 vUv = uvToRenderTargetUV(getUV0());
+        vec2 uResolution = materialParams.resolution;
+        float uDpr = materialParams.dpr;
+        vec2 texel = 1.0 / max(uResolution, vec2(1.0));
+        vec3 col = ldr(vUv);
+
+        if (materialParams.debug > 0.5) {
+            float dl = readLinearDepth(vUv);
+            material.baseColor = vec4(vec3(fract(dl / 10.0)), 1.0);
+            return;
+        }
+
+        // 1. Tilt-shift
+        if (materialParams.tiltStrength > 0.01) {
+            float distFromBand = max(0.0, abs(vUv.y - materialParams.focusY) - materialParams.focusBand);
+            float edgeWeight = vUv.y > materialParams.focusY ? 1.0 : 0.65;
+            float blurAmt = smoothstep(0.0, 0.34, distFromBand) * edgeWeight * materialParams.tiltStrength;
+            if (blurAmt > 0.01) {
+                float r = blurAmt * 2.3;
+                vec3 acc = col * 0.20;
+                acc += ldr(vUv + texel * vec2( 1.000,  0.000) * r) * 0.10;
+                acc += ldr(vUv + texel * vec2(-1.000,  0.000) * r) * 0.10;
+                acc += ldr(vUv + texel * vec2( 0.000,  1.000) * r) * 0.10;
+                acc += ldr(vUv + texel * vec2( 0.000, -1.000) * r) * 0.10;
+                acc += ldr(vUv + texel * vec2( 0.707,  0.707) * r * 1.15) * 0.10;
+                acc += ldr(vUv + texel * vec2(-0.707,  0.707) * r * 1.15) * 0.10;
+                acc += ldr(vUv + texel * vec2( 0.707, -0.707) * r * 1.15) * 0.10;
+                acc += ldr(vUv + texel * vec2(-0.707, -0.707) * r * 1.15) * 0.10;
+                col = acc;
+            }
+        }
+
+        // 2. Hand-inked outlines
+        if (materialParams.inkStrength > 0.01) {
+            vec2 px = vUv * uResolution;
+            float wx = (paperNoise(px * 0.055) - 0.5) * 0.9;
+            float wy = (paperNoise(px * 0.055 + vec2(17.3, 9.1)) - 0.5) * 0.9;
+            vec2 inkUv = vUv + vec2(wx, wy) * texel * max(1.0, uDpr * 0.8);
+            float stepPx = materialParams.inkThickness * max(1.0, uDpr * 0.85);
+            vec2 dx = vec2(texel.x * stepPx, 0.0);
+            vec2 dy = vec2(0.0, texel.y * stepPx);
+            float dC = readLinearDepth(inkUv);
+            float dL = readLinearDepth(inkUv - dx);
+            float dR = readLinearDepth(inkUv + dx);
+            float dU = readLinearDepth(inkUv + dy);
+            float dD = readLinearDepth(inkUv - dy);
+            float invC = 1.0 / dC;
+            float lapH = max(0.0, 2.0 * invC - 1.0 / dL - 1.0 / dR);
+            float lapV = max(0.0, 2.0 * invC - 1.0 / dU - 1.0 / dD);
+            float depthEdge = smoothstep(0.055, 0.19, (lapH + lapV) * dC);
+            float detailEdge = 0.0;
+            if (materialParams.inkDetailStrength > 0.01 && dC < 44.0) {
+                vec3 cL = ldr(inkUv - dx);
+                vec3 cR = ldr(inkUv + dx);
+                vec3 cU = ldr(inkUv + dy);
+                vec3 cD = ldr(inkUv - dy);
+                float colGrad = length(cR - cL) + length(cU - cD);
+                float nearMask = 1.0 - smoothstep(14.0, 42.0, dC);
+                detailEdge = smoothstep(0.28, 0.62, colGrad) * nearMask * materialParams.inkDetailStrength;
+            }
+            float skyMask = 1.0 - smoothstep(160.0, 210.0, dC);
+            float distFade = 1.0 - smoothstep(34.0, 96.0, dC);
+            float penPressure = 0.82 + 0.18 * paperNoise(px * 0.16);
+            float inkMask = clamp(max(depthEdge, detailEdge) * distFade * skyMask * penPressure * materialParams.inkStrength, 0.0, 0.88);
+            vec3 tintedInk = mix(materialParams.inkColor, col * materialParams.inkColor * 1.45, 0.35);
+            col = mix(col, tintedInk, inkMask);
+        }
+
+        // 3. Grading
+        float lum = dot(col, vec3(0.299, 0.587, 0.114));
+        float chroma = max(max(col.r, col.g), col.b) - min(min(col.r, col.g), col.b);
+        float satBoost = mix(materialParams.saturation, 1.0, smoothstep(0.65, 1.0, chroma));
+        col = mix(vec3(lum), col, satBoost);
+        float shadowMask = pow(1.0 - clamp(lum, 0.0, 1.0), 2.1);
+        float highlightMask = smoothstep(0.45, 0.96, lum);
+        col += materialParams.shadowTint * shadowMask * materialParams.shadowLift;
+        col *= mix(vec3(1.0), vec3(1.022, 0.992, 0.935), highlightMask * materialParams.warmth);
+
+        // 4. Paper grain
+        if (materialParams.paperGrain > 0.001) {
+            vec2 px = vUv * uResolution / max(1.0, uDpr * 0.75);
+            float fineTooth = paperNoise(px * 0.52);
+            float crossFiber = paperNoise(px * vec2(0.15, 0.68)) * 0.5 + paperNoise(px * vec2(0.68, 0.15)) * 0.5;
+            float broadWash = paperNoise(px * 0.045);
+            float paper = (fineTooth * 0.45 + crossFiber * 0.35 + broadWash * 0.20) - 0.5;
+            float toothWeight = 0.4 + 0.6 * smoothstep(0.12, 0.85, lum);
+            col *= 1.0 + paper * 2.1 * materialParams.paperGrain * toothWeight;
+        }
+
+        // 5. Vignette
+        if (materialParams.vignette > 0.001) {
+            vec2 centered = (vUv - 0.5) * vec2(1.12, 1.0);
+            float vig = smoothstep(0.36, 0.96, dot(centered, centered));
+            vec3 vigTint = mix(vec3(1.0), vec3(0.95, 0.91, 0.87) * (1.0 - materialParams.vignette), vig);
+            col *= vigTint;
+        }
+
+        material.baseColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+    }
+}

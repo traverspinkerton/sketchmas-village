@@ -57,6 +57,14 @@ Local dev runs workerd, the Durable Object and R2 on your machine. Workers AI al
 
 Phones only allow camera access over HTTPS, so test on a phone with the deployed URL, or use **Choose a photo**.
 
+## Filament renderer (test build)
+
+Add `?renderer=filament` to any page (for example `/w/<code>?renderer=filament`) to draw the same village with [Google Filament](https://github.com/google/filament) (WebAssembly) instead of three.js. three.js stays the scene graph, so gameplay, creatures and labels are unchanged; [`src/filament/bridge.ts`](./src/filament/bridge.ts) mirrors the visible scene into Filament every frame. `?style=` still works, and a badge in the bottom-left corner shows which renderer is drawing, with a link back to three.js.
+
+The look is rebuilt as Filament materials in [`filament/materials/`](./filament/materials): clay/toon lighting, ground, sky, pond, particles and the storybook post chain (bloom, ACES, ink outlines, grading, paper grain, vignette, FXAA). These `.mat` sources are what the native iOS (Metal) and Android (Vulkan/GLES) apps would compile too.
+
+After editing a `.mat` file, run `./scripts/build-filament.sh`. It downloads the pinned Filament release into `.filament/` on first run, compiles the materials into `public/filament/`, and copies the matching `filament.js`/`filament.wasm` there.
+
 ## Deploy
 
 Live at **https://sketchmasvillage-website-prod-lgjnpndyjpwuhqkf.traversp.workers.dev** (stage `prod`).

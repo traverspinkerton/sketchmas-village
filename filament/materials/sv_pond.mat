@@ -1,0 +1,76 @@
+// Sketch Village: storybook pond water / frosted ice (world.ts pondMat).
+material {
+    name : sv_pond,
+    shadingModel : unlit,
+    blending : transparent,
+    depthWrite : true,
+    parameters : [
+        { type : float, name : frozen },
+        { type : float, name : radius },
+        { type : float3, name : shallow },
+        { type : float3, name : deep },
+        { type : float3, name : skyColor },
+        { type : float3, name : sunDir },
+        { type : float3, name : fogColor }
+    ],
+    variables : [
+        localPos
+    ]
+}
+
+vertex {
+    void materialVertex(inout MaterialVertexInputs material) {
+        material.localPos = vec4(getPosition().xy, 0.0, 0.0);
+    }
+}
+
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        vec4 g0 = getMaterialGlobal0();
+        vec4 g2 = getMaterialGlobal2();
+        float uTime = g0.x;
+        float uStyleAmount = g0.y;
+        vec2 vLocal = variable_localPos.xy;
+        vec3 uShallow = materialParams.shallow;
+        vec3 uDeep = materialParams.deep;
+        vec3 uSkyColor = materialParams.skyColor;
+        vec3 uSunDir = materialParams.sunDir;
+
+        float distNorm = clamp(length(vLocal) / materialParams.radius, 0.0, 1.0);
+        vec3 viewDir = normalize(getWorldCameraPosition() - getWorldPosition());
+        float fresnel = pow(1.0 - max(viewDir.y, 0.0), 3.0);
+
+        vec3 col;
+        float alpha = 0.94;
+        if (materialParams.frozen > 0.5) {
+            col = mix(uDeep, uShallow, pow(distNorm, 1.4));
+            float swirl = sin(vLocal.x * 2.1 + sin(vLocal.y * 1.9)) * sin(vLocal.y * 2.5 - vLocal.x * 1.4);
+            float frost = smoothstep(0.62, 0.98, distNorm) * 0.45 + smoothstep(0.65, 0.95, swirl) * 0.14 * uStyleAmount;
+            col = mix(col, vec3(0.95, 0.98, 1.0), frost);
+            col = mix(col, uSkyColor * 1.15, fresnel * 0.42);
+            vec3 halfV = normalize(uSunDir + viewDir);
+            float spec = pow(max(halfV.y, 0.0), 64.0) * 0.55;
+            col += vec3(1.0, 0.99, 0.96) * spec * (0.5 + 0.5 * uStyleAmount);
+        } else {
+            float r = length(vLocal);
+            float wave1 = sin(r * 3.6 - uTime * 2.0 + sin(vLocal.x * 1.3) * 0.8);
+            float wave2 = cos(vLocal.x * 2.8 + uTime * 1.3) * sin(vLocal.y * 2.6 - uTime * 1.1);
+            vec3 n = normalize(vec3((wave1 + wave2) * 0.06 * uStyleAmount, 1.0, (wave2 - wave1) * 0.06 * uStyleAmount));
+            col = mix(uDeep, uShallow, pow(distNorm, 1.35));
+            float caustic = smoothstep(0.55, 0.95, (wave1 * 0.5 + 0.5) * (wave2 * 0.5 + 0.5));
+            col += vec3(0.28, 0.42, 0.48) * caustic * 0.35 * uStyleAmount;
+            col = mix(col, uSkyColor * 1.12, fresnel * 0.55);
+            vec3 halfV = normalize(uSunDir + viewDir);
+            float spec = pow(max(dot(n, halfV), 0.0), 72.0);
+            col += vec3(1.0, 0.97, 0.9) * spec * 0.85 * (0.4 + 0.6 * uStyleAmount);
+            float foam = smoothstep(0.84 + sin(uTime * 1.8 + vLocal.x * 2.0) * 0.025, 0.98, distNorm);
+            col = mix(col, vec3(0.96, 0.99, 1.0), foam * 0.65 * uStyleAmount);
+            alpha = mix(0.88, 0.96, distNorm);
+        }
+
+        float viewDepth = -mulMat4x4Float3(getViewFromWorldMatrix(), getWorldPosition()).z;
+        col = mix(col, materialParams.fogColor, smoothstep(g2.y, g2.z, viewDepth));
+        material.baseColor = vec4(col * alpha, alpha);
+    }
+}
