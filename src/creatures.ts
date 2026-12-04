@@ -2,16 +2,20 @@ import * as THREE from "three";
 import { CSS2DObject } from "three/examples/jsm/renderers/CSS2DRenderer.js";
 import { imageUrl, type Creation } from "./shared.ts";
 import { cutoutTexture, inflate } from "./inflate.ts";
+import { animateCartoonRig, buildCartoonRig, createCartoonBodyMaterial, type CartoonRig } from "./cartoon.ts";
 import { angleLerp } from "./player.ts";
 import { glowTexture, groundHeight, POND, RING_RADIUS, WORLD_RADIUS, type Collider } from "./world.ts";
 
-/** Brings drawings to life: builds their puffy meshes and moves them around. */
+/** Brings drawings to life: builds their cartoon plush rigs and moves them around. */
+
+const HOP_DURATION = 0.56;
 
 interface Creature {
   data: Creation;
   root: THREE.Group;
   pivot: THREE.Group;
   mesh: THREE.Mesh | null;
+  rig: CartoonRig | null;
   tag: CSS2DObject;
   bubble: HTMLElement;
   home: THREE.Vector3;
@@ -21,7 +25,9 @@ interface Creature {
   phase: number;
   spawnT: number;
   hopT: number;
+  landT: number;
   reactT: number;
+  greetT: number;
   greetedAt: number;
   bubbleUntil: number;
   speed: number;
@@ -85,6 +91,7 @@ export class Creatures {
       root,
       pivot,
       mesh: null,
+      rig: null,
       tag,
       bubble,
       home: root.position.clone(),
@@ -94,7 +101,9 @@ export class Creatures {
       phase: Math.random() * 10,
       spawnT: opts.celebrate ? 0 : 1,
       hopT: 0,
+      landT: 0,
       reactT: 0,
+      greetT: 0,
       greetedAt: opts.celebrate ? performance.now() : -1e9,
       bubbleUntil: opts.celebrate ? performance.now() + 6000 : 0,
       speed: rand(0.8, 1.3),
@@ -113,22 +122,14 @@ export class Creatures {
     try {
       const img = opts.image ?? (await loadImage(imageUrl(this.world, data.id)));
       if (!this.list.has(data.id)) return;
-      const { geometry, aspect } = inflate(img);
+      const { geometry, aspect, anatomy } = inflate(img);
       const tex = cutoutTexture(img);
-      const mat = new THREE.MeshStandardMaterial({
-        map: tex,
-        roughness: 0.75,
-        emissive: "#ffffff",
-        emissiveMap: tex,
-        emissiveIntensity: 0.12,
-      });
-      const mesh = new THREE.Mesh(geometry, mat);
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      mesh.scale.setScalar(data.size);
-      mesh.userData.creationId = data.id;
-      pivot.add(mesh);
-      c.mesh = mesh;
+      const mat = createCartoonBodyMaterial(tex);
+      const cartoon = buildCartoonRig(data, geometry, mat, anatomy);
+      pivot.add(cartoon.rig);
+      root.add(cartoon.shadow);
+      c.mesh = cartoon.bodyMesh;
+      c.rig = cartoon;
       c.data.aspect = aspect;
       if (opts.celebrate) this.burst(root.position.clone().add(new THREE.Vector3(0, data.size / 2, 0)));
     } catch (err) {
@@ -141,10 +142,13 @@ export class Creatures {
     if (!c) return;
     this.scene.remove(c.root);
     c.tag.element.remove();
-    c.mesh?.geometry.dispose();
-    const mat = c.mesh?.material as THREE.MeshStandardMaterial | undefined;
-    mat?.map?.dispose();
-    mat?.dispose();
+    if (c.mesh) {
+      c.mesh.geometry.dispose();
+      const mat = c.mesh.material as THREE.MeshToonMaterial;
+      mat.map?.dispose();
+      // emissiveMap aliases map, and gradientMap is shared across all creatures.
+      mat.dispose();
+    }
     this.list.delete(id);
   }
 
@@ -207,6 +211,8 @@ export class Creatures {
       const d = c.data;
       const root = c.root;
       let moving = 0;
+      let wheelSpeed = 0;
+      let groundY = groundHeight(root.position.x, root.position.z);
 
       if (d.behavior === "walker" || d.behavior === "hopper") {
         if (c.wait > 0) {
@@ -225,23 +231,27 @@ export class Creatures {
             root.position.z += (dz / dist) * step;
             c.heading = angleLerp(c.heading, Math.atan2(dx, dz), Math.min(1, dt * 4));
             moving = 1;
-            if (hopping && c.hopT <= 0) c.hopT = 0.55;
+            if (hopping && c.hopT <= 0 && c.landT <= 0.15) c.hopT = HOP_DURATION;
           }
         }
-        root.position.y = groundHeight(root.position.x, root.position.z);
+        groundY = groundHeight(root.position.x, root.position.z);
+        root.position.y = groundY;
       } else if (d.behavior === "flyer") {
         c.orbit += dt * 0.35 * c.speed;
         const r = 4 + Math.sin(c.phase) * 1.5;
         const x = c.home.x + Math.cos(c.orbit) * r, z = c.home.z + Math.sin(c.orbit) * r;
         const fly = Math.min(1, c.spawnT * 1.2);
-        root.position.set(x, groundHeight(x, z) + fly * (2.6 + Math.sin(t * 1.3 + c.phase) * 0.6), z);
+        groundY = groundHeight(x, z);
+        root.position.set(x, groundY + fly * (2.6 + Math.sin(t * 1.5 + c.phase) * 0.65), z);
         c.heading = Math.atan2(-Math.sin(c.orbit), Math.cos(c.orbit));
         moving = 1;
       } else if (d.behavior === "vehicle") {
         const lane = RING_RADIUS + (c.phase % 1 > 0.5 ? 0.6 : -0.6);
-        c.orbit += (dt * 3.2 * c.speed) / lane;
+        wheelSpeed = 3.2 * c.speed;
+        c.orbit += (dt * wheelSpeed) / lane;
         const x = Math.cos(c.orbit) * lane, z = Math.sin(c.orbit) * lane;
-        root.position.set(x, groundHeight(x, z) + Math.abs(Math.sin(t * 9 + c.phase)) * 0.04, z);
+        groundY = groundHeight(x, z);
+        root.position.set(x, groundY + Math.abs(Math.sin(t * 11 + c.phase)) * 0.035, z);
         c.heading = Math.atan2(-Math.sin(c.orbit), Math.cos(c.orbit));
         moving = 1;
       } else {
@@ -249,38 +259,112 @@ export class Creatures {
         c.heading = Math.atan2(-root.position.x, -root.position.z);
       }
 
-      // Pivot animation.
+      // Pivot animation (volume-preserving squash & stretch + idle breathing).
       const p = c.pivot;
       p.position.set(0, 0, 0);
       p.rotation.set(0, 0, 0);
-      p.scale.setScalar(1);
+      let sx = 1, sy = 1, sz = 1;
+      let hoppingNow = false;
+      let hopFrac = 0;
+
+      // Subtle living idle breathing on every creature.
+      const breathAmp = d.behavior === "vehicle" ? 0.015 : 0.032;
+      const breath = Math.sin(t * 2.6 + c.phase) * breathAmp;
+      sy *= 1 + breath;
+      const breathXZ = 1 / Math.sqrt(1 + breath);
+      sx *= breathXZ;
+      sz *= breathXZ;
+
       if (d.behavior === "walker") {
-        p.rotation.z = Math.sin(t * 8 + c.phase) * 0.09 * moving;
-        p.position.y = Math.abs(Math.sin(t * 8 + c.phase)) * 0.08 * moving;
+        const walkPhase = t * 9.5 + c.phase;
+        if (moving > 0) {
+          p.rotation.z = Math.sin(walkPhase) * 0.11;
+          p.position.y = Math.abs(Math.sin(walkPhase)) * 0.095;
+          const stepSquash = Math.cos(walkPhase * 2) * 0.045;
+          sy *= 1 - stepSquash;
+          sx *= 1 + stepSquash * 0.55;
+          sz *= 1 + stepSquash * 0.55;
+        } else {
+          // Gentle curious sway while resting.
+          p.rotation.z = Math.sin(t * 1.4 + c.phase) * 0.035;
+        }
       } else if (d.behavior === "hopper") {
         if (c.hopT > 0) {
           c.hopT -= dt;
-          const k = 1 - c.hopT / 0.55;
-          p.position.y = Math.sin(k * Math.PI) * 0.7 * Math.max(0.6, d.size);
-          p.scale.set(0.95, 1.08, 0.95);
-        } else {
-          p.scale.set(1.06, 0.92, 1.06);
+          if (c.hopT <= 0) {
+            c.hopT = 0;
+            c.landT = 1;
+          } else {
+            hoppingNow = true;
+            hopFrac = 1 - c.hopT / HOP_DURATION;
+            p.position.y = Math.sin(hopFrac * Math.PI) * 0.78 * Math.max(0.65, d.size);
+            // Stretch on launch & descent, relax near apex.
+            const edge = Math.abs(hopFrac - 0.5) * 2; // 1 at takeoff/landing, 0 at apex
+            const stretch = (edge * 0.20 - 0.03);
+            sy *= 1 + stretch;
+            const xz = 1 / Math.sqrt(1 + stretch);
+            sx *= xz;
+            sz *= xz;
+          }
+        }
+        if (c.landT > 0) {
+          c.landT = Math.max(0, c.landT - dt * 3.8);
+          // Damped elastic landing squash-and-rebound.
+          const rebound = Math.sin(c.landT * Math.PI * 1.5) * c.landT * 0.22;
+          sy *= 1 - rebound;
+          const xz = 1 / Math.sqrt(Math.max(0.65, 1 - rebound));
+          sx *= xz;
+          sz *= xz;
         }
       } else if (d.behavior === "flyer") {
-        p.rotation.z = Math.sin(t * 2 + c.phase) * 0.15;
-        p.rotation.x = Math.sin(t * 6 + c.phase) * 0.05;
-      } else if (d.behavior === "still") {
-        p.scale.y = 1 + Math.sin(t * 2 + c.phase) * 0.025;
-        p.rotation.z = Math.sin(t * 1.1 + c.phase) * 0.03;
+        p.rotation.z = Math.sin(t * 2.2 + c.phase) * 0.16 + 0.08;
+        p.rotation.x = Math.cos(t * 1.5 + c.phase) * 0.08;
+        const bobSquash = Math.sin(t * 15.5 + c.phase) * 0.03;
+        sy *= 1 + bobSquash;
+        sx *= 1 - bobSquash * 0.5;
+      } else if (d.behavior === "vehicle") {
+        // Playful cartoon suspension chug + slight bank into ring road curve.
+        const chug = Math.sin(t * 11 + c.phase) * 0.035;
+        sy *= 1 + chug;
+        sx *= 1 - chug * 0.45;
+        sz *= 1 - chug * 0.45;
+        p.rotation.z = Math.sin(t * 5.5 + c.phase) * 0.025;
+      } else {
+        // "still": gentle cozy sway.
+        p.rotation.z = Math.sin(t * 1.2 + c.phase) * 0.035;
       }
 
-      // Tap reaction: hop and spin.
-      if (c.reactT > 0) {
-        c.reactT = Math.max(0, c.reactT - dt * 1.4);
-        const k = 1 - c.reactT;
-        p.position.y += Math.sin(k * Math.PI) * 1.0;
-        p.rotation.y += k * Math.PI * 2;
+      // Greeting happy double-bounce.
+      if (c.greetT > 0) {
+        c.greetT = Math.max(0, c.greetT - dt * 1.35);
+        const k = 1 - c.greetT;
+        const hops = Math.abs(Math.sin(k * Math.PI * 2));
+        const env = 1 - k * 0.35;
+        p.position.y += hops * 0.34 * env;
+        const gs = (hops - 0.35) * 0.14 * env;
+        sy *= 1 + gs;
+        const gxz = 1 / Math.sqrt(Math.max(0.7, 1 + gs));
+        sx *= gxz;
+        sz *= gxz;
+        p.rotation.z += Math.sin(k * Math.PI * 4) * 0.14 * (1 - k);
       }
+
+      // Tap reaction: juicy jelly wobble + happy jump & spin.
+      if (c.reactT > 0) {
+        c.reactT = Math.max(0, c.reactT - dt * 1.25);
+        const k = 1 - c.reactT;
+        const decay = 1 - k;
+        p.position.y += Math.sin(k * Math.PI) * 1.05;
+        const smoothK = k * k * (3 - 2 * k);
+        p.rotation.y += smoothK * Math.PI * 2;
+        p.rotation.z += Math.sin(k * Math.PI * 4) * decay * 0.24;
+        const wobble = Math.sin(k * Math.PI * 5) * decay * 0.22;
+        sy *= 1 + wobble;
+        sx *= 1 - wobble * 0.7;
+        sz *= 1 - wobble * 0.7;
+      }
+
+      p.scale.set(sx, sy, sz);
 
       // Spawn: pop in with an elastic overshoot.
       if (c.spawnT < 1) {
@@ -295,15 +379,47 @@ export class Creatures {
 
       // Name tag and greeting.
       const dist = root.position.distanceTo(player);
-      if (dist < 3.2 && now - c.greetedAt > 20000) {
+      if (dist < 3.4 && now - c.greetedAt > 20000) {
         c.greetedAt = now;
         c.bubbleUntil = now + 5000;
+        c.greetT = 1;
         this.onGreet(d);
       }
+
+      // Update cartoon rig (blinking, pupil tracking, feet, wings, wheels, contact shadow).
+      if (c.rig) {
+        animateCartoonRig(
+          c.rig,
+          dt,
+          t,
+          now,
+          c.phase,
+          moving,
+          hoppingNow,
+          hopFrac,
+          player,
+          dist,
+          d.size,
+          wheelSpeed,
+        );
+
+        // Anchor contact shadow to the ground and shrink softly with jump/flight height.
+        const altitude = Math.max(0, root.position.y - groundY + p.position.y);
+        c.rig.shadow.position.y = groundY - root.position.y + 0.028;
+        const shadowShrink = 1 / (1 + altitude * 0.35);
+        const spawnScale = c.spawnT < 1 ? Math.min(1, c.spawnT * 1.5) : 1;
+        c.rig.shadow.scale.set(
+          c.rig.shadowBaseScaleX * shadowShrink * spawnScale,
+          1,
+          c.rig.shadowBaseScaleZ * shadowShrink * spawnScale,
+        );
+      }
+
       const el = c.tag.element;
       el.classList.toggle("near", dist < 14);
       el.classList.toggle("talking", now < c.bubbleUntil);
-      c.tag.position.y = (c.mesh ? d.size : 1) + 0.3 + (d.behavior === "hopper" ? p.position.y : 0);
+      const lift = c.rig ? c.rig.bodyLift : 0;
+      c.tag.position.y = (c.mesh ? d.size * (1 + lift) : 1) + 0.3 + Math.max(0, p.position.y);
     }
     void camera;
 
