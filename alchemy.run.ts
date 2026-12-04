@@ -32,7 +32,9 @@ export default Alchemy.Stack(
   "SketchmasVillage",
   {
     providers: Cloudflare.providers(),
-    state: process.env.ALCHEMY_REMOTE_STATE === "1" ? Cloudflare.state() : Alchemy.localState(),
+    // Deploy state lives in a Cloudflare-hosted state store so CI (GitHub
+    // Actions) and any machine see the same deployment.
+    state: Cloudflare.state(),
   },
   Effect.gen(function* () {
     const website = yield* Website;

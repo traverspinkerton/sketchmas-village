@@ -49,14 +49,16 @@ Phones only allow camera access over HTTPS, so test on a phone with the deployed
 
 Live at **https://sketchmasvillage-website-prod-lgjnpndyjpwuhqkf.traversp.workers.dev** (stage `prod`).
 
+**Every push to `main` deploys automatically.** [`.github/workflows/deploy.yml`](./.github/workflows/deploy.yml) installs dependencies, type-checks, then runs `alchemy deploy --stage prod`. It uses the repo secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. The token needs Workers Scripts, Workers R2 Storage, Workers AI and Secrets Store edit permissions. You can also start a deploy by hand from the Actions tab ("Run workflow").
+
+Deploy state is kept in Cloudflare (`Cloudflare.state()`, a small `alchemy-state-store` Worker in your account), so CI and every laptop see the same deployment. To deploy from your own machine instead:
+
 ```bash
 pnpm exec alchemy profile edit --add Cloudflare   # one-time: connect your Cloudflare account
 pnpm deploy                                       # alchemy deploy --stage prod → prints the URL
 ```
 
 To tear it down: `pnpm destroy`.
-
-Deploy state is kept locally in `.alchemy/`, so don't delete that folder. If you lose it, Alchemy can't update the existing Worker. To share state across machines or CI, deploy with `ALCHEMY_REMOTE_STATE=1`, which stores state in Cloudflare.
 
 ```bash
 pnpm typecheck      # client + worker
