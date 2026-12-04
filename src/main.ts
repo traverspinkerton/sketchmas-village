@@ -1,6 +1,5 @@
 import * as THREE from "three";
 import { CSS2DRenderer } from "three/examples/jsm/renderers/CSS2DRenderer.js";
-import QRCode from "qrcode";
 import { pickTheme } from "./theme.ts";
 import { buildWorld, groundHeight, POND, WORLD_RADIUS } from "./world.ts";
 import { Controls, makePenguin, Player, waddle, angleLerp } from "./player.ts";
@@ -50,13 +49,33 @@ document.querySelector('meta[name="theme-color"]')?.setAttribute("content", them
 document.body.style.background = theme.fog;
 
 // ---------------------------------------------------------------------------
-// Renderer & scene
+// Renderer, scene & adaptive quality
+
+type QualityTier = "high" | "medium" | "low";
+interface QualitySpec {
+  maxDpr: number;
+  shadows: boolean;
+  shadowMapSize: number;
+  shadowRadius: number;
+  shadowInterval: number;
+  particleRatio: number;
+}
 
 const canvas = $<HTMLCanvasElement>("scene");
 const coarse = matchMedia("(pointer: coarse)").matches;
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, coarse ? 1.75 : 2));
+const hwCores = navigator.hardwareConcurrency;
+const devMem = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
+const lowEnd = coarse || (hwCores !== undefined && hwCores <= 4) || (devMem !== undefined && devMem <= 4);
+
+const QUALITY_TIERS: Record<QualityTier, QualitySpec> = {
+  high: { maxDpr: coarse ? 1.35 : 1.75, shadows: true, shadowMapSize: 1024, shadowRadius: 26, shadowInterval: 1, particleRatio: 1 },
+  medium: { maxDpr: coarse ? 1.2 : 1.25, shadows: true, shadowMapSize: 512, shadowRadius: 22, shadowInterval: 2, particleRatio: 0.55 },
+  low: { maxDpr: 1, shadows: false, shadowMapSize: 512, shadowRadius: 20, shadowInterval: 4, particleRatio: 0.3 },
+};
+
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance", stencil: false });
 renderer.shadowMap.enabled = true;
+renderer.shadowMap.autoUpdate = false;
 renderer.shadowMap.type = THREE.PCFShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.3;
@@ -64,20 +83,63 @@ renderer.outputColorSpace = THREE.SRGBColorSpace;
 
 const labels = new CSS2DRenderer({ element: $("labels") });
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(55, 1, 0.1, 900);
+const camera = new THREE.PerspectiveCamera(55, 1, 0.1, 280);
+
+const env = buildWorld(scene, theme);
+
+let currentTier: QualityTier = lowEnd ? "medium" : "high";
+let qualityLocked = false;
+const qualityState = {
+  tier: currentTier as QualityTier,
+  avgFrameMs: 16.67,
+  dpr: 1,
+  shadows: true,
+  shadowMapSize: 1024,
+  particleRatio: 1,
+  setTier(tier: QualityTier) {
+    qualityLocked = true;
+    applyQuality(tier);
+  },
+};
 
 function resize() {
   const w = window.innerWidth, h = window.innerHeight;
   renderer.setSize(w, h, false);
   labels.setSize(w, h);
+  env.setViewportHeight(renderer.domElement.height);
   camera.aspect = w / h;
   camera.fov = w < h ? 68 : 55;
   camera.updateProjectionMatrix();
 }
-window.addEventListener("resize", resize);
-resize();
 
-const env = buildWorld(scene, theme);
+function applyQuality(tier: QualityTier) {
+  currentTier = tier;
+  const spec = QUALITY_TIERS[tier];
+  const dpr = Math.min(window.devicePixelRatio || 1, spec.maxDpr);
+  renderer.setPixelRatio(dpr);
+  resize();
+  renderer.shadowMap.enabled = spec.shadows;
+  env.sun.castShadow = spec.shadows;
+  if (spec.shadows) {
+    if (env.sun.shadow.mapSize.x !== spec.shadowMapSize) {
+      env.sun.shadow.map?.dispose();
+      env.sun.shadow.map = null;
+      env.sun.shadow.mapSize.set(spec.shadowMapSize, spec.shadowMapSize);
+    }
+    env.setShadowBounds(spec.shadowRadius);
+    renderer.shadowMap.needsUpdate = true;
+  }
+  env.setParticleRatio(spec.particleRatio);
+  qualityState.tier = tier;
+  qualityState.dpr = +dpr.toFixed(2);
+  qualityState.shadows = spec.shadows;
+  qualityState.shadowMapSize = spec.shadows ? spec.shadowMapSize : 0;
+  qualityState.particleRatio = spec.particleRatio;
+}
+
+window.addEventListener("resize", resize);
+applyQuality(currentTier);
+
 const controls = new Controls(canvas, $("joy"), $("joy-knob"));
 const myScarf = "#e63946";
 const player = new Player(scene, theme, myScarf);
@@ -260,6 +322,7 @@ document.querySelectorAll<HTMLElement>("[data-close]").forEach((b) => (b.onclick
 $("btn-friends").onclick = () => togglePanel("friends");
 $("btn-invite").onclick = async () => {
   togglePanel("invite");
+  const { default: QRCode } = await import("qrcode");
   await QRCode.toCanvas($<HTMLCanvasElement>("qr"), location.origin + `/w/${world}`, { width: 400, margin: 1, color: { dark: "#2a2c48", light: "#ffffff" } });
 };
 async function copyLink() {
@@ -351,17 +414,70 @@ $("start").onclick = () => {
 // ---------------------------------------------------------------------------
 // Main loop
 
+const welcomeEl = $("welcome");
 const timer = new THREE.Timer();
 timer.connect(document);
 let hintGone = false;
-function frame() {
-  requestAnimationFrame(frame);
+let labelsHadAny = false;
+let shadowFrameCounter = 0;
+let rafId = 0;
+
+// Adaptive quality sampling state
+const TIER_ORDER: readonly QualityTier[] = ["low", "medium", "high"];
+let lastFrameNow = 0;
+let warmupUntil = performance.now() + 800;
+let sampleMs = 0;
+let sampleFrames = 0;
+let goodWindows = 0;
+let upgradeCooldownUntil = 0;
+
+function sampleFrameTime(now: number) {
+  if (lastFrameNow > 0) {
+    const rawMs = now - lastFrameNow;
+    if (rawMs > 0 && rawMs < 250 && now >= warmupUntil) {
+      sampleMs += rawMs;
+      sampleFrames++;
+      if (sampleMs >= 900 && sampleFrames >= 10) {
+        const avg = sampleMs / sampleFrames;
+        qualityState.avgFrameMs = +avg.toFixed(2);
+        sampleMs = 0;
+        sampleFrames = 0;
+        if (!qualityLocked) {
+          const idx = TIER_ORDER.indexOf(currentTier);
+          if (avg > 36 && idx > 0) {
+            applyQuality(TIER_ORDER[idx - 1]!);
+            warmupUntil = now + 800;
+            upgradeCooldownUntil = now + 10000;
+            goodWindows = 0;
+          } else if (avg < 19 && idx < TIER_ORDER.length - 1 && now >= upgradeCooldownUntil) {
+            goodWindows++;
+            if (goodWindows >= 5) {
+              applyQuality(TIER_ORDER[idx + 1]!);
+              warmupUntil = now + 1000;
+              goodWindows = 0;
+            }
+          } else {
+            goodWindows = 0;
+          }
+        }
+      }
+    }
+  }
+  lastFrameNow = now;
+}
+
+function frame(now = performance.now()) {
+  rafId = 0;
+  if (document.hidden) return;
+  rafId = requestAnimationFrame(frame);
+  sampleFrameTime(now);
+
   timer.update();
   const dt = Math.min(0.05, timer.getDelta());
   const t = timer.getElapsed();
-  const blocked = capture.isOpen || !$("welcome").classList.contains("gone");
+  const blocked = capture.isOpen || !welcomeEl.classList.contains("gone");
   if (!blocked) {
-    player.update(dt, t, controls, env.colliders, camera);
+    player.update(dt, t, controls, env.colliders, camera, true);
     if (!hintGone && player.speed > 1) {
       hintGone = true;
       setTimeout(() => hint.classList.add("gone"), 2500);
@@ -369,7 +485,7 @@ function frame() {
   } else {
     // Gentle orbit behind the welcome card.
     controls.yaw += dt * 0.08;
-    player.update(dt, t, { ...controls, intent: () => ({ x: 0, y: 0, run: false }), jumpRequested: false } as Controls, env.colliders, camera);
+    player.update(dt, t, controls, env.colliders, camera, false);
   }
   for (const v of visitors.values()) {
     const k = 1 - Math.exp(-dt * 8);
@@ -384,11 +500,51 @@ function frame() {
   }
   creatures.update(dt, t, player.pos, camera);
   env.update(t, dt, player.pos);
-  sendPosition(performance.now());
+  sendPosition(now);
+
+  const spec = QUALITY_TIERS[currentTier];
+  if (spec.shadows) {
+    shadowFrameCounter++;
+    if (shadowFrameCounter >= spec.shadowInterval) {
+      renderer.shadowMap.needsUpdate = true;
+      shadowFrameCounter = 0;
+    }
+  }
+
   renderer.render(scene, camera);
-  labels.render(scene, camera);
+  if (creatures.list.size > 0 || labelsHadAny) {
+    labels.render(scene, camera);
+    labelsHadAny = creatures.list.size > 0;
+  }
 }
-frame();
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+  } else {
+    timer.reset();
+    lastFrameNow = 0;
+    sampleMs = 0;
+    sampleFrames = 0;
+    if (!rafId) rafId = requestAnimationFrame(frame);
+  }
+});
+
+if (!document.hidden) rafId = requestAnimationFrame(frame);
 
 // Debug/automation hook.
-(window as unknown as { sketchmas: object }).sketchmas = { world, theme, creatures, player, controls, capture, camera };
+(window as unknown as { sketchmas: object }).sketchmas = {
+  world,
+  theme,
+  creatures,
+  player,
+  controls,
+  capture,
+  camera,
+  renderer,
+  scene,
+  quality: qualityState,
+};
