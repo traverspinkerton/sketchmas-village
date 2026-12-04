@@ -664,6 +664,10 @@ body.mode-locked .friend-finder {
   box-shadow: inset 0 0 0 2px #ded8ef;
   transition: transform 0.1s ease, background 0.12s ease;
 }
+.gate-choice:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
 .gate-choice:hover {
   background: #e9f6f0;
   box-shadow: inset 0 0 0 2px var(--pine);
@@ -682,56 +686,6 @@ body.mode-locked .friend-finder {
   font-size: 14px;
   font-weight: 600;
   color: var(--berry-deep);
-}
-.gate-or {
-  position: relative;
-  margin: 14px 0;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--ink-soft);
-}
-.gate-or::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: 50%;
-  height: 1.5px;
-  background: #e6e0f2;
-}
-.gate-or span {
-  position: relative;
-  padding: 0 10px;
-  background: var(--cream);
-}
-.gate-hold-btn {
-  position: relative;
-  overflow: hidden;
-  width: 100%;
-  min-height: 54px;
-  border-radius: 999px;
-  background: white;
-  color: var(--ink);
-  font-size: 16px;
-  font-weight: 700;
-  box-shadow: inset 0 0 0 2.5px #d9d3eb;
-  touch-action: none;
-}
-.gate-hold-fill {
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(90deg, #49b084, var(--pine));
-  transform: scaleX(0);
-  transform-origin: left center;
-  pointer-events: none;
-}
-.gate-hold-label {
-  position: relative;
-  z-index: 1;
-}
-.gate-hold-btn.holding .gate-hold-label {
-  color: white;
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
 }
 
 /* ---------- Celebration confetti & banner ---------- */

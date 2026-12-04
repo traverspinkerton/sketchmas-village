@@ -1,6 +1,6 @@
 /**
  * Kid-friendly features for 5-year-olds (pre-readers / early readers):
- *  - GrownUpGate: parental check (simple maths question + 3-second hold option)
+ *  - GrownUpGate: parental check (a maths question; wrong guesses pause the choices)
  *    guarding settings, sharing, deleting drawings, and leaving the village.
  *  - Celebration: colorful confetti/sparkles overlay + cheer when a drawing arrives.
  *  - PenguinDance: joyful wave/dance animation for the penguin.
@@ -49,17 +49,15 @@ export class GrownUpGate {
   private questionEl: HTMLElement;
   private choicesEl: HTMLElement;
   private feedbackEl: HTMLElement;
-  private holdBtn: HTMLButtonElement;
-  private holdFill: HTMLElement;
-  private holdLabel: HTMLElement;
   private closeBtn: HTMLButtonElement;
 
   private problem: MathProblem = makeProblem();
   private onPass: (() => void) | null = null;
   private returnFocus: HTMLElement | null = null;
-  private holdRaf = 0;
-  private holdStart = 0;
-  private holdDurationMs = 3000;
+  /** Wrong guesses in this session; each one pauses the choices for longer so a child can't guess through. */
+  private misses = 0;
+  /** Choices stay disabled until this time, even if the gate is closed and reopened. */
+  private lockedUntil = 0;
   private refreshTimer = 0;
 
   constructor() {
@@ -81,11 +79,6 @@ export class GrownUpGate {
           <div id="gate-choices" class="gate-choices" role="group" aria-label="Answer choices"></div>
           <p id="gate-feedback" class="gate-feedback" role="status" aria-live="polite"></p>
         </div>
-        <div class="gate-or" aria-hidden="true"><span>or</span></div>
-        <button id="gate-hold" type="button" class="gate-hold-btn" aria-label="Press and hold for 3 seconds to unlock">
-          <span class="gate-hold-fill" aria-hidden="true"></span>
-          <span class="gate-hold-label">Hold for 3 seconds</span>
-        </button>
       </div>
     `;
     document.body.append(el);
@@ -95,9 +88,6 @@ export class GrownUpGate {
     this.questionEl = el.querySelector("#gate-question")!;
     this.choicesEl = el.querySelector("#gate-choices")!;
     this.feedbackEl = el.querySelector("#gate-feedback")!;
-    this.holdBtn = el.querySelector("#gate-hold")!;
-    this.holdFill = el.querySelector(".gate-hold-fill")!;
-    this.holdLabel = el.querySelector(".gate-hold-label")!;
     this.closeBtn = el.querySelector("#gate-close")!;
 
     this.closeBtn.onclick = () => {
@@ -113,40 +103,6 @@ export class GrownUpGate {
     window.addEventListener("keydown", (e) => {
       if (e.key === "Escape" && this.isOpen) this.close();
     });
-
-    // Press-and-hold 3 seconds alternative
-    const startHold = (e: Event) => {
-      if (e instanceof PointerEvent && e.button !== 0) return;
-      e.preventDefault();
-      this.cancelHold();
-      this.holdStart = performance.now();
-      this.holdBtn.classList.add("holding");
-      const step = (now: number) => {
-        const elapsed = now - this.holdStart;
-        const frac = Math.min(1, elapsed / this.holdDurationMs);
-        this.holdFill.style.transform = `scaleX(${frac})`;
-        const left = Math.max(1, Math.ceil((this.holdDurationMs - elapsed) / 1000));
-        this.holdLabel.textContent = frac >= 1 ? "Unlocked!" : `Keep holding… ${left}s`;
-        if (frac >= 1) {
-          this.cancelHold();
-          this.pass();
-          return;
-        }
-        this.holdRaf = requestAnimationFrame(step);
-      };
-      this.holdRaf = requestAnimationFrame(step);
-    };
-    const stopHold = () => this.cancelHold();
-    this.holdBtn.addEventListener("pointerdown", startHold);
-    this.holdBtn.addEventListener("pointerup", stopHold);
-    this.holdBtn.addEventListener("pointerleave", stopHold);
-    this.holdBtn.addEventListener("pointercancel", stopHold);
-    this.holdBtn.addEventListener("keydown", (e) => {
-      if ((e.key === " " || e.key === "Enter") && !e.repeat) startHold(e);
-    });
-    this.holdBtn.addEventListener("keyup", (e) => {
-      if (e.key === " " || e.key === "Enter") stopHold();
-    });
   }
 
   get isOpen(): boolean {
@@ -155,14 +111,13 @@ export class GrownUpGate {
 
   /**
    * Opens the parental check before running a grown-up action.
-   * The action only executes after the math question or 3-second hold succeeds.
+   * The action only executes after the maths question is answered correctly.
    */
   require(reason: string, onPass: () => void): void {
     this.returnFocus = document.activeElement as HTMLElement | null;
     this.onPass = onPass;
     this.reasonEl.textContent = `Ask a grown-up to: ${reason}`;
     this.feedbackEl.textContent = "";
-    this.cancelHold();
     this.renderNewProblem();
     this.el.classList.add("open");
     this.closeBtn.focus();
@@ -170,26 +125,17 @@ export class GrownUpGate {
 
   close(): void {
     clearTimeout(this.refreshTimer);
-    this.cancelHold();
     this.el.classList.remove("open");
     this.onPass = null;
     this.returnFocus?.focus?.();
   }
 
-  private cancelHold(): void {
-    cancelAnimationFrame(this.holdRaf);
-    this.holdRaf = 0;
-    this.holdBtn.classList.remove("holding");
-    this.holdFill.style.transform = "scaleX(0)";
-    this.holdLabel.textContent = "Hold for 3 seconds";
-  }
-
   private pass(): void {
+    this.misses = 0;
     const fn = this.onPass;
     this.onPass = null;
     pop();
     clearTimeout(this.refreshTimer);
-    this.cancelHold();
     this.el.classList.remove("open");
     fn?.();
   }
@@ -211,6 +157,18 @@ export class GrownUpGate {
         return btn;
       }),
     );
+    const wait = this.lockedUntil - Date.now();
+    if (wait > 0) {
+      this.choicesEl.querySelectorAll<HTMLButtonElement>("button").forEach((b) => (b.disabled = true));
+      this.feedbackEl.textContent = "Ask a grown-up to help.";
+      clearTimeout(this.refreshTimer);
+      this.refreshTimer = window.setTimeout(() => {
+        if (this.isOpen) {
+          this.feedbackEl.textContent = "";
+          this.renderNewProblem();
+        }
+      }, wait);
+    }
   }
 
   private choose(val: number, btn: HTMLButtonElement): void {
@@ -227,12 +185,17 @@ export class GrownUpGate {
       this.card.classList.add("shake");
     }
     clearTimeout(this.refreshTimer);
+    // Lock all choices for a while (5s, then 10s, 20s… up to a minute) so guessing is slow and boring.
+    this.misses++;
+    const waitMs = Math.min(60_000, 5000 * 2 ** (this.misses - 1));
+    this.lockedUntil = Date.now() + waitMs;
+    this.choicesEl.querySelectorAll<HTMLButtonElement>("button").forEach((b) => (b.disabled = true));
     this.refreshTimer = window.setTimeout(() => {
       if (this.isOpen) {
         this.feedbackEl.textContent = "";
         this.renderNewProblem();
       }
-    }, 700);
+    }, waitMs);
   }
 }
 
