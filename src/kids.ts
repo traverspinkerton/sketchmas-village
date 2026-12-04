@@ -383,8 +383,10 @@ export class PenguinDance {
     const wave = Math.sin(t * 20);
     penguin.body.rotation.z += wave * 0.26 * env;
     penguin.body.position.y += Math.abs(Math.sin(t * 14)) * 0.22 * env;
-    penguin.flippers[0]!.rotation.z = 0.35 + (1.25 + wave * 0.55) * env;
-    penguin.flippers[1]!.rotation.z = -0.35 - (1.25 - wave * 0.55) * env;
+    penguin.flippers[0]!.rotation.z = -0.30 - (1.45 + wave * 0.45) * env;
+    penguin.flippers[1]!.rotation.z = 0.30 + (1.45 - wave * 0.45) * env;
+    penguin.flippers[0]!.rotation.x = 0;
+    penguin.flippers[1]!.rotation.x = 0;
   }
 }
 

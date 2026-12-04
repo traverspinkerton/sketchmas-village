@@ -1,8 +1,11 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../alchemy.run.ts";
 import {
+  DEFAULT_CHARACTER_ID,
   DEFAULT_THEME_SETTINGS,
+  HEX_COLOR_RE,
   MAX_CREATIONS_PER_WORLD,
+  sanitizeCharacterId,
   sanitizeThemeSettings,
   type ClientMessage,
   type Creation,
@@ -333,7 +336,7 @@ export class World extends DurableObject<Env> {
     const { 0: client, 1: server } = new WebSocketPair();
     const id = crypto.randomUUID().slice(0, 8);
     const color = SCARF_COLORS[Math.floor(Math.random() * SCARF_COLORS.length)]!;
-    const me: PlayerState = { id, color, x: 0, z: 6, ry: 0, moving: false };
+    const me: PlayerState = { id, color, character: DEFAULT_CHARACTER_ID, x: 0, z: 6, ry: 0, moving: false };
     this.ctx.acceptWebSocket(server);
     server.serializeAttachment(me);
 
@@ -360,8 +363,16 @@ export class World extends DurableObject<Env> {
     if (!me) return;
     const finite = (n: unknown, fallback: number) =>
       typeof n === "number" && Number.isFinite(n) ? Math.max(-200, Math.min(200, n)) : fallback;
+    const nextColor =
+      typeof msg.color === "string" && HEX_COLOR_RE.test(msg.color.trim())
+        ? msg.color.trim().toLowerCase()
+        : me.color;
+    const nextCharacter =
+      msg.character !== undefined ? sanitizeCharacterId(msg.character) : (me.character ?? DEFAULT_CHARACTER_ID);
     const next: PlayerState = {
       ...me,
+      color: nextColor,
+      character: nextCharacter,
       x: finite(msg.x, me.x),
       z: finite(msg.z, me.z),
       ry: finite(msg.ry, me.ry),

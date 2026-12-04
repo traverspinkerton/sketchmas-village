@@ -3,7 +3,16 @@ import * as THREE from "three";
 import { CSS2DRenderer } from "three/examples/jsm/renderers/CSS2DRenderer.js";
 import { resolveTheme } from "./theme.ts";
 import { buildWorld, groundHeight, POND, WORLD_RADIUS } from "./world.ts";
-import { Controls, makePenguin, Player, waddle, angleLerp, raycastGround } from "./player.ts";
+import { Controls, makeCharacter, Player, waddle, angleLerp, raycastGround, type CharacterModel } from "./player.ts";
+import {
+  CHARACTERS,
+  getCharacterMeta,
+  loadSavedCharacter,
+  loadSavedScarf,
+  saveCharacter,
+  saveScarf,
+  SCARF_SWATCHES,
+} from "./characters.ts";
 import { Creatures } from "./creatures.ts";
 import { Capture } from "./capture.ts";
 import {
@@ -18,10 +27,13 @@ import {
 } from "./net.ts";
 import { boing, pop, sparkle, startMusic, stopMusic, tap } from "./audio.ts";
 import {
+  DEFAULT_CHARACTER_ID,
   DEFAULT_THEME_SETTINGS,
   imageUrl,
   MAX_IMAGE_BYTES,
+  sanitizeCharacterId,
   WORLD_ID_RE,
+  type CharacterId,
   type Creation,
   type PlayerState,
   type WorldInfo,
@@ -256,8 +268,9 @@ function createSceneBase(theme: ReturnType<typeof resolveTheme>) {
   }
 
   const controls = new Controls(canvas, $("joy"), $("joy-knob"));
-  const myScarf = theme.accents[0] ?? "#e63946";
-  const player = new Player(scene, theme, myScarf);
+  const myScarf = loadSavedScarf(theme.accents[0] ?? "#e63946");
+  const myCharacter = loadSavedCharacter();
+  const player = new Player(scene, theme, myScarf, myCharacter);
   player.occluders = env.occluders;
   controls.yaw = 0;
   camera.position.set(0, 4, 20);
@@ -433,19 +446,39 @@ async function bootVillage(world: string) {
   // Visitors & live updates
 
   interface Visitor {
-    penguin: ReturnType<typeof makePenguin>;
+    penguin: CharacterModel;
+    character: CharacterId;
+    color: string;
     target: PlayerState;
     pos: THREE.Vector3;
     heading: number;
   }
   const visitors = new Map<string, Visitor>();
   function upsertVisitor(p: PlayerState) {
+    const nextChar = sanitizeCharacterId(p.character ?? DEFAULT_CHARACTER_ID);
+    const nextColor = p.color;
     let v = visitors.get(p.id);
     if (!v) {
-      const penguin = makePenguin(theme, p.color);
+      const penguin = makeCharacter(nextChar, theme, nextColor);
       scene.add(penguin.root);
-      v = { penguin, target: p, pos: new THREE.Vector3(p.x, groundHeight(p.x, p.z), p.z), heading: p.ry };
+      v = {
+        penguin,
+        character: nextChar,
+        color: nextColor,
+        target: p,
+        pos: new THREE.Vector3(p.x, groundHeight(p.x, p.z), p.z),
+        heading: p.ry,
+      };
       visitors.set(p.id, v);
+    } else if (v.character !== nextChar || v.color !== nextColor) {
+      scene.remove(v.penguin.root);
+      const penguin = makeCharacter(nextChar, theme, nextColor);
+      penguin.root.position.copy(v.pos);
+      penguin.root.rotation.y = v.heading;
+      scene.add(penguin.root);
+      v.penguin = penguin;
+      v.character = nextChar;
+      v.color = nextColor;
     }
     v.target = p;
   }
@@ -459,6 +492,7 @@ async function bootVillage(world: string) {
     live = null;
     // [share] Don't stack the password prompt under the share landing; "Visit this village" asks instead.
     if (sharing.landingOpen) return;
+    togglePanel("character-panel", false);
     togglePanel("settings", false);
     togglePanel("friends", false);
     togglePanel("invite", false);
@@ -473,6 +507,7 @@ async function bootVillage(world: string) {
         switch (m.t) {
           case "hello":
             m.players.forEach(upsertVisitor);
+            sendPosition(performance.now(), true);
             break;
           case "creation":
             addCreation(m.creation, true);
@@ -560,15 +595,29 @@ async function bootVillage(world: string) {
   /** Runs once a password prompt is answered (e.g. "Visit this village" from a share link). */
   let afterUnlock: (() => void) | null = null;
 
-  let lastSent = { x: 0, z: 0, ry: 0, moving: false, at: 0 };
-  function sendPosition(now: number) {
-    if (!live || now - lastSent.at < 100) return;
+  let lastSent = { x: 0, z: 0, ry: 0, moving: false, character: player.character as CharacterId, color: player.scarf, at: 0 };
+  function sendPosition(now: number, force = false) {
+    if (!live || (!force && now - lastSent.at < 100)) return;
     const moving = player.speed > 0.3;
     const changed =
-      Math.abs(player.pos.x - lastSent.x) > 0.05 || Math.abs(player.pos.z - lastSent.z) > 0.05 || Math.abs(player.heading - lastSent.ry) > 0.05 || moving !== lastSent.moving;
+      force ||
+      Math.abs(player.pos.x - lastSent.x) > 0.05 ||
+      Math.abs(player.pos.z - lastSent.z) > 0.05 ||
+      Math.abs(player.heading - lastSent.ry) > 0.05 ||
+      moving !== lastSent.moving ||
+      player.character !== lastSent.character ||
+      player.scarf !== lastSent.color;
     if (!changed) return;
-    lastSent = { x: player.pos.x, z: player.pos.z, ry: player.heading, moving, at: now };
-    live.send({ t: "move", x: +player.pos.x.toFixed(2), z: +player.pos.z.toFixed(2), ry: +player.heading.toFixed(2), moving });
+    lastSent = { x: player.pos.x, z: player.pos.z, ry: player.heading, moving, character: player.character, color: player.scarf, at: now };
+    live.send({
+      t: "move",
+      x: +player.pos.x.toFixed(2),
+      z: +player.pos.z.toFixed(2),
+      ry: +player.heading.toFixed(2),
+      moving,
+      character: player.character,
+      color: player.scarf,
+    });
   }
 
   // ---------------------------------------------------------------------------
@@ -602,7 +651,7 @@ async function bootVillage(world: string) {
     boing(); // [kids]
     controls.jumpRequested = true;
   });
-  // [kids] Easy Wave/Dance button for the penguin — nearby friends jump & wave back!
+  // [kids] Easy Wave/Dance button for the character — nearby friends jump & wave back!
   $("btn-dance").onclick = () => {
     dance.trigger();
     let waved = 0;
@@ -612,18 +661,132 @@ async function bootVillage(world: string) {
         waved++;
       }
     }
-    toast(waved > 0 ? "👋 Yay! Your friends waved back!" : "🐧 Happy penguin dance!");
+    toast(waved > 0 ? "👋 Yay! Your friends waved back!" : getCharacterMeta(player.character).danceToast);
   };
   // [/kids]
 
   // ---------------------------------------------------------------------------
-  // Panels
+  // Panels & character picker
 
+  const PANEL_IDS = ["character-panel", "friends", "invite", "settings"] as const;
   function togglePanel(id: string, force?: boolean) {
-    for (const p of ["friends", "invite", "settings"]) if (p !== id) $(p).classList.remove("open");
+    for (const p of PANEL_IDS) if (p !== id) $(p).classList.remove("open");
     $(id).classList.toggle("open", force);
   }
   document.querySelectorAll<HTMLElement>("[data-close]").forEach((b) => (b.onclick = () => { tap(); togglePanel(b.dataset.close!, false); }));
+
+  const charGridEl = $("character-grid");
+  const scarfSwatchesEl = $("scarf-swatches");
+  const welcomeCharStripEl = $("welcome-char-strip");
+  const charBtnEmoji = $("char-btn-emoji");
+  const charBtnLabel = $("char-btn-label");
+
+  const charCardBtns = new Map<CharacterId, HTMLButtonElement>();
+  const welcomeCharBtns = new Map<CharacterId, HTMLButtonElement>();
+  const scarfBtns = new Map<string, HTMLButtonElement>();
+
+  function syncCharacterUI() {
+    const meta = getCharacterMeta(player.character);
+    charBtnEmoji.textContent = meta.emoji;
+    charBtnLabel.textContent = meta.label;
+    $("btn-character").setAttribute("aria-label", `Choose your character (currently ${meta.label})`);
+    for (const [id, btn] of charCardBtns) {
+      const selected = id === player.character;
+      btn.classList.toggle("selected", selected);
+      btn.setAttribute("aria-checked", String(selected));
+    }
+    for (const [id, btn] of welcomeCharBtns) {
+      const selected = id === player.character;
+      btn.classList.toggle("selected", selected);
+      btn.setAttribute("aria-checked", String(selected));
+    }
+    const curScarf = player.scarf.toLowerCase();
+    for (const [hex, btn] of scarfBtns) {
+      const selected = hex === curScarf;
+      btn.classList.toggle("selected", selected);
+      btn.setAttribute("aria-checked", String(selected));
+    }
+  }
+
+  function pickCharacter(id: CharacterId, celebrate = true) {
+    const changed = player.character !== id;
+    player.setAppearance(id, player.scarf);
+    saveCharacter(id);
+    syncCharacterUI();
+    // Face the camera so the user gets an immediate clear view of their character's face.
+    player.heading = controls.yaw;
+    sendPosition(performance.now(), true);
+    if (celebrate) {
+      pop();
+      dance.trigger();
+      if (changed && $("welcome").classList.contains("gone")) {
+        const meta = getCharacterMeta(id);
+        toast(`${meta.emoji} Now playing as <b>${meta.label}</b>!`, 2200);
+      }
+    } else {
+      tap();
+    }
+  }
+
+  function pickScarf(hex: string) {
+    const norm = hex.toLowerCase();
+    player.setAppearance(player.character, norm);
+    saveScarf(norm);
+    syncCharacterUI();
+    player.heading = controls.yaw;
+    sendPosition(performance.now(), true);
+    tap();
+  }
+
+  for (const c of CHARACTERS) {
+    const card = document.createElement("button");
+    card.type = "button";
+    card.className = "character-card";
+    card.setAttribute("role", "radio");
+    card.setAttribute("aria-checked", "false");
+    card.dataset.character = c.id;
+    card.innerHTML = `<span class="character-badge" style="background:${c.swatch}" aria-hidden="true">${c.emoji}</span><span class="character-name">${c.label}</span>`;
+    card.onclick = () => pickCharacter(c.id, true);
+    charCardBtns.set(c.id, card);
+    charGridEl.append(card);
+
+    const wBtn = document.createElement("button");
+    wBtn.type = "button";
+    wBtn.className = "welcome-char-btn";
+    wBtn.setAttribute("role", "radio");
+    wBtn.setAttribute("aria-checked", "false");
+    wBtn.setAttribute("aria-label", c.label);
+    wBtn.dataset.character = c.id;
+    wBtn.innerHTML = `<span class="wc-emoji" aria-hidden="true">${c.emoji}</span><span class="wc-name">${c.label}</span>`;
+    wBtn.onclick = () => pickCharacter(c.id, false);
+    welcomeCharBtns.set(c.id, wBtn);
+    welcomeCharStripEl.append(wBtn);
+  }
+
+  for (const sw of SCARF_SWATCHES) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "scarf-swatch";
+    b.style.background = sw.hex;
+    b.setAttribute("role", "radio");
+    b.setAttribute("aria-checked", "false");
+    b.setAttribute("aria-label", `${sw.label} scarf`);
+    b.title = sw.label;
+    b.onclick = () => pickScarf(sw.hex);
+    scarfBtns.set(sw.hex.toLowerCase(), b);
+    scarfSwatchesEl.append(b);
+  }
+  syncCharacterUI();
+
+  $("btn-character").onclick = () => {
+    tap();
+    const opening = !$("character-panel").classList.contains("open");
+    togglePanel("character-panel");
+    if (opening) {
+      player.heading = controls.yaw;
+    }
+  };
+
   $("btn-friends").onclick = () => {
     tap();
     togglePanel("friends");
@@ -729,7 +892,7 @@ async function bootVillage(world: string) {
     startNewVillage: () => {
       location.href = `/${location.search}#create`;
     },
-    closePanels: () => ["friends", "invite", "settings"].forEach((p) => togglePanel(p, false)),
+    closePanels: () => PANEL_IDS.forEach((p) => togglePanel(p, false)),
     guardShare: (reason, proceed) => gate.require(reason, proceed), // [kids]
   });
   $("btn-share").onclick = () => {

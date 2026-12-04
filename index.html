@@ -38,6 +38,10 @@
         </div>
       </div>
       <nav class="hud-actions">
+        <button id="btn-character" class="pill kid-char-pill" title="Choose your character" aria-label="Choose your character">
+          <span id="char-btn-emoji" class="char-btn-emoji" aria-hidden="true">🐧</span>
+          <span id="char-btn-label" class="hide-sm">Penguin</span>
+        </button>
         <button id="btn-friends" class="pill" title="Your friends in this village" aria-label="Your friends in this village">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-7-4.4-9.3-8.6C.9 8.9 3 5 6.6 5c2.1 0 3.6 1.2 5.4 3.1C13.8 6.2 15.3 5 17.4 5 21 5 23.1 8.9 21.3 12.4 19 16.6 12 21 12 21z" fill="currentColor"/></svg>
           <span id="count">0</span>
@@ -67,7 +71,7 @@
 
     <div id="hint" class="hint"></div>
     <div id="joy" class="joy"><div id="joy-knob"></div></div>
-    <div class="kid-dock" aria-label="Penguin actions">
+    <div class="kid-dock" aria-label="Character actions">
       <button id="btn-dance" class="kid-action-btn dance-btn" type="button" aria-label="Wave and dance">
         <span class="kid-emoji" aria-hidden="true">👋</span>
         <span>Wave!</span>
@@ -202,6 +206,10 @@
             <span class="kid-step-word">Say hello!</span>
           </li>
         </ol>
+        <div class="welcome-char-pick">
+          <span class="welcome-char-label">Choose your character</span>
+          <div id="welcome-char-strip" class="welcome-char-strip" role="radiogroup" aria-label="Choose your character"></div>
+        </div>
         <button id="start" class="big-btn kid-primary" aria-label="Let's play">▶️ Let’s Play!</button>
         <div class="grownup-footer">
           <span>Grown-ups: </span>
@@ -376,6 +384,19 @@
         <p>One photo, a whole pile, or a page with several doodles.</p>
       </div>
     </div>
+
+    <!-- Character picker panel -->
+    <aside id="character-panel" class="panel character-panel" aria-label="Choose your character">
+      <div class="panel-head">
+        <h3>✨ Pick your character</h3>
+        <button class="close kid-close" data-close="character-panel" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.8" stroke-linecap="round"/></svg></button>
+      </div>
+      <div id="character-grid" class="character-grid" role="radiogroup" aria-label="Playable characters"></div>
+      <div class="scarf-picker">
+        <span class="scarf-picker-label">🧣 Scarf color</span>
+        <div id="scarf-swatches" class="scarf-swatches" role="radiogroup" aria-label="Scarf color"></div>
+      </div>
+    </aside>
 
     <!-- Friends panel -->
     <aside id="friends" class="panel" aria-label="Drawings in this village">

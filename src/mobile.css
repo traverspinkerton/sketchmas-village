@@ -424,6 +424,12 @@ body.keyboard-open .panel {
     padding: 0;
   }
 
+  .pill.kid-char-pill {
+    width: 44px;
+    padding: 0;
+    justify-content: center;
+  }
+
   /* The kids' "Find friend" pill goes under the 2-row phone header, not on top of the pills */
   .friend-finder {
     top: calc(122px + var(--safe-t));

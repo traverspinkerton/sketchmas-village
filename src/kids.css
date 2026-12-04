@@ -887,3 +887,214 @@ body.mode-locked .friend-finder {
 }
 .eyes-toggle:focus-visible { outline: 3px solid #4cc9f0; outline-offset: 2px; }
 .eyes-note { font-size: 12.5px; color: var(--ink-soft, #5a5d7a); }
+
+/* ---------- Character picker button, panel & welcome strip ---------- */
+.pill.kid-char-pill {
+  min-height: 48px;
+  padding: 0 16px 0 12px;
+  font-size: 15.5px;
+  font-weight: 700;
+  background: #ffffff;
+  color: var(--ink);
+  box-shadow: 0 6px 18px rgba(42, 44, 72, 0.18), inset 0 0 0 2.5px #d7e4ff;
+}
+.char-btn-emoji {
+  font-size: 22px;
+  line-height: 1;
+}
+
+.panel.character-panel {
+  width: min(376px, calc(100vw - 24px));
+}
+
+.character-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.character-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 92px;
+  padding: 10px 6px;
+  border-radius: 20px;
+  background: white;
+  border: 2.5px solid #e6e2f0;
+  box-shadow: 0 4px 12px rgba(42, 44, 72, 0.08);
+  transition: transform 0.12s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.character-card:hover {
+  transform: translateY(-2px);
+  border-color: #c9c1e3;
+}
+.character-card:active {
+  transform: scale(0.96);
+}
+.character-card.selected {
+  border-color: var(--pine);
+  background: #f4fcf7;
+  box-shadow: 0 6px 16px rgba(47, 125, 91, 0.2), 0 0 0 2px rgba(47, 125, 91, 0.18);
+}
+.character-card.selected::after {
+  content: "✓";
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--pine);
+  color: white;
+  font-size: 12px;
+  font-weight: 700;
+  display: grid;
+  place-items: center;
+}
+.character-badge {
+  width: 50px;
+  height: 50px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 30px;
+  line-height: 1;
+  box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.85);
+}
+.character-name {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.1;
+}
+
+.scarf-picker {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1.5px dashed #e6e0f2;
+  display: grid;
+  gap: 8px;
+}
+.scarf-picker-label {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--ink-soft);
+  padding-left: 2px;
+}
+.scarf-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.scarf-swatch {
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
+  min-height: 36px;
+  border-radius: 50%;
+  border: 3px solid white;
+  box-shadow: 0 2px 8px rgba(42, 44, 72, 0.18), inset 0 0 0 1px rgba(42, 44, 72, 0.12);
+  transition: transform 0.12s ease, box-shadow 0.15s ease;
+}
+.scarf-swatch:hover {
+  transform: scale(1.1);
+}
+.scarf-swatch.selected {
+  transform: scale(1.12);
+  box-shadow: 0 0 0 3px var(--pine), 0 4px 10px rgba(47, 125, 91, 0.3);
+}
+
+/* Compact character strip on the village Welcome card */
+.welcome-char-pick {
+  margin: 0 0 16px;
+  padding: 10px 12px 12px;
+  border-radius: 20px;
+  background: white;
+  box-shadow: 0 4px 12px rgba(42, 44, 72, 0.08), inset 0 0 0 2px #ede8f6;
+}
+.welcome-char-label {
+  display: block;
+  margin-bottom: 8px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink-soft);
+}
+.welcome-char-strip {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 6px;
+}
+.welcome-char-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-height: 54px;
+  padding: 5px 2px;
+  border-radius: 14px;
+  background: #f8f6fc;
+  border: 2px solid transparent;
+  transition: transform 0.12s ease, border-color 0.15s ease, background 0.15s ease;
+}
+.welcome-char-btn:hover {
+  transform: translateY(-1px);
+  background: #f2eefb;
+}
+.welcome-char-btn.selected {
+  border-color: var(--pine);
+  background: #eaf9f0;
+}
+.welcome-char-btn .wc-emoji {
+  font-size: 24px;
+  line-height: 1;
+}
+.welcome-char-btn .wc-name {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.05;
+}
+
+@media (max-width: 560px) {
+  .pill.kid-char-pill {
+    min-height: 42px;
+    min-width: 44px;
+    padding: 0 10px;
+  }
+  .welcome-char-strip {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .scarf-swatch {
+    width: 40px;
+    height: 40px;
+    min-width: 40px;
+    min-height: 40px;
+  }
+}
+
+@media (max-height: 500px) and (orientation: landscape) {
+  .welcome-char-pick {
+    margin: 0 0 10px;
+    padding: 6px 10px 8px;
+  }
+  .welcome-char-label {
+    margin-bottom: 4px;
+    font-size: 12px;
+  }
+  .welcome-char-btn {
+    min-height: 42px;
+    padding: 3px 2px;
+  }
+  .welcome-char-btn .wc-emoji {
+    font-size: 20px;
+  }
+  .welcome-char-btn .wc-name {
+    display: none;
+  }
+}

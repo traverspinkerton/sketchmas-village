@@ -34,9 +34,21 @@ export interface Creation {
   googlyEyes?: boolean;
 }
 
+export const CHARACTER_IDS = ["penguin", "bunny", "bear", "fox", "cat", "frog"] as const;
+export type CharacterId = (typeof CHARACTER_IDS)[number];
+
+export const DEFAULT_CHARACTER_ID: CharacterId = "penguin";
+
+export function sanitizeCharacterId(raw: unknown): CharacterId {
+  return typeof raw === "string" && (CHARACTER_IDS as readonly string[]).includes(raw)
+    ? (raw as CharacterId)
+    : DEFAULT_CHARACTER_ID;
+}
+
 export interface PlayerState {
   id: string;
   color: string;
+  character?: CharacterId;
   x: number;
   z: number;
   ry: number;
@@ -83,7 +95,15 @@ export type ServerMessage =
       authChanged?: boolean;
     };
 
-export type ClientMessage = { t: "move"; x: number; z: number; ry: number; moving: boolean };
+export type ClientMessage = {
+  t: "move";
+  x: number;
+  z: number;
+  ry: number;
+  moving: boolean;
+  character?: CharacterId;
+  color?: string;
+};
 
 export const WORLD_ID_RE = /^[a-z0-9][a-z0-9-]{2,39}$/;
 export const HEX_COLOR_RE = /^#[0-9a-f]{6}$/i;

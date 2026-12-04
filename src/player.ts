@@ -1,164 +1,15 @@
 import * as THREE from "three";
-import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { Theme } from "./theme.ts";
 import { groundHeight, WORLD_RADIUS, type Collider } from "./world.ts";
+import {
+  makeCharacter,
+  makePenguin,
+  waddle,
+  type CharacterModel,
+} from "./characters.ts";
+import { DEFAULT_CHARACTER_ID, sanitizeCharacterId, type CharacterId } from "./shared.ts";
 
-// Shared penguin resources so local player + visitors reuse geometries & 1 material.
-const _pm4 = new THREE.Matrix4();
-const _pv3 = new THREE.Vector3();
-const _ps3 = new THREE.Vector3();
-const _pq = new THREE.Quaternion();
-const _pe = new THREE.Euler();
-const _pcol = new THREE.Color();
-
-function paintPart(
-  geo: THREE.BufferGeometry,
-  color: string,
-  px = 0,
-  py = 0,
-  pz = 0,
-  rx = 0,
-  ry = 0,
-  rz = 0,
-  sx = 1,
-  sy = 1,
-  sz = 1,
-): THREE.BufferGeometry {
-  let g = geo;
-  if (geo.index) {
-    g = geo.toNonIndexed();
-    geo.dispose();
-  }
-  _pv3.set(px, py, pz);
-  _pe.set(rx, ry, rz);
-  _pq.setFromEuler(_pe);
-  _ps3.set(sx, sy, sz);
-  _pm4.compose(_pv3, _pq, _ps3);
-  g.applyMatrix4(_pm4);
-  _pcol.set(color);
-  const n = g.attributes.position!.count;
-  const arr = new Float32Array(n * 3);
-  const r = _pcol.r, gr = _pcol.g, b = _pcol.b;
-  for (let i = 0; i < n; i++) {
-    const k = i * 3;
-    arr[k] = r;
-    arr[k + 1] = gr;
-    arr[k + 2] = b;
-  }
-  g.setAttribute("color", new THREE.BufferAttribute(arr, 3));
-  g.deleteAttribute("uv");
-  return g;
-}
-
-let sharedPenguinMat: THREE.MeshStandardMaterial | null = null;
-let sharedFlipperGeo: THREE.BufferGeometry | null = null;
-let sharedFootGeo: THREE.BufferGeometry | null = null;
-const bodyGeoCache = new Map<string, THREE.BufferGeometry>();
-
-function getPenguinResources(hat: Theme["hat"], scarf: string) {
-  if (!sharedPenguinMat) {
-    sharedPenguinMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6 });
-  }
-  if (!sharedFlipperGeo) {
-    sharedFlipperGeo = paintPart(new THREE.SphereGeometry(0.2, 10, 7), "#23263a", 0, 0, 0, 0, 0, 0, 0.35, 1, 0.6);
-  }
-  if (!sharedFootGeo) {
-    sharedFootGeo = paintPart(new THREE.SphereGeometry(0.13, 8, 6), "#ff9f1c", 0, 0, 0, 0, 0, 0, 1, 0.4, 1.5);
-  }
-  const key = `${hat}|${scarf}`;
-  let bodyGeo = bodyGeoCache.get(key);
-  if (!bodyGeo) {
-    const black = "#23263a", white = "#fbfbff", orange = "#ff9f1c", cheek = "#ff9fb2";
-    const parts: THREE.BufferGeometry[] = [
-      // Torso & belly
-      paintPart(new THREE.SphereGeometry(0.5, 16, 12), black, 0, 0.62, 0, 0, 0, 0, 1, 1.15, 0.95),
-      paintPart(new THREE.SphereGeometry(0.42, 16, 12), white, 0, 0.58, 0.2, 0, 0, 0, 0.9, 1.05, 0.7),
-      // Head & face
-      paintPart(new THREE.SphereGeometry(0.36, 16, 12), black, 0, 1.28, 0),
-      paintPart(new THREE.SphereGeometry(0.29, 14, 10), white, 0, 1.25, 0.17, 0, 0, 0, 1, 0.85, 0.6),
-      // Eyes & shines
-      paintPart(new THREE.SphereGeometry(0.055, 8, 6), black, -0.11, 1.32, 0.33),
-      paintPart(new THREE.SphereGeometry(0.055, 8, 6), black, 0.11, 1.32, 0.33),
-      paintPart(new THREE.SphereGeometry(0.018, 6, 4), white, -0.095, 1.345, 0.38),
-      paintPart(new THREE.SphereGeometry(0.018, 6, 4), white, 0.125, 1.345, 0.38),
-      // Beak & cheeks
-      paintPart(new THREE.ConeGeometry(0.07, 0.18, 8), orange, 0, 1.22, 0.42, Math.PI / 2),
-      paintPart(new THREE.SphereGeometry(0.05, 7, 5), cheek, -0.19, 1.2, 0.3, 0, 0, 0, 1, 1, 0.4),
-      paintPart(new THREE.SphereGeometry(0.05, 7, 5), cheek, 0.19, 1.2, 0.3, 0, 0, 0, 1, 1, 0.4),
-      // Scarf
-      paintPart(new THREE.TorusGeometry(0.33, 0.08, 7, 16), scarf, 0, 1.0, 0, Math.PI / 2),
-      paintPart(new THREE.BoxGeometry(0.14, 0.35, 0.06), scarf, 0.18, 0.82, 0.3, 0, 0, 0.25),
-    ];
-
-    if (hat === "santa") {
-      parts.push(
-        paintPart(new THREE.ConeGeometry(0.3, 0.55, 12), "#e63946", 0, 1.72, -0.04, -0.35),
-        paintPart(new THREE.TorusGeometry(0.29, 0.07, 7, 16), "#ffffff", 0, 1.52, 0, Math.PI / 2 - 0.2),
-        paintPart(new THREE.SphereGeometry(0.09, 8, 6), "#ffffff", 0, 1.93, -0.2),
-      );
-    } else if (hat === "beanie") {
-      parts.push(
-        paintPart(new THREE.SphereGeometry(0.34, 12, 8, 0, Math.PI * 2, 0, Math.PI / 2), scarf, 0, 1.36, 0),
-        paintPart(new THREE.SphereGeometry(0.09, 8, 6), "#ffffff", 0, 1.72, 0),
-      );
-    } else if (hat === "sunhat") {
-      parts.push(
-        paintPart(new THREE.CylinderGeometry(0.55, 0.55, 0.04, 16), "#f2d16b", 0, 1.55, 0),
-        paintPart(new THREE.CylinderGeometry(0.24, 0.28, 0.22, 12), "#f2d16b", 0, 1.67, 0),
-        paintPart(new THREE.CylinderGeometry(0.285, 0.285, 0.06, 12), scarf, 0, 1.6, 0),
-      );
-    } else if (hat === "witch") {
-      parts.push(
-        paintPart(new THREE.CylinderGeometry(0.55, 0.55, 0.04, 16), "#4a2d6b", 0, 1.55, 0),
-        paintPart(new THREE.ConeGeometry(0.28, 0.75, 12), "#4a2d6b", 0, 1.93, 0, 0, 0, 0.15),
-      );
-    }
-
-    bodyGeo = mergeGeometries(parts, false)!;
-    for (let i = 0; i < parts.length; i++) parts[i]!.dispose();
-    bodyGeo.computeBoundingSphere();
-    bodyGeoCache.set(key, bodyGeo);
-  }
-  return { mat: sharedPenguinMat, bodyGeo, flipperGeo: sharedFlipperGeo, footGeo: sharedFootGeo };
-}
-
-/** A small penguin with a scarf and a seasonal hat. Used for you and for visitors. */
-export function makePenguin(theme: Theme, scarf: string): { root: THREE.Group; body: THREE.Group; flippers: THREE.Mesh[]; feet: THREE.Mesh[] } {
-  const root = new THREE.Group();
-  const body = new THREE.Group();
-  root.add(body);
-
-  const { mat, bodyGeo, flipperGeo, footGeo } = getPenguinResources(theme.hat, scarf);
-  const bodyMesh = new THREE.Mesh(bodyGeo, mat);
-  bodyMesh.castShadow = true;
-
-  const fL = new THREE.Mesh(flipperGeo, mat), fR = new THREE.Mesh(flipperGeo, mat);
-  fL.position.set(-0.5, 0.7, 0);
-  fR.position.set(0.5, 0.7, 0);
-  fL.rotation.z = 0.35;
-  fR.rotation.z = -0.35;
-
-  const footL = new THREE.Mesh(footGeo, mat), footR = new THREE.Mesh(footGeo, mat);
-  footL.position.set(-0.18, 0.05, 0.12);
-  footR.position.set(0.18, 0.05, 0.12);
-
-  body.add(bodyMesh, fL, fR);
-  root.add(footL, footR);
-  return { root, body, flippers: [fL, fR], feet: [footL, footR] };
-}
-
-/** Animates a penguin's waddle given how fast it's moving. */
-export function waddle(p: ReturnType<typeof makePenguin>, t: number, moving: number, airborne: boolean) {
-  const phase = t * 11;
-  const s = Math.sin(phase);
-  p.body.rotation.z = s * 0.13 * moving;
-  p.body.position.y = Math.abs(s) * 0.06 * moving;
-  const flap = airborne ? 0.9 : s * 0.35 * moving;
-  p.flippers[0]!.rotation.z = 0.35 + flap;
-  p.flippers[1]!.rotation.z = -0.35 - flap;
-  p.feet[0]!.position.z = 0.12 + s * 0.12 * moving;
-  p.feet[1]!.position.z = 0.12 - s * 0.12 * moving;
-}
+export { makeCharacter, makePenguin, waddle, type CharacterModel };
 
 export function angleLerp(a: number, b: number, k: number) {
   let d = b - a;
@@ -426,7 +277,11 @@ export class Controls {
 }
 
 export class Player {
-  penguin: ReturnType<typeof makePenguin>;
+  penguin: CharacterModel;
+  character: CharacterId;
+  scarf: string;
+  private scene: THREE.Scene;
+  private theme: Theme;
   pos = new THREE.Vector3(0, 0, 11);
   vel = new THREE.Vector3();
   heading = Math.PI;
@@ -453,8 +308,12 @@ export class Player {
   private _lastRayDist = NaN;
   private _cachedOccDist = 8;
 
-  constructor(scene: THREE.Scene, theme: Theme, scarf: string) {
-    this.penguin = makePenguin(theme, scarf);
+  constructor(scene: THREE.Scene, theme: Theme, scarf: string, character: CharacterId = DEFAULT_CHARACTER_ID) {
+    this.scene = scene;
+    this.theme = theme;
+    this.character = sanitizeCharacterId(character);
+    this.scarf = scarf;
+    this.penguin = makeCharacter(this.character, theme, scarf);
     scene.add(this.penguin.root);
 
     const ringGeo = new THREE.RingGeometry(0.32, 0.52, 24);
@@ -468,6 +327,19 @@ export class Player {
     this.walkMarker = new THREE.Mesh(ringGeo, ringMat);
     this.walkMarker.visible = false;
     scene.add(this.walkMarker);
+  }
+
+  /** Swaps the player's 3D character model and/or scarf color live in the scene. */
+  setAppearance(nextCharacter: CharacterId, nextScarf = this.scarf) {
+    const id = sanitizeCharacterId(nextCharacter);
+    if (id === this.character && nextScarf === this.scarf) return;
+    this.scene.remove(this.penguin.root);
+    this.character = id;
+    this.scarf = nextScarf;
+    this.penguin = makeCharacter(id, this.theme, nextScarf);
+    this.penguin.root.position.copy(this.pos);
+    this.penguin.root.rotation.y = this.heading;
+    this.scene.add(this.penguin.root);
   }
 
   /** Walk smoothly to a tapped ground point (cancelled automatically on manual joystick/key input). */
