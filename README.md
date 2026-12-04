@@ -23,6 +23,16 @@ Create a named village with your choice of theme (**Christmas** by default, plus
    You can add the **artist's first name** ("Who drew it?"). It shows under the drawing's name tag and in the ♥ list, the drawing may thank the child by name, and the name is remembered on that device for next time. Everyone with the world's link can see it, so first names only.
 4. **Shared villages**. Each village code (`/w/maple-street-a4k9`) is one SQLite-backed Durable Object storing its drawings, name, theme, and optional password hash. New drawings, settings updates, and other visitors' penguins are pushed live over hibernatable WebSockets. Use **Invite** to scan a QR code on a phone: draw on the phone and the drawing pops up on the laptop. Use the gear icon to rename the village, change its theme, or manage its password.
 
+### Sharing
+
+**Share** (top bar) shares the village; tapping a drawing, or **Share** in the ♥ list, shares just that drawing. The app draws a share card in the browser (the flat drawing next to its 3D self, plus its name and an invitation to make your own village) and can record a few seconds of video of it hopping. Phones get the system share sheet; elsewhere there's copy link, X, Facebook, WhatsApp, Reddit, email and image/video download (for Instagram and TikTok). No third-party scripts are loaded.
+
+When you share, the card is uploaded to R2 and the link points at `/s/<world>/<id>` (a drawing) or `/w/<world>` (a village). The Worker injects Open Graph and Twitter tags into those pages so link previews show the card; villages without a card fall back to `public/og-default.png`. Someone opening a drawing's link is greeted by it, with buttons to visit the village or start their own. Only the drawing you chose becomes public, the artist's first name is left out unless you tick the box, and deleting a drawing removes its public card too.
+
+**Password-protected villages** stay private: their `/w/` link gets the generic preview (no name, no card), there is no public village card, and uploading a share card needs the village's access token. You can still share a single drawing from a locked village; its `/s/` page shows only that drawing, and "Visit this village" asks for the password. "Make my own Sketch Village" opens the create-village screen (`/#create`). The village name on cards and previews always comes from the village's settings, never from the client.
+
+See `worker/share.ts` and `src/share.ts`.
+
 Controls: WASD or arrow keys to walk, Shift to run, drag to look, scroll to zoom, Space to jump. On touch screens, drag the left side to walk and the right side to look. Tap a drawing to make it hop.
 
 ## Infrastructure (Alchemy)
