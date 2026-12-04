@@ -116,6 +116,7 @@ function clayToonMat(opts: ClayMatOptions = {}): THREE.MeshStandardMaterial {
     flatShading,
     roughness,
     metalness,
+    envMapIntensity: 0.35,
   });
   const cacheKey = `sv-clay-v1-${flatShading ? "f" : "s"}-${sway ? "w" : "n"}-${aoMode}`;
   mat.onBeforeCompile = (shader) => {
@@ -232,12 +233,14 @@ function clayToonMat(opts: ClayMatOptions = {}): THREE.MeshStandardMaterial {
           float svGroundAo = mix(1.0 - uAoStrength, 1.0, smoothstep(-0.05, 1.35, vSvBaseH));
           outgoingLight = mix(outgoingLight * mix(vec3(1.0), uShadowTint * 1.15, 0.25), outgoingLight, svGroundAo);
           outgoingLight *= svGroundAo;
-          // Velvety clay/felt Fresnel rim highlight
+          // Velvety clay/felt Fresnel rim highlight (attenuated on white snow caps so they stay crisp)
           float svRim = pow(1.0 - max(dot(svN, svV), 0.0), 2.8);
           float svUpMask = smoothstep(-0.35, 0.75, svN.y);
-          outgoingLight += mix(diffuseColor.rgb, uRimColor, 0.58) * svRim * (0.5 + 0.5 * svUpMask) * uRimStrength * 0.55;
-          // Cozy storybook shadow warmth/lift
-          outgoingLight += diffuseColor.rgb * uWrapStrength * 0.16;
+          float svBaseLuma = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
+          float svRimAtten = 1.0 - smoothstep(0.6, 0.96, svBaseLuma) * 0.7;
+          outgoingLight += mix(diffuseColor.rgb, uRimColor, 0.55) * svRim * (0.5 + 0.5 * svUpMask) * uRimStrength * 0.42 * svRimAtten;
+          // Subtle storybook shadow lift
+          outgoingLight += diffuseColor.rgb * uWrapStrength * 0.06 * svRimAtten;
         }
         #include <opaque_fragment>`,
       );
@@ -643,8 +646,8 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
           if (uStyleAmount > 0.01) {
             // Soft warm sun / harvest moon disc + atmospheric halo
             float sunDot = max(dot(dir, uSunDir), 0.0);
-            float halo = pow(sunDot, 7.0) * 0.28 + pow(sunDot, 48.0) * 0.45;
-            float disc = smoothstep(0.9965, 0.9992, sunDot) * 1.15;
+            float halo = pow(sunDot, 8.0) * 0.18 + pow(sunDot, 48.0) * 0.32;
+            float disc = smoothstep(0.9968, 0.9993, sunDot) * 1.45;
             c += uSunColor * (halo + disc) * uStyleAmount;
 
             // Subtle twinkling stars near zenith on cozy evening/night themes
@@ -657,22 +660,21 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
                 float d = length(f);
                 float twinkle = 0.55 + 0.45 * sin(uTime * (2.0 + rnd * 4.0) + rnd * 60.0);
                 float star = smoothstep(0.16, 0.02, d) * smoothstep(0.14, 0.48, h) * twinkle * uStarAmt;
-                c += vec3(1.0, 0.96, 0.88) * star * 0.9 * uStyleAmount;
+                c += vec3(1.0, 0.96, 0.88) * star * 0.85 * uStyleAmount;
               }
             }
 
-            // Drifting painterly storybook clouds
+            // Drifting painterly storybook clouds (kept below bloom threshold so sky stays pastel)
             if (h > 0.03) {
               vec2 cloudUv = dir.xz / (h + 0.22) * 1.15 + vec2(uTime * 0.0085, uTime * 0.003);
               float n1 = fbm(cloudUv);
               float n2 = fbm(cloudUv * 1.85 - vec2(uTime * 0.005, 2.3));
-              float density = smoothstep(0.51, 0.76, n1 * 0.72 + n2 * 0.32);
+              float density = smoothstep(0.52, 0.78, n1 * 0.72 + n2 * 0.32);
               float horizonFade = smoothstep(0.03, 0.24, h) * (1.0 - smoothstep(0.75, 0.98, h) * 0.35);
-              float cloudMask = density * horizonFade * 0.68 * uStyleAmount;
-              // Sunlit top vs soft pastel underside
-              vec3 cloudLight = mix(vec3(1.0, 0.98, 0.96), uSunColor * 1.15, 0.3 + 0.35 * pow(sunDot, 3.0));
-              vec3 cloudShadow = mix(horizon, top, 0.28);
-              vec3 cloudCol = mix(cloudShadow, cloudLight, smoothstep(0.45, 0.78, n1 + pow(sunDot, 4.0) * 0.18));
+              float cloudMask = density * horizonFade * 0.62 * uStyleAmount;
+              vec3 cloudLight = mix(vec3(0.92, 0.9, 0.92), uSunColor * 0.95, 0.25 + 0.3 * pow(sunDot, 3.0));
+              vec3 cloudShadow = mix(horizon, top, 0.34);
+              vec3 cloudCol = mix(cloudShadow, cloudLight, smoothstep(0.45, 0.78, n1 + pow(sunDot, 4.0) * 0.16));
               c = mix(c, cloudCol, cloudMask);
             }
           }
@@ -691,7 +693,7 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
   scene.fog = new THREE.Fog(theme.fog, fogNear, fogFar);
 
   // --- Cozy Three-Point Lighting (Hemi + Sun + Soft Bounce Rim) ------------
-  const hemi = new THREE.HemisphereLight(theme.hemi.sky, theme.hemi.ground, theme.hemi.intensity * 1.05);
+  const hemi = new THREE.HemisphereLight(theme.hemi.sky, theme.hemi.ground, theme.hemi.intensity * 0.92);
   scene.add(hemi);
   const sun = new THREE.DirectionalLight(theme.sun.color, theme.sun.intensity);
   sun.position.set(18, 30, 14);
@@ -703,10 +705,10 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
   sun.shadow.normalBias = 0.035;
   scene.add(sun, sun.target);
 
-  // Opposite-side pastel bounce light so shaded faces stay cozy instead of flat grey
+  // Subtle opposite-side pastel bounce light so shaded faces stay cozy without flattening snow shadows
   const bounceLight = new THREE.DirectionalLight(
-    isSpooky ? "#a882e8" : theme.snowCaps ? "#b8d0ff" : "#ffdcb8",
-    0.48,
+    isSpooky ? "#a882e8" : theme.snowCaps ? "#9eb8ee" : "#ffdcb8",
+    0.24,
   );
   bounceLight.position.set(-22, 14, -18);
   scene.add(bounceLight);
@@ -741,8 +743,9 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
 
   const groundMat = new THREE.MeshStandardMaterial({
     vertexColors: true,
-    roughness: theme.snowCaps ? 0.86 : 0.92,
+    roughness: theme.snowCaps ? 0.9 : 0.92,
     metalness: 0.0,
+    envMapIntensity: 0.08,
   });
   const isSnowGround = theme.snowCaps ? 1.0 : 0.0;
   groundMat.onBeforeCompile = (shader) => {
@@ -811,9 +814,9 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
           float r2 = gHash(cell + 19.37);
           vec3 flakeN = normalize(vec3((r1 - 0.5) * 1.2, 1.0, (r2 - 0.5) * 1.2));
           vec3 halfV = normalize(uSunDir + svViewDir);
-          float glint = pow(max(dot(flakeN, halfV), 0.0), 42.0);
-          float sparkle = step(0.84, r1) * glint * snowMask * distFade * uStyleAmount;
-          outgoingLight += vec3(1.15, 1.2, 1.35) * sparkle * 1.45;
+          float glint = pow(max(dot(flakeN, halfV), 0.0), 48.0);
+          float sparkle = step(0.86, r1) * glint * snowMask * distFade * uStyleAmount;
+          outgoingLight += vec3(0.95, 1.0, 1.15) * sparkle * 0.65;
         }
         #include <opaque_fragment>`,
       );
@@ -982,7 +985,7 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
       }
       const starGeo = new THREE.ExtrudeGeometry(shape, { depth: 0.3, bevelEnabled: true, bevelSize: 0.08, bevelThickness: 0.08, bevelSegments: 1 });
       starGeo.center();
-      const star = new THREE.Mesh(starGeo, new THREE.MeshStandardMaterial({ color: "#ffe066", emissive: "#ffbe26", emissiveIntensity: 1.55, roughness: 0.25, metalness: 0.35 }));
+      const star = new THREE.Mesh(starGeo, new THREE.MeshStandardMaterial({ color: "#ffe066", emissive: "#ffbe26", emissiveIntensity: 2.5, roughness: 0.25, metalness: 0.35 }));
       star.position.y = 11.5;
       center.add(star);
       const starGlow = glowSprite("#ffe082", 6.2, 0.72);
@@ -1055,7 +1058,7 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
       varying vec3 vColor;
       void main() {
         float k = 0.55 + 0.45 * sin(uTime * 2.4 + aPhase);
-        vColor = color * k;
+        vColor = color * k * 1.6;
         vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
         gl_PointSize = clamp(uSize * (uScale / max(0.5, -mvPosition.z)), 1.0, 64.0);
         gl_Position = projectionMatrix * mvPosition;
@@ -1084,7 +1087,7 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
   const windowMat = new THREE.MeshStandardMaterial({
     color: "#fff2bd",
     emissive: "#ffb940",
-    emissiveIntensity: 1.45,
+    emissiveIntensity: 2.1,
     roughness: 0.25,
   });
   const houseAngles = [0.45, 1.95, 3.55, 5.05];
@@ -1315,7 +1318,7 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
   const lampMat = new THREE.MeshStandardMaterial({
     color: "#fff4c8",
     emissive: "#ffc554",
-    emissiveIntensity: 1.75,
+    emissiveIntensity: 2.5,
     roughness: 0.2,
   });
   const lampPoolGeo = new THREE.PlaneGeometry(5.6, 5.6);
