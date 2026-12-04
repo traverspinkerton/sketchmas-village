@@ -119,6 +119,16 @@ export class Capture {
 
     this.video.playsInline = true;
     this.video.muted = true;
+    // [mobile] Ensure inline playback on iOS Safari and pause/resume camera across backgrounding.
+    this.video.autoplay = true;
+    this.video.setAttribute("playsinline", "");
+    this.video.setAttribute("webkit-playsinline", "");
+    document.addEventListener("visibilitychange", () => {
+      if (!this.isOpen || this.sheet.dataset.step !== "camera") return;
+      if (document.hidden) this.stopCamera();
+      else void this.startCamera();
+    });
+    // [/mobile]
 
     syncEyesToggle("eyes-toggle", this.reviewEyes);
     syncEyesToggle("batch-eyes-toggle", this.batchEyes);

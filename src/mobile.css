@@ -1,0 +1,940 @@
+/* ==========================================================================
+ * Sketch Village — Mobile, Tablet & Touch Responsive Polish (loaded after style.css)
+ * ========================================================================== */
+
+:root {
+  --safe-l: env(safe-area-inset-left, 0px);
+  --safe-r: env(safe-area-inset-right, 0px);
+  --vvh: 100dvh;
+  --kb-inset: 0px;
+}
+
+/* ---------- Touch, overscroll & callout hygiene ---------- */
+html,
+body {
+  height: 100dvh;
+  overscroll-behavior: none;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+#scene {
+  touch-action: none;
+  -webkit-touch-callout: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+button,
+a,
+summary,
+label,
+input[type="range"] {
+  touch-action: manipulation;
+}
+
+.welcome,
+.sheet-card,
+.panel,
+.batch-grid,
+.share-landing {
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.sheet-card,
+.batch-grid,
+.share-landing {
+  touch-action: pan-y;
+}
+
+/* Fix [hidden] being overridden by display:flex in style.css */
+.continue-bar[hidden],
+.camera-fallback-btn[hidden] {
+  display: none !important;
+}
+
+/* ---------- Prevent iOS Safari auto-zoom (inputs >= 16px) ---------- */
+input[type="text"],
+input[type="password"],
+input[type="search"],
+input[type="email"],
+input[type="color"],
+textarea,
+select,
+.hint-input,
+.batch-hint-input {
+  font-size: 16px;
+}
+
+.batch-hint-input {
+  min-height: 44px;
+  padding: 9px 11px;
+}
+
+/* ---------- Minimum 44x44px touch targets & readable text (>=12px) ---------- */
+.pill {
+  min-height: 44px;
+  height: 44px;
+}
+
+.pill.icon {
+  min-width: 44px;
+  width: 44px;
+}
+
+.close,
+.panel .close {
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+}
+
+.world-chip {
+  min-height: 44px;
+  margin: -10px 0 -10px -2px;
+  padding: 10px 4px 10px 2px;
+}
+
+.big-btn,
+.ghost-btn,
+.compact-btn,
+.mode-tab,
+.tool,
+.tool.small-tool,
+.weather-pill,
+.batch-retry-btn,
+.friends-list button {
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.tool,
+.tool.small-tool {
+  height: 44px;
+  padding: 0 14px;
+}
+
+.size {
+  width: 44px;
+  height: 44px;
+}
+
+.pw-wrap .hint-input {
+  padding-right: 76px;
+}
+
+.pw-toggle {
+  min-height: 44px;
+  min-width: 58px;
+  right: 2px;
+  padding: 0 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.link-btn {
+  min-height: 44px;
+  padding: 10px 14px;
+  margin-top: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.customize-box summary {
+  min-height: 44px;
+  padding: 4px 0;
+}
+
+.color-ctrl input[type="color"] {
+  height: 44px;
+}
+
+.color-reset {
+  width: 44px;
+  height: 44px;
+  background: transparent;
+  position: relative;
+}
+
+.color-reset::before {
+  content: "";
+  position: absolute;
+  inset: 9px;
+  border-radius: 50%;
+  background: #eef0f7;
+  z-index: -1;
+}
+
+.check-row {
+  min-height: 44px;
+}
+
+.slider input {
+  height: 44px;
+}
+
+/* Batch remove button: crisp visual badge inside a full 44x44px hit box */
+.batch-remove {
+  width: 44px;
+  height: 44px;
+  top: 0;
+  right: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.batch-remove::before {
+  content: "";
+  position: absolute;
+  inset: 8px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.95);
+  box-shadow: 0 2px 6px rgba(42, 44, 72, 0.18), inset 0 0 0 1.5px #e6e2f0;
+  z-index: -1;
+}
+
+.batch-edit-badge,
+.tag-name small,
+.lock-badge,
+.village-form .field span small {
+  font-size: 12px;
+}
+
+/* ---------- Safe-area insets (all four edges, notch & home indicator) ---------- */
+.hud-top {
+  top: calc(12px + var(--safe-t));
+  left: calc(14px + var(--safe-l));
+  right: calc(14px + var(--safe-r));
+}
+
+.jump {
+  right: calc(18px + var(--safe-r));
+  bottom: calc(22px + var(--safe-b));
+}
+
+.panel {
+  top: calc(74px + var(--safe-t));
+  right: calc(14px + var(--safe-r));
+  max-height: calc(var(--vvh) - 96px - var(--safe-t) - var(--safe-b));
+  z-index: 22;
+}
+
+.welcome {
+  padding: calc(16px + var(--safe-t)) calc(16px + var(--safe-r)) calc(16px + var(--safe-b)) calc(16px + var(--safe-l));
+}
+
+.sheet {
+  padding: calc(12px + var(--safe-t)) calc(12px + var(--safe-r)) calc(12px + var(--safe-b)) calc(12px + var(--safe-l));
+}
+
+.sheet-card {
+  max-height: calc(var(--vvh) - 24px - var(--safe-t) - var(--safe-b));
+}
+
+.share-landing {
+  padding: calc(14px + var(--safe-t)) calc(14px + var(--safe-r)) calc(14px + var(--safe-b)) calc(14px + var(--safe-l));
+}
+
+.toast {
+  max-width: calc(100vw - 28px - var(--safe-l) - var(--safe-r));
+}
+
+.hint {
+  white-space: normal;
+  text-align: center;
+  line-height: 1.28;
+  max-width: calc(100vw - 28px - var(--safe-l) - var(--safe-r));
+  bottom: calc(96px + var(--safe-b));
+}
+
+.batch-pill {
+  bottom: calc(146px + var(--safe-b));
+  max-width: calc(100vw - 28px - var(--safe-l) - var(--safe-r));
+  min-height: 44px;
+}
+
+.share-chip {
+  bottom: calc(146px + var(--safe-b));
+  max-width: calc(100vw - 28px - var(--safe-l) - var(--safe-r));
+}
+
+/* Keyboard open: leave extra scroll breathing room at the bottom of overlays */
+body.keyboard-open .welcome,
+body.keyboard-open .sheet,
+body.keyboard-open .panel {
+  padding-bottom: calc(24px + var(--kb-inset));
+}
+
+/* ---------- Virtual joystick polish ---------- */
+.joy {
+  width: 124px;
+  height: 124px;
+  margin: -62px 0 0 -62px;
+  background: rgba(255, 255, 255, 0.28);
+  border: 3px solid rgba(255, 255, 255, 0.85);
+  box-shadow: 0 6px 22px rgba(42, 44, 72, 0.22);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  z-index: 12;
+}
+
+#joy-knob {
+  width: 54px;
+  height: 54px;
+  margin: -27px;
+  will-change: transform;
+}
+
+/* ---------- Friends list: clean 2-row card layout so text never squeezes ---------- */
+.friends-list li {
+  flex-wrap: wrap;
+  padding: 10px;
+  gap: 8px 10px;
+}
+
+.friends-list .who {
+  flex: 1 1 160px;
+}
+
+.friends-list .who b {
+  font-size: 16px;
+  line-height: 1.2;
+}
+
+.friends-list .who small {
+  display: block;
+  font-size: 13px;
+  line-height: 1.25;
+}
+
+.friends-list button {
+  flex: 1 1 auto;
+  font-size: 14px;
+  padding: 0 12px;
+}
+
+/* ---------- Camera fallback button (native capture="environment") ---------- */
+.camera-fallback-btn {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  z-index: 2;
+  white-space: nowrap;
+  box-shadow: 0 5px 0 #1d5a40, 0 10px 20px rgba(0, 0, 0, 0.3);
+}
+
+.camera-msg {
+  padding: 20px 20px 68px;
+}
+
+/* ---------- WebGL context-lost recovery overlay ---------- */
+.webgl-lost-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(42, 44, 72, 0.58);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.22s ease;
+}
+
+.webgl-lost-overlay.show {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.webgl-lost-card {
+  width: min(360px, 100%);
+  padding: 26px 22px;
+  border-radius: 28px;
+  background: var(--cream);
+  border: 4px solid white;
+  text-align: center;
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.35);
+}
+
+.webgl-lost-icon {
+  font-size: 42px;
+  margin-bottom: 6px;
+}
+
+.webgl-lost-card h3 {
+  margin: 0 0 6px;
+  font-size: 22px;
+  color: var(--berry);
+}
+
+.webgl-lost-card p {
+  margin: 0 0 18px;
+  font-size: 15.5px;
+  color: var(--ink-soft);
+}
+
+/* ==========================================================================
+ * Phone Portrait & Narrow Screens (<= 560px)
+ * ========================================================================== */
+@media (max-width: 560px) {
+  .hud-top {
+    top: calc(10px + var(--safe-t));
+    left: calc(10px + var(--safe-l));
+    right: calc(10px + var(--safe-r));
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+  }
+
+  /* Full readable title on row 1, single tidy row of 44x44 pills right below */
+  .brand {
+    max-width: 100%;
+    flex: 1 1 200px;
+    padding: 6px 14px 6px 8px;
+  }
+
+  .brand h1 {
+    font-size: 16.5px;
+  }
+
+  .hud-actions {
+    flex-wrap: nowrap;
+    gap: 6px;
+    margin-left: auto;
+    justify-content: flex-end;
+  }
+
+  .pill {
+    height: 44px;
+    padding: 0 12px;
+    font-size: 14.5px;
+  }
+
+  .pill.icon {
+    width: 44px;
+    padding: 0;
+  }
+
+  /* Panels sit cleanly below the 2-row phone header with full width */
+  .panel {
+    top: calc(114px + var(--safe-t));
+    left: calc(10px + var(--safe-l));
+    right: calc(10px + var(--safe-r));
+    width: auto;
+    max-height: calc(var(--vvh) - 128px - var(--safe-t) - var(--safe-b));
+  }
+
+  .toast {
+    top: calc(114px + var(--safe-t));
+    font-size: 15px;
+    padding: 10px 16px;
+  }
+
+  /* Keep Add button and Jump button comfortably separated even at 360px */
+  .add-btn {
+    bottom: calc(16px + var(--safe-b));
+    padding: 13px 20px 13px 16px;
+    font-size: 17px;
+    gap: 8px;
+    white-space: nowrap;
+  }
+
+  .add-btn svg {
+    width: 24px;
+    height: 24px;
+  }
+
+  .jump {
+    right: calc(12px + var(--safe-r));
+    bottom: calc(16px + var(--safe-b));
+    width: 56px;
+    height: 56px;
+  }
+
+  .hint {
+    bottom: calc(82px + var(--safe-b));
+    font-size: 12.5px;
+    padding: 7px 14px;
+  }
+
+  .batch-pill {
+    bottom: calc(134px + var(--safe-b));
+    font-size: 13.5px;
+    padding: 8px 14px;
+  }
+
+  .share-chip {
+    bottom: calc(134px + var(--safe-b));
+    font-size: 15.5px;
+    padding: 0 18px 0 14px;
+  }
+
+  /* Capture & review sheets */
+  .sheet-card {
+    padding: 16px;
+    border-radius: 24px;
+  }
+
+  .sheet h3 {
+    font-size: 19px;
+    margin: 4px 48px 12px 2px;
+  }
+
+  .close {
+    top: 10px;
+    right: 10px;
+  }
+
+  .finder-wrap {
+    max-height: 46dvh;
+  }
+
+  .tools {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .size {
+    width: 44px;
+    height: 44px;
+  }
+
+  .step-review .row,
+  .step-batch .batch-actions {
+    margin: 12px -16px -16px;
+    padding: 12px 16px 16px;
+    bottom: -16px;
+  }
+
+  .step-review .row .big-btn,
+  .step-batch .batch-actions .big-btn {
+    flex: 1 1 100%;
+  }
+
+  .step-review .row .ghost-btn,
+  .step-batch .batch-actions .ghost-btn {
+    flex: 1 1 auto;
+  }
+
+  .invite canvas {
+    width: min(190px, 60vw) !important;
+    height: min(190px, 60vw) !important;
+  }
+
+  .share-grid {
+    gap: 6px;
+  }
+
+  .share-target {
+    min-height: 76px;
+    font-size: 12px;
+  }
+
+  .share-target i {
+    width: 40px;
+    height: 40px;
+  }
+}
+
+/* Extra-narrow phones (e.g. 360px): nudge Add button slightly left when Jump is shown */
+@media (max-width: 430px) and (pointer: coarse) {
+  .add-btn {
+    left: calc(50% - 30px);
+    padding: 12px 17px 12px 14px;
+    font-size: 16px;
+  }
+}
+
+/* ==========================================================================
+ * Small Landscape Phones (e.g. 844x390, max-height: 500px)
+ * ========================================================================== */
+@media (max-height: 500px) and (orientation: landscape) {
+  .hud-top {
+    top: calc(8px + var(--safe-t));
+    left: calc(12px + var(--safe-l));
+    right: calc(12px + var(--safe-r));
+    flex-wrap: nowrap;
+  }
+
+  .brand {
+    padding: 5px 12px 5px 8px;
+    max-width: calc(100vw - 320px);
+  }
+
+  .brand-mark {
+    width: 28px;
+    height: 28px;
+  }
+
+  .brand h1 {
+    font-size: 16px;
+  }
+
+  .add-btn {
+    bottom: calc(10px + var(--safe-b));
+    min-height: 46px;
+    padding: 11px 20px 11px 16px;
+    font-size: 16px;
+    box-shadow: 0 5px 0 #8f1c2e, 0 10px 20px rgba(143, 28, 46, 0.32);
+  }
+
+  .add-btn svg {
+    width: 22px;
+    height: 22px;
+  }
+
+  .jump {
+    right: calc(14px + var(--safe-r));
+    bottom: calc(10px + var(--safe-b));
+    width: 52px;
+    height: 52px;
+  }
+
+  .hint {
+    bottom: calc(64px + var(--safe-b));
+    font-size: 12.5px;
+    padding: 5px 14px;
+  }
+
+  .batch-pill {
+    top: calc(62px + var(--safe-t));
+    bottom: auto;
+    font-size: 13px;
+    padding: 7px 14px;
+  }
+
+  .share-chip {
+    bottom: calc(68px + var(--safe-b));
+    min-height: 44px;
+    font-size: 15px;
+  }
+
+  .toast {
+    top: calc(60px + var(--safe-t));
+    font-size: 15px;
+    padding: 8px 16px;
+  }
+
+  .panel {
+    top: calc(60px + var(--safe-t));
+    right: calc(12px + var(--safe-r));
+    width: min(380px, calc(100vw - 24px - var(--safe-l) - var(--safe-r)));
+    max-height: calc(var(--vvh) - 70px - var(--safe-t) - var(--safe-b));
+    padding: 12px 14px;
+  }
+
+  /* Welcome / Home / Unlock / Enter: compact so primary CTA stays visible */
+  .welcome {
+    align-items: flex-start;
+    padding: calc(10px + var(--safe-t)) calc(14px + var(--safe-r)) calc(10px + var(--safe-b)) calc(14px + var(--safe-l));
+  }
+
+  .welcome-card {
+    width: min(560px, 100%);
+    padding: 14px 20px 16px;
+    border-radius: 24px;
+  }
+
+  .snowglobe,
+  .snowglobe-sm,
+  .lock-emblem {
+    width: 52px;
+    height: 52px;
+    margin: 0 auto 2px;
+  }
+
+  .welcome-card h2 {
+    font-size: 22px;
+    margin: 2px 0;
+  }
+
+  .tagline {
+    font-size: 13.5px;
+    margin: 0 0 10px;
+  }
+
+  .steps {
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+    margin: 0 0 12px;
+  }
+
+  .steps li {
+    flex-direction: column;
+    text-align: center;
+    gap: 6px;
+    font-size: 13px;
+    padding: 8px;
+  }
+
+  .steps span {
+    width: 26px;
+    height: 26px;
+    font-size: 13px;
+  }
+
+  .welcome-card .big-btn {
+    padding: 11px 24px;
+    font-size: 16.5px;
+  }
+
+  /* Capture sheet: side-by-side layout in landscape */
+  .sheet {
+    padding: calc(8px + var(--safe-t)) calc(12px + var(--safe-r)) calc(8px + var(--safe-b)) calc(12px + var(--safe-l));
+  }
+
+  .sheet-card {
+    width: min(740px, 100%);
+    max-height: calc(var(--vvh) - 16px - var(--safe-t) - var(--safe-b));
+    padding: 12px 16px;
+    border-radius: 22px;
+  }
+
+  .sheet h3 {
+    font-size: 18px;
+    margin: 4px 48px 8px 2px;
+  }
+
+  .close {
+    top: 8px;
+    right: 8px;
+  }
+
+  .sheet[data-step="camera"] .step-camera {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    grid-template-rows: auto auto auto 1fr;
+    column-gap: 16px;
+    row-gap: 6px;
+    align-items: center;
+  }
+
+  .sheet[data-step="camera"] .step-camera h3 {
+    grid-column: 1 / -1;
+  }
+
+  .sheet[data-step="camera"] .finder-wrap {
+    grid-column: 1;
+    grid-row: 2 / span 4;
+    width: min(68dvh, 250px);
+    height: min(68dvh, 250px);
+    max-height: 68dvh;
+    margin: 0;
+  }
+
+  .sheet[data-step="camera"] .camera-tray,
+  .sheet[data-step="camera"] .row,
+  .sheet[data-step="camera"] .camera-mode-row,
+  .sheet[data-step="camera"] .tip {
+    grid-column: 2;
+    margin-top: 2px;
+  }
+
+  .sheet[data-step="camera"] .snap {
+    width: 64px;
+    height: 64px;
+  }
+
+  .sheet[data-step="camera"] .snap span {
+    width: 46px;
+    height: 46px;
+  }
+
+  .sheet[data-step="camera"] .tip {
+    font-size: 12.5px;
+    text-align: left;
+  }
+
+  /* Review & Eraser in landscape: 2 columns, no overlapping sticky footer */
+  .sheet[data-step="review"] .step-review {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    grid-template-rows: auto auto auto auto auto auto;
+    column-gap: 14px;
+    row-gap: 6px;
+    align-items: start;
+  }
+
+  .sheet[data-step="review"] .step-review h3 {
+    grid-column: 1 / -1;
+    grid-row: 1;
+  }
+
+  .sheet[data-step="review"] .step-review .split-bar {
+    grid-column: 1 / -1;
+  }
+
+  .sheet[data-step="review"] .cutout-wrap {
+    grid-column: 1;
+    grid-row: 2 / span 4;
+    height: min(56dvh, 215px);
+    padding: 10px;
+  }
+
+  .sheet[data-step="review"] #cutout-view {
+    max-height: calc(min(56dvh, 215px) - 20px);
+  }
+
+  .sheet[data-step="review"] .tools {
+    grid-column: 1;
+    grid-row: 6;
+    margin-top: 2px;
+  }
+
+  .sheet[data-step="review"] .review-msg {
+    grid-column: 2;
+    grid-row: 2;
+    min-height: 0;
+    margin: 0;
+    font-size: 13px;
+    text-align: left;
+  }
+
+  .sheet[data-step="review"] .slider {
+    grid-column: 2;
+    grid-row: 3;
+    margin: 0;
+  }
+
+  .sheet[data-step="review"] .fields {
+    grid-column: 2;
+    grid-row: 4;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+  }
+
+  .sheet[data-step="review"] .row {
+    grid-column: 2;
+    grid-row: 5 / span 2;
+    position: static;
+    margin: 4px 0 0;
+    padding: 0;
+    background: none;
+    justify-content: flex-start;
+    gap: 8px;
+  }
+
+  .sheet[data-step="review"] .big-btn {
+    font-size: 15.5px;
+    padding: 10px 18px;
+  }
+
+  /* Batch step in landscape */
+  .sheet[data-step="batch"] .batch-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    max-height: 44dvh;
+  }
+
+  .step-batch .batch-actions {
+    position: static;
+    margin: 8px 0 0;
+    padding: 0;
+    background: none;
+  }
+
+  /* Share sheet in landscape */
+  .share-sheet .sheet-card {
+    width: min(700px, 100%);
+  }
+
+  .share-preview {
+    max-height: 38dvh;
+    width: auto;
+    margin: 0 auto;
+  }
+
+  .share-native {
+    min-height: 46px;
+    margin-top: 8px;
+    font-size: 16px;
+    padding: 10px 20px;
+  }
+
+  .share-grid {
+    grid-template-columns: repeat(4, 1fr);
+    gap: 6px;
+    margin-top: 8px;
+  }
+
+  .share-target {
+    min-height: 62px;
+    padding: 6px 4px;
+    font-size: 12px;
+  }
+
+  .share-target i {
+    width: 34px;
+    height: 34px;
+  }
+
+  .share-target i svg {
+    width: 18px;
+    height: 18px;
+  }
+
+  /* Invite QR in landscape */
+  .invite canvas {
+    width: 140px !important;
+    height: 140px !important;
+    margin: 8px auto;
+  }
+
+  /* /s/ landing in landscape */
+  .share-landing {
+    align-items: flex-start;
+  }
+
+  .landing-card {
+    width: min(600px, 100%);
+    padding: 14px 18px 16px;
+    border-radius: 24px;
+  }
+
+  .landing-art {
+    max-width: 230px;
+    margin: 0 auto 4px;
+  }
+
+  .landing-card h2 {
+    font-size: 22px;
+    margin: 4px 0 2px;
+  }
+
+  .landing-sub {
+    font-size: 14.5px;
+  }
+
+  .landing-actions {
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+    margin-top: 10px;
+  }
+
+  .landing-actions .big-btn {
+    min-height: 48px;
+    font-size: 15px;
+    padding: 10px 14px;
+  }
+}
+
+/* ==========================================================================
+ * Tablets (768px – 1366px)
+ * ========================================================================== */
+@media (min-width: 561px) and (max-width: 1100px) {
+  .brand {
+    max-width: calc(100vw - 380px);
+  }
+
+  .panel {
+    width: min(390px, calc(100vw - 28px - var(--safe-l) - var(--safe-r)));
+  }
+}

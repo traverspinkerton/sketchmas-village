@@ -1,8 +1,10 @@
+import "./mobile.css"; // [mobile]
+import { enhanceMobileCamera, setupMobileViewport, setupWebGLContextRecovery } from "./mobile.ts"; // [mobile]
 import * as THREE from "three";
 import { CSS2DRenderer } from "three/examples/jsm/renderers/CSS2DRenderer.js";
 import { resolveTheme } from "./theme.ts";
 import { buildWorld, groundHeight, POND, WORLD_RADIUS } from "./world.ts";
-import { Controls, makePenguin, Player, waddle, angleLerp } from "./player.ts";
+import { Controls, makePenguin, Player, waddle, angleLerp, raycastGround } from "./player.ts";
 import { Creatures } from "./creatures.ts";
 import { Capture } from "./capture.ts";
 import {
@@ -92,6 +94,7 @@ function createSceneBase(theme: ReturnType<typeof resolveTheme>) {
 
   let currentTier: QualityTier = lowEnd ? "medium" : "high";
   let qualityLocked = false;
+  const qualityListeners = new Set<(tier: QualityTier) => void>(); // [mobile]
   const quality = {
     tier: currentTier as QualityTier,
     avgFrameMs: 16.67,
@@ -102,6 +105,10 @@ function createSceneBase(theme: ReturnType<typeof resolveTheme>) {
     setTier(tier: QualityTier) {
       qualityLocked = true;
       applyQuality(tier);
+    },
+    onChange(fn: (tier: QualityTier) => void) {
+      qualityListeners.add(fn);
+      return () => qualityListeners.delete(fn);
     },
   };
 
@@ -138,9 +145,11 @@ function createSceneBase(theme: ReturnType<typeof resolveTheme>) {
     quality.shadows = spec.shadows;
     quality.shadowMapSize = spec.shadows ? spec.shadowMapSize : 0;
     quality.particleRatio = spec.particleRatio;
+    for (const fn of qualityListeners) fn(tier); // [mobile]
   }
 
   window.addEventListener("resize", resize);
+  setupMobileViewport(resize); // [mobile]
   applyQuality(currentTier);
 
   // Adaptive quality: step down when frames stay slow, back up when they stay fast.
@@ -187,15 +196,16 @@ function createSceneBase(theme: ReturnType<typeof resolveTheme>) {
     lastFrameNow = now;
   }
 
-  /** Runs `step` every animation frame, pausing while the tab is hidden, then renders. */
+  /** Runs `step` every animation frame, pausing while the tab is hidden or WebGL context is lost, then renders. */
   function runLoop(step: (dt: number, t: number, now: number) => void, shouldRenderLabels: () => boolean = () => true) {
     const timer = new THREE.Timer();
     timer.connect(document);
     let rafId = 0;
     let labelsHadAny = false;
+    let contextLost = false; // [mobile]
     function frame(now = performance.now()) {
       rafId = 0;
-      if (document.hidden) return;
+      if (document.hidden || contextLost) return;
       rafId = requestAnimationFrame(frame);
       sampleFrameTime(now);
       timer.update();
@@ -212,18 +222,36 @@ function createSceneBase(theme: ReturnType<typeof resolveTheme>) {
       if (wantLabels || labelsHadAny) labels.render(scene, camera);
       labelsHadAny = wantLabels;
     }
+    const pauseLoop = () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = 0;
+    };
+    const resumeLoop = () => {
+      if (document.hidden || contextLost) return;
+      timer.reset();
+      lastFrameNow = 0;
+      sampleMs = 0;
+      sampleFrames = 0;
+      if (!rafId) rafId = requestAnimationFrame(frame);
+    };
     document.addEventListener("visibilitychange", () => {
-      if (document.hidden) {
-        if (rafId) cancelAnimationFrame(rafId);
-        rafId = 0;
-      } else {
-        timer.reset();
-        lastFrameNow = 0;
-        sampleMs = 0;
-        sampleFrames = 0;
-        if (!rafId) rafId = requestAnimationFrame(frame);
-      }
+      if (document.hidden) pauseLoop();
+      else resumeLoop();
     });
+    // [mobile] WebGL context loss/restore handling
+    setupWebGLContextRecovery(canvas, {
+      onLost: () => {
+        contextLost = true;
+        pauseLoop();
+        controls.reset();
+      },
+      onRestored: () => {
+        contextLost = false;
+        applyQuality(currentTier);
+        resumeLoop();
+      },
+    });
+    // [/mobile]
     if (!document.hidden) rafId = requestAnimationFrame(frame);
   }
 
@@ -328,10 +356,17 @@ async function bootVillage(world: string) {
   // ---------------------------------------------------------------------------
   // Creations
 
-  const creatures = new Creatures(scene, world, env.colliders, () => {
-    // [kids] Friendly chime when the penguin walks up to a friend
-    pop();
-  });
+  const creatures = new Creatures(
+    scene,
+    world,
+    env.colliders,
+    () => {
+      // [kids] Friendly chime when the penguin walks up to a friend
+      pop();
+    },
+    quality.tier,
+  );
+  quality.onChange((tier) => creatures.setQualityTier(tier)); // [mobile]
 
   const creationsById = new Map<string, Creation>();
   function addCreation(c: Creation, celebrate: boolean, image?: HTMLCanvasElement) {
@@ -388,6 +423,7 @@ async function bootVillage(world: string) {
     getWorldCount: () => creationsById.size,
     onToast: (html, ms) => toast(html, ms),
   });
+  enhanceMobileCamera(capture); // [mobile]
   $("add").onclick = () => {
     pop();
     capture.open();
@@ -545,7 +581,16 @@ async function bootVillage(world: string) {
     raycaster.setFromCamera(ndc, camera);
     const hit = raycaster.intersectObjects(creatures.meshes(), false)[0];
     const id = hit?.object.userData.creationId as string | undefined;
-    if (!id) return;
+    if (!id) {
+      // [mobile] Kid-friendly tap-to-walk on touch screens when tapping the ground.
+      if (e.pointerType === "touch") {
+        const pt = raycastGround(raycaster.ray);
+        if (pt) player.setWalkTarget(pt.x, pt.z);
+      }
+      // [/mobile]
+      return;
+    }
+    player.clearWalkTarget(); // [mobile]
     creatures.react(id);
     sparkle();
     const c = creationsById.get(id);

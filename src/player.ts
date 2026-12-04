@@ -167,6 +167,39 @@ export function angleLerp(a: number, b: number, k: number) {
   return a + d * k;
 }
 
+/** Intersects a camera ray with the village terrain heightfield for tap-to-walk. */
+export function raycastGround(ray: THREE.Ray, maxDist = 55): { x: number; z: number } | null {
+  if (ray.direction.y >= -0.02) return null;
+  let prevT = 0.5;
+  let prevDiff = ray.origin.y + ray.direction.y * prevT - groundHeight(ray.origin.x + ray.direction.x * prevT, ray.origin.z + ray.direction.z * prevT);
+  const step = 1.25;
+  for (let t = step; t <= maxDist; t += step) {
+    const x = ray.origin.x + ray.direction.x * t;
+    const y = ray.origin.y + ray.direction.y * t;
+    const z = ray.origin.z + ray.direction.z * t;
+    const diff = y - groundHeight(x, z);
+    if (diff <= 0 && prevDiff > 0) {
+      let lo = prevT, hi = t;
+      for (let i = 0; i < 6; i++) {
+        const mid = (lo + hi) * 0.5;
+        const mx = ray.origin.x + ray.direction.x * mid;
+        const my = ray.origin.y + ray.direction.y * mid;
+        const mz = ray.origin.z + ray.direction.z * mid;
+        if (my - groundHeight(mx, mz) > 0) lo = mid;
+        else hi = mid;
+      }
+      const hitT = (lo + hi) * 0.5;
+      const hx = ray.origin.x + ray.direction.x * hitT;
+      const hz = ray.origin.z + ray.direction.z * hitT;
+      if (hx * hx + hz * hz > (WORLD_RADIUS + 4) * (WORLD_RADIUS + 4)) return null;
+      return { x: hx, z: hz };
+    }
+    prevT = t;
+    prevDiff = diff;
+  }
+  return null;
+}
+
 export class Controls {
   keys = new Set<string>();
   joy = { x: 0, y: 0, active: false };
@@ -174,16 +207,23 @@ export class Controls {
   pitch = 0.32;
   distance = 8;
   jumpRequested = false;
-  private dragging: { id: number; x: number; y: number } | null = null;
+  private dragging: { id: number; x: number; y: number; startX: number; startY: number } | null = null;
   private joyId: number | null = null;
   private joyOrigin = { x: 0, y: 0 };
-  private pinch: { d: number } | null = null;
-  private touches = new Map<number, { x: number; y: number }>();
+  private joyMoved = false;
+  private pinch: { idA: number; idB: number; d: number } | null = null;
+  private touches = new Map<number, { x: number; y: number; startX: number; startY: number; moved: boolean }>();
   private _intent = { x: 0, y: 0, run: false };
-  /** Set when the pointer moved enough that a release shouldn't count as a tap. */
+  /** Set when the last released pointer moved enough that release shouldn't count as a tap. */
   dragged = false;
+  /** Per-pointer tap threshold (CSS px) before a press becomes a drag/joystick move. */
+  private static readonly TAP_SLOP = 9;
+  /** Max joystick travel radius (CSS px) and inner dead-zone fraction. */
+  private static readonly JOY_MAX = 50;
+  private static readonly JOY_DEAD = 0.16;
 
   constructor(private el: HTMLElement, private joyEl: HTMLElement, private joyKnob: HTMLElement) {
+    el.style.touchAction = "none";
     window.addEventListener("keydown", (e) => {
       if ((e.target as HTMLElement)?.closest?.("input,textarea,dialog[open]")) return;
       this.keys.add(e.key.toLowerCase());
@@ -193,7 +233,10 @@ export class Controls {
       }
     });
     window.addEventListener("keyup", (e) => this.keys.delete(e.key.toLowerCase()));
-    window.addEventListener("blur", () => this.keys.clear());
+    window.addEventListener("blur", () => this.reset());
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) this.reset();
+    });
     el.addEventListener("pointerdown", (e) => this.down(e), { passive: true });
     window.addEventListener("pointermove", (e) => this.move(e), { passive: true });
     window.addEventListener("pointerup", (e) => this.up(e), { passive: true });
@@ -203,36 +246,71 @@ export class Controls {
       e.preventDefault();
     }, { passive: false });
     el.addEventListener("contextmenu", (e) => e.preventDefault());
+    // Prevent Safari iOS gesture pinch-zoom on the 3D canvas.
+    el.addEventListener("gesturestart", (e) => e.preventDefault(), { passive: false } as AddEventListenerOptions);
+    el.addEventListener("gesturechange", (e) => e.preventDefault(), { passive: false } as AddEventListenerOptions);
   }
 
-  private pinchDist(): number {
-    let ax = 0, ay = 0, bx = 0, by = 0, idx = 0;
-    for (const pt of this.touches.values()) {
-      if (idx === 0) { ax = pt.x; ay = pt.y; }
-      else { bx = pt.x; by = pt.y; break; }
-      idx++;
-    }
-    return Math.hypot(ax - bx, ay - by);
+  /** Clears all active keys, touches, joystick, and drag states (e.g. on blur/background/orientation). */
+  reset() {
+    this.keys.clear();
+    this.touches.clear();
+    this.dragging = null;
+    this.pinch = null;
+    this.joyId = null;
+    this.joyMoved = false;
+    this.joy.x = 0;
+    this.joy.y = 0;
+    this.joy.active = false;
+    this.joyKnob.style.transform = "";
+    this.joyEl.classList.remove("on");
+  }
+
+  private pairDist(idA: number, idB: number): number {
+    const a = this.touches.get(idA);
+    const b = this.touches.get(idB);
+    if (!a || !b) return 0;
+    return Math.hypot(a.x - b.x, a.y - b.y);
+  }
+
+  private clampJoyOrigin(x: number, y: number): { x: number; y: number } {
+    const margin = 68;
+    return {
+      x: Math.max(margin, Math.min(window.innerWidth - margin, x)),
+      y: Math.max(margin, Math.min(window.innerHeight - margin, y)),
+    };
   }
 
   private down(e: PointerEvent) {
     this.dragged = false;
-    this.touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (this.touches.size === 2) {
-      this.pinch = { d: this.pinchDist() };
-    }
-    // Touch on the left third starts the joystick.
-    if (e.pointerType === "touch" && e.clientX < window.innerWidth * 0.42 && this.joyId === null) {
+    this.touches.set(e.pointerId, { x: e.clientX, y: e.clientY, startX: e.clientX, startY: e.clientY, moved: false });
+
+    // Touch on the left zone prepares the floating virtual joystick (appears once thumb moves past tap slop
+    // so tapping characters or ground on the left side never flashes the joystick).
+    const leftCutoff = window.innerWidth * 0.44;
+    if (e.pointerType === "touch" && e.clientX < leftCutoff && this.joyId === null && !this.pinch) {
       this.joyId = e.pointerId;
-      this.joyOrigin.x = e.clientX;
-      this.joyOrigin.y = e.clientY;
-      this.joy.active = true;
-      this.joyEl.style.left = `${e.clientX}px`;
-      this.joyEl.style.top = `${e.clientY}px`;
-      this.joyEl.classList.add("on");
+      this.joyMoved = false;
+      this.joyOrigin = this.clampJoyOrigin(e.clientX, e.clientY);
       return;
     }
-    if (!this.dragging) this.dragging = { id: e.pointerId, x: e.clientX, y: e.clientY };
+
+    // Pinch-to-zoom ONLY when two non-joystick touches are active (never hijacks multi-touch walk + look!).
+    if (e.pointerType === "touch" && this.joyId === null && this.touches.size === 2) {
+      const ids = [...this.touches.keys()];
+      const d = this.pairDist(ids[0]!, ids[1]!);
+      if (d > 10) {
+        this.pinch = { idA: ids[0]!, idB: ids[1]!, d };
+        this.dragging = null;
+        this.dragged = true;
+        for (const t of this.touches.values()) t.moved = true;
+        return;
+      }
+    }
+
+    if (!this.dragging) {
+      this.dragging = { id: e.pointerId, x: e.clientX, y: e.clientY, startX: e.clientX, startY: e.clientY };
+    }
   }
 
   private move(e: PointerEvent) {
@@ -240,39 +318,83 @@ export class Controls {
     if (existing) {
       existing.x = e.clientX;
       existing.y = e.clientY;
+      if (!existing.moved && Math.hypot(e.clientX - existing.startX, e.clientY - existing.startY) > Controls.TAP_SLOP) {
+        existing.moved = true;
+      }
     }
-    if (this.pinch && this.touches.size === 2) {
-      const d = this.pinchDist();
-      if (d > 1) {
+
+    // Two-finger pinch zoom (only when joystick is not active)
+    if (this.pinch && (e.pointerId === this.pinch.idA || e.pointerId === this.pinch.idB)) {
+      const d = this.pairDist(this.pinch.idA, this.pinch.idB);
+      if (d > 10) {
         this.distance = Math.min(16, Math.max(3.5, this.distance * (this.pinch.d / d)));
         this.pinch.d = d;
       }
+      this.dragged = true;
       return;
     }
+
+    // Left-thumb floating joystick
     if (e.pointerId === this.joyId) {
-      const dx = e.clientX - this.joyOrigin.x, dy = e.clientY - this.joyOrigin.y;
-      const len = Math.hypot(dx, dy), max = 46;
-      const k = len > max ? max / len : 1;
-      this.joy.x = (dx * k) / max;
-      this.joy.y = (dy * k) / max;
-      this.joyKnob.style.transform = `translate(${dx * k}px, ${dy * k}px)`;
+      const dx = e.clientX - this.joyOrigin.x;
+      const dy = e.clientY - this.joyOrigin.y;
+      const len = Math.hypot(dx, dy);
+      if (!this.joyMoved) {
+        if (len < Controls.TAP_SLOP) return;
+        this.joyMoved = true;
+        this.joy.active = true;
+        this.joyEl.style.left = `${this.joyOrigin.x}px`;
+        this.joyEl.style.top = `${this.joyOrigin.y}px`;
+        this.joyEl.classList.add("on");
+      }
+      const max = Controls.JOY_MAX;
+      const clamped = Math.min(len, max);
+      const nx = len > 1e-4 ? dx / len : 0;
+      const ny = len > 1e-4 ? dy / len : 0;
+      const rawMag = clamped / max;
+      // Smooth radial dead-zone with gentle low-speed precision curve for small thumbs.
+      const dead = Controls.JOY_DEAD;
+      const mag = rawMag <= dead ? 0 : Math.min(1, (rawMag - dead) / (1 - dead));
+      const curved = mag * (0.45 + 0.55 * mag);
+      this.joy.x = nx * curved;
+      this.joy.y = ny * curved;
+      this.joyKnob.style.transform = `translate3d(${nx * clamped}px, ${ny * clamped}px, 0)`;
       return;
     }
+
+    // Right-thumb / mouse look-drag (works simultaneously with left-thumb joystick!)
     if (this.dragging && e.pointerId === this.dragging.id) {
-      const dx = e.clientX - this.dragging.x, dy = e.clientY - this.dragging.y;
-      if (Math.abs(dx) + Math.abs(dy) > 4) this.dragged = true;
-      this.yaw -= dx * 0.0065;
-      this.pitch = Math.min(1.2, Math.max(0.05, this.pitch + dy * 0.004));
+      const dx = e.clientX - this.dragging.x;
+      const dy = e.clientY - this.dragging.y;
+      if (Math.hypot(e.clientX - this.dragging.startX, e.clientY - this.dragging.startY) > Controls.TAP_SLOP) {
+        this.dragged = true;
+      }
+      const sens = e.pointerType === "touch" ? 0.0072 : 0.0065;
+      this.yaw -= dx * sens;
+      this.pitch = Math.min(1.2, Math.max(0.05, this.pitch + dy * 0.0042));
       this.dragging.x = e.clientX;
       this.dragging.y = e.clientY;
     }
   }
 
   private up(e: PointerEvent) {
+    const info = this.touches.get(e.pointerId);
+    // Expose whether THIS released pointer moved so canvas pointerup knows if it was a clean tap.
+    this.dragged = Boolean(info?.moved || (e.pointerId === this.joyId && this.joyMoved) || this.pinch !== null);
     this.touches.delete(e.pointerId);
-    if (this.touches.size < 2) this.pinch = null;
+
+    if (this.pinch && (e.pointerId === this.pinch.idA || e.pointerId === this.pinch.idB)) {
+      this.pinch = null;
+      // Re-anchor remaining finger so camera doesn't jump if one finger lifts after pinch.
+      const [remId, remPt] = this.touches.entries().next().value ?? [];
+      if (remId !== undefined && remPt && remId !== this.joyId) {
+        this.dragging = { id: remId, x: remPt.x, y: remPt.y, startX: remPt.startX, startY: remPt.startY };
+      }
+    }
+
     if (e.pointerId === this.joyId) {
       this.joyId = null;
+      this.joyMoved = false;
       this.joy.x = 0;
       this.joy.y = 0;
       this.joy.active = false;
@@ -312,6 +434,11 @@ export class Player {
   private vy = 0;
   private airborne = false;
 
+  // Tap-to-walk target + ground indicator ring for touch devices
+  private walkTarget: THREE.Vector3 | null = null;
+  private walkStuckTime = 0;
+  private walkMarker: THREE.Mesh;
+
   // Reusable per-frame scratch state (zero allocations in update)
   private _look = new THREE.Vector3();
   private _dir = new THREE.Vector3();
@@ -329,6 +456,40 @@ export class Player {
   constructor(scene: THREE.Scene, theme: Theme, scarf: string) {
     this.penguin = makePenguin(theme, scarf);
     scene.add(this.penguin.root);
+
+    const ringGeo = new THREE.RingGeometry(0.32, 0.52, 24);
+    ringGeo.rotateX(-Math.PI / 2);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: theme.accents[0] ?? "#ffd54a",
+      transparent: true,
+      opacity: 0.78,
+      depthWrite: false,
+    });
+    this.walkMarker = new THREE.Mesh(ringGeo, ringMat);
+    this.walkMarker.visible = false;
+    scene.add(this.walkMarker);
+  }
+
+  /** Walk smoothly to a tapped ground point (cancelled automatically on manual joystick/key input). */
+  setWalkTarget(x: number, z: number) {
+    const r = Math.hypot(x, z);
+    const maxR = WORLD_RADIUS - 1;
+    if (r > maxR) {
+      x = (x / r) * maxR;
+      z = (z / r) * maxR;
+    }
+    const y = groundHeight(x, z);
+    if (!this.walkTarget) this.walkTarget = new THREE.Vector3();
+    this.walkTarget.set(x, y, z);
+    this.walkStuckTime = 0;
+    this.walkMarker.position.set(x, y + 0.06, z);
+    this.walkMarker.visible = true;
+  }
+
+  clearWalkTarget() {
+    this.walkTarget = null;
+    this.walkStuckTime = 0;
+    this.walkMarker.visible = false;
   }
 
   /** Something worth looking at for a moment (e.g. a drawing that just arrived). */
@@ -343,13 +504,35 @@ export class Player {
       ix = intent.x;
       iy = intent.y;
       run = intent.run;
+      if (ix * ix + iy * iy > 0.0025) {
+        this.clearWalkTarget();
+      }
+    } else if (this.walkTarget) {
+      this.clearWalkTarget();
     }
     const max = run ? 7.5 : 4.6;
     const sinY = Math.sin(controls.yaw), cosY = Math.cos(controls.yaw);
     const fwdX = -sinY, fwdZ = -cosY;
     const rightX = -fwdZ, rightZ = fwdX;
-    const targetX = (fwdX * iy + rightX * ix) * max;
-    const targetZ = (fwdZ * iy + rightZ * ix) * max;
+    let targetX = (fwdX * iy + rightX * ix) * max;
+    let targetZ = (fwdZ * iy + rightZ * ix) * max;
+
+    if (allowInput && this.walkTarget) {
+      const dx = this.walkTarget.x - this.pos.x;
+      const dz = this.walkTarget.z - this.pos.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist < 0.65) {
+        this.clearWalkTarget();
+      } else {
+        const sp = Math.min(max, Math.max(2.2, dist * 2.2));
+        targetX = (dx / dist) * sp;
+        targetZ = (dz / dist) * sp;
+        const pulse = 0.85 + Math.sin(t * 7) * 0.18;
+        this.walkMarker.scale.setScalar(pulse);
+      }
+    }
+
+    const prevX = this.pos.x, prevZ = this.pos.z;
     const blend = Math.min(1, dt * 10);
     this.vel.x += (targetX - this.vel.x) * blend;
     this.vel.z += (targetZ - this.vel.z) * blend;
@@ -375,6 +558,17 @@ export class Player {
       const s = WORLD_RADIUS / Math.sqrt(r2);
       this.pos.x *= s;
       this.pos.z *= s;
+    }
+
+    // Cancel tap-to-walk if blocked against a prop for > 0.6s.
+    if (this.walkTarget) {
+      const movedDist = Math.hypot(this.pos.x - prevX, this.pos.z - prevZ);
+      if (movedDist < dt * 0.6) {
+        this.walkStuckTime += dt;
+        if (this.walkStuckTime > 0.6) this.clearWalkTarget();
+      } else {
+        this.walkStuckTime = 0;
+      }
     }
 
     const floor = groundHeight(this.pos.x, this.pos.z);
