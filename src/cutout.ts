@@ -29,17 +29,18 @@ export interface Cutout {
   crop: { x: number; y: number; w: number; h: number };
 }
 
-const MAX_ANALYSIS = 560;
+const MAX_ANALYSIS = 640;
 
-/** Draws any image source into an ImageData no larger than MAX_ANALYSIS. */
+/** Draws any image source into an ImageData no larger than maxSize (default MAX_ANALYSIS). */
 export function toImageData(
   src: CanvasImageSource,
   sw: number,
   sh: number,
   crop?: { x: number; y: number; w: number; h: number },
+  maxSize = MAX_ANALYSIS,
 ): ImageData {
   const c = crop ?? { x: 0, y: 0, w: sw, h: sh };
-  const scale = Math.min(1, MAX_ANALYSIS / Math.max(c.w, c.h));
+  const scale = Math.min(1, maxSize / Math.max(c.w, c.h));
   const w = Math.max(1, Math.round(c.w * scale));
   const h = Math.max(1, Math.round(c.h * scale));
   const canvas = document.createElement("canvas");
@@ -49,6 +50,38 @@ export function toImageData(
   ctx.imageSmoothingQuality = "high";
   ctx.drawImage(src, c.x, c.y, c.w, c.h, 0, 0, w, h);
   return ctx.getImageData(0, 0, w, h);
+}
+
+/**
+ * Decodes an image file/blob and immediately downscales it for analysis,
+ * releasing the full-resolution decoded bitmap right away so phones don't
+ * run out of memory on multi-photo batches.
+ */
+export async function loadImageForAnalysis(file: Blob, maxSize = MAX_ANALYSIS): Promise<ImageData> {
+  if (typeof createImageBitmap === "function") {
+    try {
+      const bmp = await createImageBitmap(file, { imageOrientation: "from-image" } as ImageBitmapOptions);
+      try {
+        return toImageData(bmp, bmp.width, bmp.height, undefined, maxSize);
+      } finally {
+        bmp.close();
+      }
+    } catch {
+      // Fall back to HTMLImageElement below (e.g. formats createImageBitmap rejects).
+    }
+  }
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("Could not decode image"));
+      el.src = url;
+    });
+    return toImageData(img, img.naturalWidth || img.width, img.naturalHeight || img.height, undefined, maxSize);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -302,7 +335,7 @@ function fillEnclosed(mask: Uint8Array, w: number, h: number): Uint8Array {
   return obj;
 }
 
-function keepMainComponents(obj: Uint8Array, w: number, h: number): { mask: Uint8Array; largest: number } {
+function keepMainComponents(obj: Uint8Array, w: number, h: number, minRelative = 0.08): { mask: Uint8Array; largest: number } {
   const label = new Int32Array(w * h).fill(-1);
   const sizes: number[] = [];
   const stack: number[] = [];
@@ -327,10 +360,463 @@ function keepMainComponents(obj: Uint8Array, w: number, h: number): { mask: Uint
     sizes.push(size);
   }
   const largest = sizes.length ? Math.max(...sizes) : 0;
-  const minKeep = Math.max(largest * 0.08, w * h * 0.002);
+  const minKeep = Math.max(largest * minRelative, w * h * 0.002);
   const mask = new Uint8Array(w * h);
   for (let i = 0; i < w * h; i++) if (label[i]! >= 0 && sizes[label[i]!]! >= minKeep) mask[i] = 1;
   return { mask, largest };
+}
+
+/** Builds the closed, speck-filtered, enclosed-filled binary drawing mask. */
+export function buildFilledMask(
+  a: Analysis,
+  threshold: number,
+  erased?: Uint8Array,
+  excluded?: Uint8Array,
+): Uint8Array {
+  const { w, h, ink } = a;
+  const n = w * h;
+  let mask: Uint8Array = new Uint8Array(n);
+  for (let i = 0; i < n; i++) mask[i] = ink[i]! > threshold && !erased?.[i] && !excluded?.[i] ? 1 : 0;
+
+  const r = Math.max(1, Math.round(Math.min(w, h) / 180));
+  mask = morph(morph(mask, w, h, r, true), w, h, r, false); // close small gaps in outlines
+  mask = morph(morph(mask, w, h, 1, false), w, h, 1, true); // open: drop specks
+  if (erased || excluded) {
+    for (let i = 0; i < n; i++) if (erased?.[i] || excluded?.[i]) mask[i] = 0;
+  }
+  const filled = fillEnclosed(mask, w, h);
+  // Erasing or excluding inside a closed outline should still remove it.
+  if (erased || excluded) {
+    for (let i = 0; i < n; i++) if (erased?.[i] || excluded?.[i]) filled[i] = 0;
+  }
+  return filled;
+}
+
+// ---------------------------------------------------------------------------
+// Multi-drawing component detection & splitting
+
+export interface MaskComponent {
+  /** Tight bounding box in source mask coordinates. */
+  bbox: { x: number; y: number; w: number; h: number };
+  /** Padded crop box clamped to [0, w) x [0, h). */
+  crop: { x: number; y: number; w: number; h: number };
+  /** Number of foreground pixels belonging to this component. */
+  area: number;
+  /** Binary mask (1 = this component) of size crop.w * crop.h. */
+  mask: Uint8Array;
+  /** Binary mask (1 = sibling drawings/specks inside this crop, dilated slightly). */
+  excluded: Uint8Array;
+}
+
+export interface SplitOptions {
+  /** Minimum area as a fraction of total pixels (default 0.003). */
+  minAreaFrac?: number;
+  /** Minimum area as a fraction of the largest detected component (default 0.05). */
+  minRelativeFrac?: number;
+  /** Max Chebyshev pixel gap to merge any two components (default ~2.5% of shorter side). */
+  mergeDist?: number;
+  /** Max Chebyshev pixel gap to attach a small detached part to its closest drawing (default ~4.8% of shorter side). */
+  smallAttachDist?: number;
+  /** Maximum drawings to return from one page (default 16). */
+  maxComponents?: number;
+}
+
+export interface SplitDrawing {
+  analysis: Analysis;
+  excluded: Uint8Array;
+  bbox: { x: number; y: number; w: number; h: number };
+  crop: { x: number; y: number; w: number; h: number };
+  area: number;
+}
+
+/**
+ * Detects separate drawings in a binary foreground mask:
+ *  - labels 8-connected components and drops micro-noise specks
+ *  - merges components that are very close together (or enclosed inside another's bbox)
+ *  - attaches small detached parts (e.g. a balloon string or floating hat) to their single closest drawing
+ *  - filters out remaining tiny stray specks
+ *  - sorts in reading order (top-to-bottom rows, left-to-right) and crops each with padding
+ */
+export function splitMaskComponents(
+  filled: Uint8Array,
+  w: number,
+  h: number,
+  opts?: SplitOptions,
+): MaskComponent[] {
+  const n = w * h;
+  if (n === 0) return [];
+  const label = new Int32Array(n).fill(-1);
+  const compArea: number[] = [];
+  const compMinX: number[] = [];
+  const compMinY: number[] = [];
+  const compMaxX: number[] = [];
+  const compMaxY: number[] = [];
+  const stack: number[] = [];
+
+  // 1. 8-connected component labeling
+  for (let start = 0; start < n; start++) {
+    if (!filled[start] || label[start] !== -1) continue;
+    const id = compArea.length;
+    let area = 0;
+    let minX = w, minY = h, maxX = -1, maxY = -1;
+    label[start] = id;
+    stack.push(start);
+    while (stack.length) {
+      const i = stack.pop()!;
+      area++;
+      const x = i % w, y = (i - x) / w;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+      for (let dy = -1; dy <= 1; dy++) {
+        const yy = y + dy;
+        if (yy < 0 || yy >= h) continue;
+        const row = yy * w;
+        for (let dx = -1; dx <= 1; dx++) {
+          if (dx === 0 && dy === 0) continue;
+          const xx = x + dx;
+          if (xx < 0 || xx >= w) continue;
+          const j = row + xx;
+          if (filled[j] && label[j] === -1) {
+            label[j] = id;
+            stack.push(j);
+          }
+        }
+      }
+    }
+    compArea.push(area);
+    compMinX.push(minX);
+    compMinY.push(minY);
+    compMaxX.push(maxX);
+    compMaxY.push(maxY);
+  }
+
+  const K = compArea.length;
+  if (K === 0) return [];
+
+  // 2. Drop tiny micro-noise before distance propagation
+  const microMin = Math.max(4, Math.round(n * 0.00008));
+  const alive = new Uint8Array(K);
+  let aliveCount = 0;
+  for (let id = 0; id < K; id++) {
+    if (compArea[id]! >= microMin) {
+      alive[id] = 1;
+      aliveCount++;
+    }
+  }
+  if (aliveCount === 0) return [];
+
+  // Union-Find over component ids 0..K-1
+  const parent = new Int32Array(K);
+  for (let i = 0; i < K; i++) parent[i] = i;
+  const find = (x: number): number => {
+    let r = x;
+    while (parent[r]! !== r) r = parent[r]!;
+    while (parent[x]! !== r) {
+      const next = parent[x]!;
+      parent[x] = r;
+      x = next;
+    }
+    return r;
+  };
+  const union = (a: number, b: number) => {
+    const ra = find(a), rb = find(b);
+    if (ra !== rb) parent[rb] = ra;
+  };
+
+  // 3. Multi-source BFS (8-connected / Chebyshev distance) to find nearby component pairs
+  const dim = Math.min(w, h);
+  const baseMergeDist = opts?.mergeDist ?? Math.max(4, Math.round(dim * 0.025));
+  const smallAttachDist = opts?.smallAttachDist ?? Math.max(baseMergeDist + 4, Math.round(dim * 0.048));
+  const maxExpand = Math.ceil(smallAttachDist / 2);
+
+  if (aliveCount > 1 && maxExpand > 0) {
+    const owner = new Int32Array(n).fill(-1);
+    const dist = new Int16Array(n);
+    const queue = new Int32Array(n);
+    let qHead = 0, qTail = 0;
+    for (let i = 0; i < n; i++) {
+      const id = label[i]!;
+      if (id >= 0 && alive[id]) {
+        owner[i] = id;
+        dist[i] = 0;
+        queue[qTail++] = i;
+      }
+    }
+
+    const pairDist = new Map<number, number>();
+    const recordPair = (a: number, b: number, d: number) => {
+      const lo = a < b ? a : b;
+      const hi = a < b ? b : a;
+      const key = lo * K + hi;
+      const prev = pairDist.get(key);
+      if (prev === undefined || d < prev) pairDist.set(key, d);
+    };
+
+    while (qHead < qTail) {
+      const u = queue[qHead++]!;
+      const oa = owner[u]!;
+      const du = dist[u]!;
+      const ux = u % w, uy = (u - ux) / w;
+      for (let dy = -1; dy <= 1; dy++) {
+        const yy = uy + dy;
+        if (yy < 0 || yy >= h) continue;
+        const row = yy * w;
+        for (let dx = -1; dx <= 1; dx++) {
+          if (dx === 0 && dy === 0) continue;
+          const xx = ux + dx;
+          if (xx < 0 || xx >= w) continue;
+          const v = row + xx;
+          const ob = owner[v]!;
+          if (ob === -1) {
+            if (du < maxExpand) {
+              owner[v] = oa;
+              dist[v] = du + 1;
+              queue[qTail++] = v;
+            }
+          } else if (ob !== oa) {
+            const d = du + dist[v]! + 1;
+            if (d <= smallAttachDist) recordPair(oa, ob, d);
+          }
+        }
+      }
+    }
+
+    // Rule A: Merge any two components within baseMergeDist
+    for (const [key, d] of pairDist) {
+      if (d <= baseMergeDist) {
+        const a = Math.floor(key / K);
+        const b = key % K;
+        union(a, b);
+      }
+    }
+
+    // Rule B: Merge components whose bbox is enclosed inside another's bbox (e.g. eyes inside an open face outline)
+    const aliveIds: number[] = [];
+    for (let id = 0; id < K; id++) if (alive[id]) aliveIds.push(id);
+    if (aliveIds.length <= 500) {
+      for (let i = 0; i < aliveIds.length; i++) {
+        const a = aliveIds[i]!;
+        for (let j = 0; j < aliveIds.length; j++) {
+          if (i === j) continue;
+          const b = aliveIds[j]!;
+          if (
+            compArea[a]! <= compArea[b]! &&
+            compMinX[a]! >= compMinX[b]! - 2 &&
+            compMaxX[a]! <= compMaxX[b]! + 2 &&
+            compMinY[a]! >= compMinY[b]! - 2 &&
+            compMaxY[a]! <= compMaxY[b]! + 2
+          ) {
+            union(a, b);
+          }
+        }
+      }
+    }
+
+    // Rule C: Attach small detached parts (e.g. balloon string) to their single closest neighbor within smallAttachDist.
+    // Using only the single closest neighbor prevents a small speck between two drawings from bridging them together.
+    const groupArea = new Int32Array(K);
+    let maxGroupArea = 0;
+    for (let id = 0; id < K; id++) {
+      if (!alive[id]) continue;
+      const r = find(id);
+      groupArea[r] = groupArea[r]! + compArea[id]!;
+      if (groupArea[r]! > maxGroupArea) maxGroupArea = groupArea[r]!;
+    }
+    const smallLimit = Math.max(maxGroupArea * 0.07, n * 0.004);
+    const bestNeighbor = new Map<number, { target: number; dist: number; targetArea: number }>();
+    const consider = (src: number, dst: number, d: number) => {
+      if (groupArea[src]! >= smallLimit) return;
+      const prev = bestNeighbor.get(src);
+      const dstArea = groupArea[dst]!;
+      if (!prev || d < prev.dist || (d === prev.dist && dstArea > prev.targetArea)) {
+        bestNeighbor.set(src, { target: dst, dist: d, targetArea: dstArea });
+      }
+    };
+    for (const [key, d] of pairDist) {
+      if (d > smallAttachDist) continue;
+      const ra = find(Math.floor(key / K));
+      const rb = find(key % K);
+      if (ra === rb) continue;
+      consider(ra, rb, d);
+      consider(rb, ra, d);
+    }
+    for (const [src, best] of bestNeighbor) {
+      union(src, best.target);
+    }
+  }
+
+  // 4. Aggregate merged groups & filter to significant drawings
+  interface Group {
+    root: number;
+    area: number;
+    minX: number;
+    minY: number;
+    maxX: number;
+    maxY: number;
+  }
+  const groupMap = new Map<number, Group>();
+  for (let id = 0; id < K; id++) {
+    if (!alive[id]) continue;
+    const r = find(id);
+    const g = groupMap.get(r);
+    if (!g) {
+      groupMap.set(r, {
+        root: r,
+        area: compArea[id]!,
+        minX: compMinX[id]!,
+        minY: compMinY[id]!,
+        maxX: compMaxX[id]!,
+        maxY: compMaxY[id]!,
+      });
+    } else {
+      g.area += compArea[id]!;
+      if (compMinX[id]! < g.minX) g.minX = compMinX[id]!;
+      if (compMinY[id]! < g.minY) g.minY = compMinY[id]!;
+      if (compMaxX[id]! > g.maxX) g.maxX = compMaxX[id]!;
+      if (compMaxY[id]! > g.maxY) g.maxY = compMaxY[id]!;
+    }
+  }
+
+  const allGroups = [...groupMap.values()];
+  const largestArea = allGroups.reduce((m, g) => Math.max(m, g.area), 0);
+  if (largestArea === 0) return [];
+
+  const minAreaFrac = opts?.minAreaFrac ?? 0.003;
+  const minRelativeFrac = opts?.minRelativeFrac ?? 0.05;
+  const minArea = Math.max(Math.max(40, Math.round(n * minAreaFrac)), Math.round(largestArea * minRelativeFrac));
+  const minSpan = Math.max(6, Math.round(dim * 0.03));
+
+  let kept = allGroups.filter((g) => {
+    const bw = g.maxX - g.minX + 1;
+    const bh = g.maxY - g.minY + 1;
+    return g.area >= minArea && (bw >= minSpan || bh >= minSpan);
+  });
+
+  const maxComponents = opts?.maxComponents ?? 16;
+  if (kept.length > maxComponents) {
+    kept.sort((a, b) => b.area - a.area);
+    kept = kept.slice(0, maxComponents);
+  }
+  if (kept.length === 0) return [];
+
+  // 5. Sort in reading order: cluster into visual rows by center Y, then left-to-right
+  const avgH = kept.reduce((s, g) => s + (g.maxY - g.minY + 1), 0) / kept.length;
+  const rowTol = Math.max(16, avgH * 0.55);
+  const byY = [...kept].sort((a, b) => (a.minY + a.maxY) / 2 - (b.minY + b.maxY) / 2);
+  const rows: Group[][] = [];
+  for (const g of byY) {
+    const cy = (g.minY + g.maxY) / 2;
+    const lastRow = rows[rows.length - 1];
+    if (lastRow) {
+      const refY = (lastRow[0]!.minY + lastRow[0]!.maxY) / 2;
+      if (cy - refY <= rowTol) {
+        lastRow.push(g);
+        continue;
+      }
+    }
+    rows.push([g]);
+  }
+  const ordered: Group[] = [];
+  for (const row of rows) {
+    row.sort((a, b) => (a.minX + a.maxX) / 2 - (b.minX + b.maxX) / 2);
+    ordered.push(...row);
+  }
+
+  // Map every pixel's component id to its root id for quick lookup
+  const compToRoot = new Int32Array(K).fill(-1);
+  for (let id = 0; id < K; id++) if (alive[id]) compToRoot[id] = find(id);
+
+  const exclDilateR = Math.max(2, Math.round(dim * 0.008));
+
+  // 6. Crop each component with generous padding and build per-crop mask & sibling exclusion mask
+  return ordered.map((g) => {
+    const bw = g.maxX - g.minX + 1;
+    const bh = g.maxY - g.minY + 1;
+    const pad = Math.max(12, Math.round(Math.max(bw, bh) * 0.15));
+    const cx0 = Math.max(0, g.minX - pad);
+    const cy0 = Math.max(0, g.minY - pad);
+    const cx1 = Math.min(w - 1, g.maxX + pad);
+    const cy1 = Math.min(h - 1, g.maxY + pad);
+    const cw = cx1 - cx0 + 1;
+    const ch = cy1 - cy0 + 1;
+    const cn = cw * ch;
+
+    const mask = new Uint8Array(cn);
+    const otherRaw = new Uint8Array(cn);
+    let hasOther = false;
+    for (let y = 0; y < ch; y++) {
+      const sy = y + cy0;
+      for (let x = 0; x < cw; x++) {
+        const si = sy * w + (x + cx0);
+        const ci = y * cw + x;
+        const cid = label[si]!;
+        if (cid >= 0 && compToRoot[cid] === g.root) {
+          mask[ci] = 1;
+        } else if (filled[si]) {
+          otherRaw[ci] = 1;
+          hasOther = true;
+        }
+      }
+    }
+
+    let excluded: Uint8Array;
+    if (hasOther) {
+      excluded = morph(otherRaw, cw, ch, exclDilateR, true);
+      // Never mask out pixels belonging to (or directly bordering) our own component.
+      const ownGuard = morph(mask, cw, ch, 1, true);
+      for (let i = 0; i < cn; i++) if (ownGuard[i]) excluded[i] = 0;
+    } else {
+      excluded = new Uint8Array(cn);
+    }
+
+    return {
+      bbox: { x: g.minX, y: g.minY, w: bw, h: bh },
+      crop: { x: cx0, y: cy0, w: cw, h: ch },
+      area: g.area,
+      mask,
+      excluded,
+    };
+  });
+}
+
+/**
+ * Slices a cropped Analysis out of a parent Analysis so each split drawing keeps
+ * the full-page paper lighting fit while holding only its own padded bounding box.
+ */
+function cropAnalysis(a: Analysis, crop: { x: number; y: number; w: number; h: number }): Analysis {
+  const { w: cw, h: ch, x: cx0, y: cy0 } = crop;
+  const norm = new Float32Array(cw * ch * 3);
+  const ink = new Float32Array(cw * ch);
+  for (let y = 0; y < ch; y++) {
+    const sy = y + cy0;
+    for (let x = 0; x < cw; x++) {
+      const si = sy * a.w + (x + cx0);
+      const di = y * cw + x;
+      ink[di] = a.ink[si]!;
+      norm[di * 3] = a.norm[si * 3]!;
+      norm[di * 3 + 1] = a.norm[si * 3 + 1]!;
+      norm[di * 3 + 2] = a.norm[si * 3 + 2]!;
+    }
+  }
+  return { w: cw, h: ch, norm, ink, autoThreshold: a.autoThreshold };
+}
+
+/**
+ * Analyses a page and returns individual cropped drawings when multiple separate
+ * drawings are present (or 0–1 items when there is at most one drawing).
+ */
+export function splitAnalysis(a: Analysis, threshold = a.autoThreshold, opts?: SplitOptions): SplitDrawing[] {
+  const filled = buildFilledMask(a, threshold);
+  const comps = splitMaskComponents(filled, a.w, a.h, opts);
+  return comps.map((c) => ({
+    analysis: cropAnalysis(a, c.crop),
+    excluded: c.excluded,
+    bbox: c.bbox,
+    crop: c.crop,
+    area: c.area,
+  }));
 }
 
 // ---------------------------------------------------------------------------
@@ -338,21 +824,14 @@ function keepMainComponents(obj: Uint8Array, w: number, h: number): { mask: Uint
 /**
  * @param erased optional per-pixel mask (1 = rubbed out by the eraser), same
  * size as the analysis. Erased pixels never count as drawing.
+ * @param excluded optional per-pixel mask (1 = belongs to a sibling drawing
+ * from a multi-drawing page). Kept separate from user eraser strokes.
  */
-export function makeCutout(a: Analysis, threshold: number, erased?: Uint8Array): Cutout | null {
-  const { w, h, ink, norm } = a;
+export function makeCutout(a: Analysis, threshold: number, erased?: Uint8Array, excluded?: Uint8Array): Cutout | null {
+  const { w, h, norm } = a;
   const n = w * h;
-  let mask: Uint8Array = new Uint8Array(n);
-  for (let i = 0; i < n; i++) mask[i] = ink[i]! > threshold && !erased?.[i] ? 1 : 0;
-
-  const r = Math.max(1, Math.round(Math.min(w, h) / 180));
-  mask = morph(morph(mask, w, h, r, true), w, h, r, false); // close small gaps in outlines
-  mask = morph(morph(mask, w, h, 1, false), w, h, 1, true); // open: drop specks
-  if (erased) for (let i = 0; i < n; i++) if (erased[i]) mask[i] = 0;
-  const filled = fillEnclosed(mask, w, h);
-  // Erasing inside a closed outline should still remove it.
-  if (erased) for (let i = 0; i < n; i++) if (erased[i]) filled[i] = 0;
-  const { mask: main, largest } = keepMainComponents(filled, w, h);
+  const filled = buildFilledMask(a, threshold, erased, excluded);
+  const { mask: main, largest } = keepMainComponents(filled, w, h, excluded ? 0.02 : 0.08);
   if (largest < n * 0.004) return null;
 
   // Feather: blur the hard mask and re-sharpen into a soft, rounded edge.
@@ -423,4 +902,30 @@ function scaleCanvas(src: HTMLCanvasElement, max: number, background?: string): 
   ctx.imageSmoothingQuality = "high";
   ctx.drawImage(src, 0, 0, c.width, c.height);
   return c;
+}
+
+const canvasToBlob = (c: HTMLCanvasElement, type: string, quality?: number) =>
+  new Promise<Blob>((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error("encode failed"))), type, quality));
+
+/**
+ * Encodes a cutout's PNG and JPEG preview, downscaling if needed to guarantee
+ * both blobs fit under maxBytes (MAX_IMAGE_BYTES).
+ */
+export async function encodeCutoutBlobs(
+  cut: Cutout,
+  maxBytes: number,
+): Promise<{ image: Blob; preview: Blob }> {
+  let image = await canvasToBlob(cut.canvas, "image/png");
+  for (const dim of [384, 288, 220]) {
+    if (image.size <= maxBytes) break;
+    image = await canvasToBlob(scaleCanvas(cut.canvas, dim), "image/png");
+  }
+  if (image.size > maxBytes) throw new Error("Drawing image is too large to upload.");
+
+  let preview = await canvasToBlob(cut.preview, "image/jpeg", 0.85);
+  if (preview.size > maxBytes) preview = await canvasToBlob(cut.preview, "image/jpeg", 0.65);
+  if (preview.size > maxBytes) preview = await canvasToBlob(scaleCanvas(cut.preview, 256, "#ffffff"), "image/jpeg", 0.7);
+  if (preview.size > maxBytes) throw new Error("Drawing preview is too large to upload.");
+
+  return { image, preview };
 }

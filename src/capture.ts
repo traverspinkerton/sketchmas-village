@@ -1,5 +1,7 @@
-import { analyze, makeCutout, toImageData, type Analysis, type Cutout } from "./cutout.ts";
+import { loadImageForAnalysis, makeCutout, toImageData, type Analysis, type Cutout } from "./cutout.ts";
+import { BatchManager, MAX_BATCH_SIZE, type BatchItem, type BatchUploader } from "./batch.ts";
 import { shutter } from "./audio.ts";
+import type { Creation } from "./shared.ts";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -10,11 +12,27 @@ export interface Details {
   artist: string;
 }
 
+export interface CaptureCallbacks {
+  onSubmit: (
+    cutout: Cutout,
+    details: Details,
+    options?: { spot?: { x: number; z: number }; quiet?: boolean },
+  ) => Promise<Creation>;
+  allocateSpots?: (count: number) => Array<{ x: number; z: number }>;
+  getWorldCount?: () => number;
+  onToast?: (html: string, ms?: number) => void;
+}
+
 const MAX_UNDO = 20;
+const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|bmp|avif|heic|heif)$/i;
+const isImageFile = (f: File) => f.type.startsWith("image/") || IMAGE_EXT_RE.test(f.name);
+const nextFrame = () => new Promise<void>((r) => requestAnimationFrame(() => r()));
 
 /**
- * The "Add a drawing" sheet: live camera viewfinder with a framing guide,
- * a cutout review step (sensitivity slider + eraser), then hand-off to upload.
+ * The "Add a drawing" sheet: live camera viewfinder (single or multi-snap),
+ * multi-file upload & drag-and-drop, automatic multi-drawing page splitting,
+ * batch review grid with concurrency-limited background uploads, and the
+ * single-drawing cutout/eraser editor.
  */
 export class Capture {
   private sheet = $("capture");
@@ -23,8 +41,13 @@ export class Capture {
   private stream: MediaStream | null = null;
   private facing: "environment" | "user" = "environment";
   private raf = 0;
+
+  // Single-drawing / fine-tune editor state
   private analysis: Analysis | null = null;
+  private excluded: Uint8Array | undefined = undefined;
   private cutout: Cutout | null = null;
+  private editingItemId: string | null = null;
+  private standaloneItemId: string | null = null;
   private guide = { x: 0, y: 0, s: 0 };
   private cover = { scale: 1, ox: 0, oy: 0 };
 
@@ -36,23 +59,94 @@ export class Capture {
   private brushRadius = 15; // on-screen pixels
   private stroke: { crop: Cutout["crop"]; last: { x: number; y: number; cx: number; cy: number } | null; id: number; dirty: boolean } | null = null;
 
-  constructor(private onSubmit: (cutout: Cutout, details: Details) => Promise<void>) {
+  // Batch & multi-snap state
+  private batch: BatchManager;
+  private multiSnap = false;
+  private snapCounter = 0;
+  private thumbCache = new WeakMap<Cutout, string>();
+  private renderedItemIds: string[] = [];
+  private currentSpots: Array<{ x: number; z: number }> = [];
+  private closeAfterCompleteTimer = 0;
+  private ingesting = false;
+  private dragDepth = 0;
+
+  private callbacks: CaptureCallbacks;
+
+  constructor(callbacks: CaptureCallbacks | ((cutout: Cutout, details: Details) => Promise<void>)) {
+    this.callbacks =
+      typeof callbacks === "function"
+        ? {
+            onSubmit: async (cutout, details) => {
+              await callbacks(cutout, details);
+              return {} as Creation;
+            },
+          }
+        : callbacks;
+
+    this.batch = new BatchManager(
+      () => this.onBatchChange(),
+      (summary) => this.onBatchComplete(summary),
+    );
+    try {
+      this.batch.sharedArtist = localStorage.getItem("artist") ?? "";
+    } catch {}
+
     this.video.playsInline = true;
     this.video.muted = true;
+
     $("capture-close").onclick = () => this.close();
     $("snap").onclick = () => this.snap();
     $("flip").onclick = () => {
       this.facing = this.facing === "environment" ? "user" : "environment";
       void this.startCamera();
     };
-    $("retake").onclick = () => this.showStep("camera");
-    $<HTMLInputElement>("upload").onchange = (e) => this.fromFile(e);
-    $<HTMLInputElement>("upload2").onchange = (e) => this.fromFile(e);
+    $("multi-snap-toggle").onclick = () => this.setMultiSnap(!this.multiSnap);
+    $("camera-review").onclick = () => this.openReviewOrBatch();
+
+    $("retake").onclick = () => {
+      this.batch.clear();
+      this.standaloneItemId = null;
+      this.showStep("camera");
+    };
+    $<HTMLInputElement>("upload").onchange = (e) => void this.fromFiles(e, "append");
+    $<HTMLInputElement>("upload2").onchange = (e) => void this.fromFiles(e, "replace-if-single");
+    $<HTMLInputElement>("upload-batch").onchange = (e) => void this.fromFiles(e, "append");
     $<HTMLInputElement>("sensitivity").oninput = () => this.recut();
-    $("bring").onclick = () => this.submit();
+    $("bring").onclick = () => void this.submitSingle();
+
+    $("edit-cancel").onclick = () => this.closeItemEditor(false);
+    $("edit-save").onclick = () => this.closeItemEditor(true);
+    $("review-split-btn").onclick = () => this.toggleStandaloneSplit();
+
+    $("batch-camera").onclick = () => {
+      this.setMultiSnap(true);
+      this.showStep("camera");
+      this.renderCameraTray();
+    };
+    $("batch-clear").onclick = () => {
+      if (this.batch.isUploading) return;
+      this.batch.clear();
+      this.setMultiSnap(false);
+      this.showStep("camera");
+    };
+    $("batch-walk").onclick = () => this.close();
+    $("bring-all").onclick = () => this.startBatchUpload();
+    $<HTMLInputElement>("batch-artist").oninput = (e) => {
+      this.batch.sharedArtist = (e.target as HTMLInputElement).value;
+      try {
+        localStorage.setItem("artist", this.batch.sharedArtist.trim());
+      } catch {}
+    };
+    $("batch-pill").onclick = () => this.openBatchView();
+
     this.setupEraser();
+    this.setupDragAndDrop();
+
     window.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && this.sheet.classList.contains("open")) this.close();
+      if (e.key === "Escape" && this.sheet.classList.contains("open")) {
+        if (this.editingItemId) this.closeItemEditor(false);
+        else this.close();
+      }
     });
   }
 
@@ -61,24 +155,90 @@ export class Capture {
   }
 
   open() {
+    clearTimeout(this.closeAfterCompleteTimer);
     this.sheet.classList.add("open");
+    const savedArtist = this.loadSavedArtist();
+    $<HTMLInputElement>("artist").value = savedArtist;
+    $<HTMLInputElement>("batch-artist").value = this.batch.sharedArtist || savedArtist;
+    this.batch.sharedArtist = $<HTMLInputElement>("batch-artist").value;
+
+    const stats = this.batch.stats();
+    if (stats.active || stats.failed > 0 || (stats.total > 1 && stats.pending > 0)) {
+      this.showStep("batch");
+      this.renderBatch();
+      this.updateProgressPill();
+      return;
+    }
+
+    // Fresh start when nothing is active in the background.
+    this.batch.clear();
+    this.standaloneItemId = null;
+    this.editingItemId = null;
+    this.setMultiSnap(false);
     $<HTMLInputElement>("what").value = "";
-    try {
-      $<HTMLInputElement>("artist").value = localStorage.getItem("artist") ?? "";
-    } catch {}
     this.showStep("camera");
+    this.updateProgressPill();
+  }
+
+  openBatchView() {
+    clearTimeout(this.closeAfterCompleteTimer);
+    this.sheet.classList.add("open");
+    this.editingItemId = null;
+    this.showStep("batch");
+    this.renderBatch();
+    this.updateProgressPill();
   }
 
   close() {
+    clearTimeout(this.closeAfterCompleteTimer);
     this.sheet.classList.remove("open");
     this.stopCamera();
+    this.editingItemId = null;
+    this.updateProgressPill();
   }
 
-  private showStep(step: "camera" | "review" | "busy") {
-    this.sheet.dataset.step = step;
-    if (step === "camera") void this.startCamera();
-    else this.stopCamera();
+  private loadSavedArtist(): string {
+    try {
+      return localStorage.getItem("artist") ?? "";
+    } catch {
+      return "";
+    }
   }
+
+  private saveArtist(artist: string) {
+    this.batch.sharedArtist = artist;
+    try {
+      localStorage.setItem("artist", artist);
+    } catch {}
+  }
+
+  private setMultiSnap(on: boolean) {
+    this.multiSnap = on;
+    const btn = $("multi-snap-toggle");
+    btn.setAttribute("aria-pressed", String(on));
+    btn.textContent = on ? "Keep snapping: ON" : "Keep snapping";
+    this.renderCameraTray();
+  }
+
+  private showStep(step: "camera" | "review" | "batch" | "busy") {
+    this.sheet.dataset.step = step;
+    if (step === "camera") {
+      void this.startCamera();
+      this.renderCameraTray();
+    } else {
+      this.stopCamera();
+    }
+    if (step === "batch") this.renderBatch();
+  }
+
+  private showBusy(title: string, tip: string) {
+    $("busy-title").textContent = title;
+    $("busy-tip").textContent = tip;
+    this.showStep("busy");
+  }
+
+  // ---------------------------------------------------------------------------
+  // Camera viewfinder
 
   private async startCamera() {
     this.stopCamera();
@@ -86,7 +246,7 @@ export class Capture {
     msg.textContent = "Waking up the camera…";
     msg.hidden = false;
     if (!navigator.mediaDevices?.getUserMedia) {
-      msg.textContent = "This browser can't use the camera here. Choose a photo instead!";
+      msg.textContent = "This browser can't use the camera here. Choose photos instead!";
       return;
     }
     try {
@@ -101,7 +261,7 @@ export class Capture {
       this.loop();
     } catch (err) {
       console.warn(err);
-      msg.textContent = "We couldn't open the camera. You can choose a photo of your drawing instead!";
+      msg.textContent = "We couldn't open the camera. You can choose photos of your drawings instead!";
     }
   }
 
@@ -159,7 +319,42 @@ export class Capture {
     };
     const img = toImageData(this.video, vw, vh, crop);
     this.flash();
-    this.review(img);
+    this.snapCounter++;
+    const stayInCamera = this.multiSnap || this.batch.items.length > 0;
+    if (!stayInCamera) this.batch.clear();
+    this.batch.addImageData(img, `Photo ${this.snapCounter}`);
+    if (stayInCamera) {
+      this.renderCameraTray();
+    } else {
+      this.openReviewOrBatch();
+    }
+  }
+
+  private renderCameraTray() {
+    const tray = $("camera-tray");
+    const thumbs = $("camera-tray-thumbs");
+    const countEl = $("camera-tray-count");
+    const items = this.batch.items;
+    tray.hidden = items.length === 0;
+    if (items.length === 0) return;
+
+    countEl.textContent = String(items.length);
+    thumbs.replaceChildren(
+      ...items.slice(-8).map((item) => {
+        const div = document.createElement("div");
+        div.className = "camera-tray-item";
+        if (item.cutout) {
+          const img = document.createElement("img");
+          img.alt = "";
+          img.src = this.getThumbUrl(item.cutout);
+          div.appendChild(img);
+        } else {
+          div.textContent = "?";
+        }
+        return div;
+      }),
+    );
+    thumbs.scrollLeft = thumbs.scrollWidth;
   }
 
   private flash() {
@@ -169,30 +364,232 @@ export class Capture {
     f.classList.add("go");
   }
 
-  private async fromFile(e: Event) {
+  // ---------------------------------------------------------------------------
+  // Multi-file & drag-and-drop ingestion
+
+  private async fromFiles(e: Event, mode: "append" | "replace-if-single") {
     const input = e.target as HTMLInputElement;
-    const file = input.files?.[0];
+    const files = input.files ? Array.from(input.files) : [];
     input.value = "";
-    if (!file) return;
+    if (!files.length) return;
+    await this.ingestFiles(files, mode);
+  }
+
+  async ingestFiles(rawFiles: File[], mode: "append" | "replace-if-single" = "append") {
+    if (this.ingesting) return;
+    const files = rawFiles.filter(isImageFile);
+    if (!files.length) {
+      this.callbacks.onToast?.("Drop or choose image files (PNG, JPG, WebP) to add drawings!");
+      return;
+    }
+    if (this.batch.isUploading) {
+      this.callbacks.onToast?.("Wait for the current upload to finish before adding more drawings.");
+      this.openBatchView();
+      return;
+    }
+
+    // Dismiss welcome screen if the user dropped files directly onto the page.
+    const welcome = document.getElementById("welcome");
+    if (welcome && !welcome.classList.contains("gone")) welcome.classList.add("gone");
+
+    if (!this.isOpen) {
+      this.sheet.classList.add("open");
+      const saved = this.loadSavedArtist();
+      $<HTMLInputElement>("artist").value = saved;
+      $<HTMLInputElement>("batch-artist").value = this.batch.sharedArtist || saved;
+      this.batch.sharedArtist = $<HTMLInputElement>("batch-artist").value;
+    }
+
+    // If the previous batch finished cleanly with no failures, clear it first.
+    const prevStats = this.batch.stats();
+    if (prevStats.total > 0 && prevStats.done === prevStats.total) {
+      this.batch.clear();
+    }
+
+    if (mode === "replace-if-single" && files.length === 1 && this.batch.items.length <= 1) {
+      this.batch.clear();
+    }
+
+    const total = files.length;
+    if (total > 1) {
+      this.showBusy(`Reading ${total} photos…`, "Downscaling and finding every drawing on each page.");
+    }
+
+    this.ingesting = true;
+    let decodedAny = false;
+    let failedReads = 0;
+
     try {
-      const bmp = await createImageBitmap(file, { imageOrientation: "from-image" } as ImageBitmapOptions);
-      const img = toImageData(bmp, bmp.width, bmp.height);
-      this.review(img);
-    } catch {
-      alert("Hmm, that photo didn't open. Try another one?");
+      for (let i = 0; i < total; i++) {
+        const file = files[i]!;
+        if (this.batch.items.length >= MAX_BATCH_SIZE) {
+          this.batch.notice = `You can bring up to ${MAX_BATCH_SIZE} drawings at once — kept the first ${MAX_BATCH_SIZE}!`;
+          break;
+        }
+        if (total > 1) {
+          $("busy-title").textContent = `Reading photo ${i + 1} of ${total}…`;
+          await nextFrame();
+        }
+        try {
+          const img = await loadImageForAnalysis(file);
+          this.batch.addImageData(img, file.name || `Photo ${i + 1}`);
+          decodedAny = true;
+        } catch (err) {
+          console.warn("Failed to read image", file.name, err);
+          failedReads++;
+        }
+      }
+    } finally {
+      this.ingesting = false;
+    }
+
+    if (!decodedAny) {
+      if (this.batch.items.length === 0) {
+        alert("Hmm, those photos didn't open. Try another one?");
+        this.showStep("camera");
+      } else {
+        this.openReviewOrBatch();
+      }
+      return;
+    }
+
+    if (failedReads > 0 && !this.batch.notice) {
+      this.batch.notice = `${failedReads} file${failedReads === 1 ? "" : "s"} couldn't be opened and ${failedReads === 1 ? "was" : "were"} skipped.`;
+    }
+
+    this.openReviewOrBatch();
+  }
+
+  private setupDragAndDrop() {
+    const overlay = $("drop-overlay");
+    const hasFiles = (e: DragEvent) => !!e.dataTransfer && Array.from(e.dataTransfer.types).includes("Files");
+
+    window.addEventListener("dragenter", (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      this.dragDepth++;
+      overlay.classList.add("show");
+    });
+    window.addEventListener("dragover", (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+    });
+    window.addEventListener("dragleave", (e) => {
+      if (!hasFiles(e)) return;
+      this.dragDepth = Math.max(0, this.dragDepth - 1);
+      if (this.dragDepth === 0) overlay.classList.remove("show");
+    });
+    window.addEventListener("drop", (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      this.dragDepth = 0;
+      overlay.classList.remove("show");
+      const files = e.dataTransfer?.files ? Array.from(e.dataTransfer.files) : [];
+      if (files.length) void this.ingestFiles(files, "append");
+    });
+  }
+
+  private openReviewOrBatch() {
+    const items = this.batch.items;
+    if (items.length === 0) {
+      this.showStep("camera");
+      return;
+    }
+    if (items.length === 1 && !this.batch.isUploading && items[0]!.status === "pending") {
+      this.openStandaloneReview(items[0]!);
+      return;
+    }
+    this.standaloneItemId = null;
+    this.editingItemId = null;
+    this.showStep("batch");
+    this.renderBatch();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Single-drawing review & batch item fine-tune editor
+
+  private openStandaloneReview(item: BatchItem) {
+    this.standaloneItemId = item.id;
+    this.editingItemId = null;
+    $("review-title").textContent = "Here’s your cutout!";
+    $("review-single-actions").hidden = false;
+    $("review-edit-actions").hidden = true;
+
+    const src = this.batch.sources.get(item.sourceId);
+    const splitBar = $("review-split-bar");
+    if (src && src.splitCount > 1 && src.keepAsOne) {
+      splitBar.hidden = false;
+      $("review-split-text").textContent = `Kept as 1 drawing (${src.splitCount} detected)`;
+      $("review-split-btn").textContent = `Split into ${src.splitCount}`;
+    } else {
+      splitBar.hidden = true;
+    }
+
+    $<HTMLInputElement>("what").value = item.hint;
+    $<HTMLInputElement>("artist").value = item.artistOverride || this.batch.sharedArtist || this.loadSavedArtist();
+    $<HTMLInputElement>("artist").placeholder = "Artist’s first name";
+
+    this.loadIntoEditor(item.analysis, item.threshold, item.erased, item.excluded);
+    this.showStep("review");
+  }
+
+  private toggleStandaloneSplit() {
+    if (!this.standaloneItemId) return;
+    const item = this.batch.getItem(this.standaloneItemId);
+    if (!item) return;
+    if (this.batch.toggleKeepAsOne(item.sourceId)) {
+      this.openReviewOrBatch();
     }
   }
 
-  private review(img: ImageData) {
+  private openItemEditor(itemId: string) {
+    const item = this.batch.getItem(itemId);
+    if (!item || item.status === "uploading" || item.status === "waiting" || item.status === "done") return;
+    this.editingItemId = item.id;
+    this.standaloneItemId = null;
+    $("review-title").textContent = "Fine-tune this drawing";
+    $("review-split-bar").hidden = true;
+    $("review-single-actions").hidden = true;
+    $("review-edit-actions").hidden = false;
+
+    $<HTMLInputElement>("what").value = item.hint;
+    const artistInput = $<HTMLInputElement>("artist");
+    artistInput.value = item.artistOverride;
+    artistInput.placeholder = this.batch.sharedArtist ? `Shared: ${this.batch.sharedArtist}` : "Artist’s first name (optional)";
+
+    this.loadIntoEditor(item.analysis, item.threshold, item.erased.slice(), item.excluded);
     this.showStep("review");
-    this.analysis = analyze(img);
-    this.erased = new Uint8Array(this.analysis.w * this.analysis.h);
+  }
+
+  private closeItemEditor(save: boolean) {
+    const id = this.editingItemId;
+    if (save && id && this.analysis && this.erased) {
+      const t = 1 - Number($<HTMLInputElement>("sensitivity").value);
+      const latestCutout = makeCutout(this.analysis, t, this.erased, this.excluded);
+      this.batch.updateItem(id, {
+        threshold: t,
+        erased: this.erased.slice(),
+        cutout: latestCutout,
+        hint: $<HTMLInputElement>("what").value.trim(),
+        artistOverride: $<HTMLInputElement>("artist").value.trim(),
+      });
+    }
+    this.editingItemId = null;
+    this.showStep("batch");
+    this.renderBatch();
+  }
+
+  private loadIntoEditor(analysis: Analysis, threshold: number, erased: Uint8Array, excluded?: Uint8Array) {
+    this.analysis = analysis;
+    this.excluded = excluded;
+    this.erased = erased;
     this.undoStack = [];
     this.setErasing(false);
     this.updateUndo();
     const slider = $<HTMLInputElement>("sensitivity");
     // Slider runs "less ↔ more" of the page, so invert the threshold.
-    slider.value = String(1 - this.analysis.autoThreshold);
+    slider.value = String(1 - threshold);
     this.recut();
   }
 
@@ -204,11 +601,12 @@ export class Capture {
       this.recutQueued = false;
       if (!this.analysis) return;
       const t = 1 - Number($<HTMLInputElement>("sensitivity").value);
-      this.cutout = makeCutout(this.analysis, t, this.erased ?? undefined);
+      this.cutout = makeCutout(this.analysis, t, this.erased ?? undefined, this.excluded);
       const view = $<HTMLCanvasElement>("cutout-view");
       const ctx = view.getContext("2d")!;
       const status = $("review-msg");
       const bring = $<HTMLButtonElement>("bring");
+      const saveBtn = $<HTMLButtonElement>("edit-save");
       if (!this.cutout) {
         view.width = view.height = 10;
         ctx.clearRect(0, 0, 10, 10);
@@ -216,6 +614,7 @@ export class Capture {
           ? "Oops, that rubbed out everything! Tap Undo to bring it back."
           : "I can't spot a drawing yet. Slide toward “more”, or try a photo with bolder lines.";
         bring.disabled = true;
+        saveBtn.disabled = false;
         return;
       }
       const src = this.cutout.canvas;
@@ -224,6 +623,7 @@ export class Capture {
       ctx.clearRect(0, 0, src.width, src.height);
       ctx.drawImage(src, 0, 0);
       bring.disabled = false;
+      saveBtn.disabled = false;
       status.textContent =
         this.cutout.coverage > 0.85
           ? "That looks like the whole page. Slide toward “less”, or move closer with paper all around the edges."
@@ -233,21 +633,391 @@ export class Capture {
     });
   }
 
-  private async submit() {
+  private async submitSingle() {
     if (!this.cutout) return;
     const hint = $<HTMLInputElement>("what").value.trim();
     const artist = $<HTMLInputElement>("artist").value.trim();
+    this.saveArtist(artist);
+    this.showBusy("Sprinkling snow magic…", "Your drawing is getting puffed up and a name is being picked.");
     try {
-      localStorage.setItem("artist", artist);
-    } catch {}
-    this.showStep("busy");
-    try {
-      await this.onSubmit(this.cutout, { hint, artist });
+      await this.callbacks.onSubmit(this.cutout, { hint, artist });
+      this.batch.clear();
+      this.standaloneItemId = null;
       this.close();
     } catch (err) {
       console.error(err);
       alert(`Oh no, the magic fizzled: ${(err as Error).message}. Try again?`);
       this.sheet.dataset.step = "review";
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Batch review & background upload UI
+
+  private getThumbUrl(cutout: Cutout): string {
+    let url = this.thumbCache.get(cutout);
+    if (!url) {
+      url = cutout.canvas.toDataURL("image/png");
+      this.thumbCache.set(cutout, url);
+    }
+    return url;
+  }
+
+  private startBatchUpload(onlyFailed = false) {
+    const artist = $<HTMLInputElement>("batch-artist").value.trim();
+    this.saveArtist(artist);
+
+    const eligibleCount = this.batch.items.filter(
+      (it) => it.cutout !== null && (onlyFailed ? it.status === "failed" : it.status === "pending" || it.status === "failed"),
+    ).length;
+    if (eligibleCount === 0) return;
+
+    this.currentSpots = this.callbacks.allocateSpots ? this.callbacks.allocateSpots(eligibleCount) : [];
+    const uploader = this.makeUploader();
+    this.batch.startUpload(uploader, onlyFailed);
+  }
+
+  private makeUploader(): BatchUploader {
+    return async (item, artist, slotIndex) => {
+      if (!item.cutout) throw new Error("No drawing detected");
+      const spot =
+        this.currentSpots[slotIndex] ??
+        (this.callbacks.allocateSpots ? this.callbacks.allocateSpots(1)[0] : undefined);
+      return this.callbacks.onSubmit(item.cutout, { hint: item.hint.trim(), artist }, { spot, quiet: true });
+    };
+  }
+
+  private onBatchChange() {
+    if (this.sheet.dataset.step === "batch") this.renderBatch();
+    if (this.sheet.dataset.step === "camera") this.renderCameraTray();
+    this.updateProgressPill();
+  }
+
+  private onBatchComplete(summary: { done: number; failed: number }) {
+    this.updateProgressPill();
+    if (summary.failed === 0 && summary.done > 0) {
+      const msg =
+        summary.done === 1
+          ? "Your drawing came to life!"
+          : `All <b>${summary.done}</b> drawings came to life!`;
+      this.callbacks.onToast?.(msg, 4500);
+      if (this.isOpen && this.sheet.dataset.step === "batch") {
+        clearTimeout(this.closeAfterCompleteTimer);
+        this.closeAfterCompleteTimer = window.setTimeout(() => {
+          if (!this.batch.isUploading && this.batch.stats().failed === 0) {
+            this.batch.clear();
+            this.close();
+          }
+        }, 700);
+      } else {
+        this.batch.clear();
+      }
+    } else if (summary.failed > 0) {
+      const label =
+        summary.done > 0
+          ? `<b>${summary.done}</b> came to life, <b>${summary.failed}</b> couldn’t upload — tap to retry.`
+          : `<b>${summary.failed}</b> drawing${summary.failed === 1 ? "" : "s"} couldn’t upload — tap to retry.`;
+      this.callbacks.onToast?.(label, 5000);
+    }
+  }
+
+  private renderBatch() {
+    const items = this.batch.items;
+    const stats = this.batch.stats();
+
+    // Header
+    if (stats.active) {
+      $("batch-title").textContent = "Bringing drawings to life…";
+    } else if (stats.failed > 0 && stats.done > 0) {
+      $("batch-title").textContent = `${stats.done} added · ${stats.failed} need retry`;
+    } else if (stats.done > 0 && stats.done === stats.total) {
+      $("batch-title").textContent = "All drawings came to life!";
+    } else {
+      $("batch-title").textContent = `Your drawings (${stats.total})`;
+    }
+
+    // Split-page toggle banners
+    const splitsEl = $("batch-splits");
+    const splittable = this.batch.splittableSources();
+    if (splittable.length > 0 && !stats.active) {
+      splitsEl.hidden = false;
+      splitsEl.replaceChildren(
+        ...splittable.map((src) => {
+          const bar = document.createElement("div");
+          bar.className = "split-bar";
+          const txt = document.createElement("span");
+          const pageName = splittable.length === 1 && this.batch.sources.size === 1 ? "this page" : src.label;
+          txt.textContent = src.keepAsOne
+            ? `${pageName}: kept as 1 drawing`
+            : `Found ${src.splitCount} drawings on ${pageName}`;
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "ghost-btn compact-btn";
+          btn.textContent = src.keepAsOne ? `Split into ${src.splitCount}` : "Keep as one drawing";
+          btn.onclick = () => {
+            if (this.batch.toggleKeepAsOne(src.id)) {
+              this.openReviewOrBatch();
+            }
+          };
+          bar.append(txt, btn);
+          return bar;
+        }),
+      );
+    } else {
+      splitsEl.hidden = true;
+      splitsEl.replaceChildren();
+    }
+
+    // Notices & world cap warning
+    const noticeEl = $("batch-notice");
+    if (this.batch.notice) {
+      noticeEl.textContent = this.batch.notice;
+      noticeEl.hidden = false;
+    } else {
+      noticeEl.hidden = true;
+    }
+
+    const capWarnEl = $("batch-cap-warn");
+    const capMsg = this.callbacks.getWorldCount ? this.batch.worldCapWarning(this.callbacks.getWorldCount()) : null;
+    if (capMsg && !stats.active) {
+      capWarnEl.textContent = capMsg;
+      capWarnEl.hidden = false;
+    } else {
+      capWarnEl.hidden = true;
+    }
+
+    // Overall progress bar
+    const prog = $("batch-progress");
+    const showProg = stats.active || stats.done > 0 || stats.failed > 0;
+    prog.hidden = !showProg;
+    if (showProg) {
+      const completed = stats.done + stats.failed;
+      const pct = stats.total > 0 ? Math.round((completed / stats.total) * 100) : 0;
+      $("batch-progress-count").textContent = `${stats.done} / ${stats.total}`;
+      $("batch-progress-fill").style.width = `${Math.max(stats.active ? 6 : 0, pct)}%`;
+      if (stats.active) {
+        $("batch-progress-text").textContent = "Bringing drawings to life… you can close this and keep walking!";
+      } else if (stats.failed > 0) {
+        $("batch-progress-text").textContent = `${stats.done} came to life · ${stats.failed} couldn’t upload`;
+      } else {
+        $("batch-progress-text").textContent = "All done! Say hello in the village!";
+      }
+    }
+
+    // Thumbnail grid: patch in-place when ids match to preserve focus & avoid flicker.
+    const grid = $("batch-grid");
+    const ids = items.map((it) => it.id);
+    const sameOrder =
+      ids.length === this.renderedItemIds.length && ids.every((id, i) => id === this.renderedItemIds[i]);
+    if (!sameOrder) {
+      this.renderedItemIds = ids;
+      grid.replaceChildren(...items.map((item) => this.buildCard(item)));
+    } else {
+      items.forEach((item, idx) => {
+        const card = grid.children[idx] as HTMLElement | undefined;
+        if (card) this.patchCard(card, item);
+      });
+    }
+
+    // Shared artist input
+    const sharedWrap = $("batch-shared");
+    const artistInput = $<HTMLInputElement>("batch-artist");
+    sharedWrap.hidden = stats.done === stats.total && stats.total > 0;
+    artistInput.disabled = stats.active;
+    if (document.activeElement !== artistInput && artistInput.value !== this.batch.sharedArtist) {
+      artistInput.value = this.batch.sharedArtist;
+    }
+
+    // Footer buttons
+    const camBtn = $("batch-camera");
+    const addLabel = $("batch-add-photos-label");
+    const clearBtn = $("batch-clear");
+    const walkBtn = $("batch-walk");
+    const bringAll = $<HTMLButtonElement>("bring-all");
+
+    const locked = stats.active;
+    camBtn.hidden = locked || (stats.done > 0 && stats.pending === 0);
+    addLabel.hidden = locked || (stats.done > 0 && stats.pending === 0) || stats.total >= MAX_BATCH_SIZE;
+    walkBtn.hidden = !locked;
+    clearBtn.hidden = locked || (stats.failed === 0 && stats.done === 0);
+
+    if (locked) {
+      bringAll.hidden = true;
+    } else if (stats.failed > 0 && stats.pending === 0) {
+      bringAll.hidden = false;
+      bringAll.disabled = false;
+      bringAll.textContent = `Retry failed (${stats.failed})`;
+      bringAll.onclick = () => this.startBatchUpload(true);
+    } else if (stats.done === stats.total && stats.total > 0) {
+      bringAll.hidden = true;
+    } else {
+      bringAll.hidden = false;
+      bringAll.disabled = stats.uploadable === 0;
+      bringAll.textContent =
+        stats.uploadable === 1
+          ? "Bring it to life (1)"
+          : `Bring them all to life (${stats.uploadable})`;
+      bringAll.onclick = () => this.startBatchUpload(false);
+    }
+  }
+
+  private buildCard(item: BatchItem): HTMLElement {
+    const card = document.createElement("div");
+    card.className = "batch-card";
+    card.setAttribute("role", "listitem");
+    card.dataset.id = item.id;
+
+    const removeBtn = document.createElement("button");
+    removeBtn.type = "button";
+    removeBtn.className = "batch-remove";
+    removeBtn.setAttribute("aria-label", "Remove drawing");
+    removeBtn.innerHTML = `<svg viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg>`;
+    removeBtn.onclick = (e) => {
+      e.stopPropagation();
+      if (this.batch.removeItem(item.id)) {
+        if (this.batch.items.length === 0) this.showStep("camera");
+      }
+    };
+
+    const thumbBtn = document.createElement("button");
+    thumbBtn.type = "button";
+    thumbBtn.className = "batch-thumb";
+    thumbBtn.title = "Tap to fine-tune cutout or erase";
+    thumbBtn.onclick = () => this.openItemEditor(item.id);
+
+    const img = document.createElement("img");
+    img.className = "batch-thumb-img";
+    img.alt = "Drawing preview";
+
+    const emptyLabel = document.createElement("span");
+    emptyLabel.className = "batch-empty-label";
+    emptyLabel.textContent = "Tap to adjust";
+
+    const editBadge = document.createElement("span");
+    editBadge.className = "batch-edit-badge";
+    editBadge.textContent = "Edit";
+
+    const overlay = document.createElement("div");
+    overlay.className = "batch-status-overlay";
+
+    thumbBtn.append(img, emptyLabel, editBadge, overlay);
+
+    const hintInput = document.createElement("input");
+    hintInput.type = "text";
+    hintInput.className = "batch-hint-input";
+    hintInput.maxLength = 40;
+    hintInput.placeholder = "What is it?";
+    hintInput.autocomplete = "off";
+    hintInput.value = item.hint;
+    hintInput.oninput = () => {
+      item.hint = hintInput.value;
+    };
+
+    const footer = document.createElement("div");
+    footer.className = "batch-card-footer";
+
+    const retryBtn = document.createElement("button");
+    retryBtn.type = "button";
+    retryBtn.className = "batch-retry-btn";
+    retryBtn.textContent = "Retry";
+    retryBtn.onclick = () => {
+      this.currentSpots = this.callbacks.allocateSpots ? this.callbacks.allocateSpots(1) : [];
+      this.batch.retryItem(item.id, this.makeUploader());
+    };
+
+    const meta = document.createElement("span");
+    meta.className = "batch-card-meta";
+
+    footer.append(meta, retryBtn);
+    card.append(removeBtn, thumbBtn, hintInput, footer);
+    this.patchCard(card, item);
+    return card;
+  }
+
+  private patchCard(card: HTMLElement, item: BatchItem) {
+    card.dataset.status = item.status;
+    const removeBtn = card.querySelector<HTMLButtonElement>(".batch-remove")!;
+    const thumbBtn = card.querySelector<HTMLButtonElement>(".batch-thumb")!;
+    const img = card.querySelector<HTMLImageElement>(".batch-thumb-img")!;
+    const emptyLabel = card.querySelector<HTMLElement>(".batch-empty-label")!;
+    const editBadge = card.querySelector<HTMLElement>(".batch-edit-badge")!;
+    const overlay = card.querySelector<HTMLElement>(".batch-status-overlay")!;
+    const hintInput = card.querySelector<HTMLInputElement>(".batch-hint-input")!;
+    const footer = card.querySelector<HTMLElement>(".batch-card-footer")!;
+    const retryBtn = card.querySelector<HTMLButtonElement>(".batch-retry-btn")!;
+    const meta = card.querySelector<HTMLElement>(".batch-card-meta")!;
+
+    if (item.cutout) {
+      const url = this.getThumbUrl(item.cutout);
+      if (img.src !== url) img.src = url;
+      img.hidden = false;
+      emptyLabel.hidden = true;
+    } else {
+      img.hidden = true;
+      emptyLabel.hidden = false;
+    }
+
+    const editable = item.status === "pending" || item.status === "failed";
+    removeBtn.hidden = item.status === "uploading" || item.status === "done";
+    thumbBtn.disabled = !editable;
+    editBadge.hidden = !editable;
+    hintInput.disabled = !editable;
+    if (document.activeElement !== hintInput && hintInput.value !== item.hint) {
+      hintInput.value = item.hint;
+    }
+
+    if (item.status === "waiting") {
+      overlay.hidden = false;
+      overlay.innerHTML = `<span class="status-chip waiting">Waiting…</span>`;
+    } else if (item.status === "uploading") {
+      overlay.hidden = false;
+      overlay.innerHTML = `<span class="status-chip uploading"><i class="mini-spin"></i>Coming to life…</span>`;
+    } else if (item.status === "done") {
+      overlay.hidden = false;
+      overlay.innerHTML = `<span class="status-chip done">✓ Done</span>`;
+    } else if (item.status === "failed") {
+      overlay.hidden = false;
+      overlay.innerHTML = `<span class="status-chip failed">Couldn’t upload</span>`;
+    } else {
+      overlay.hidden = true;
+      overlay.textContent = "";
+    }
+
+    if (item.status === "done" && item.creation?.name) {
+      footer.hidden = false;
+      meta.textContent = item.creation.name;
+      retryBtn.hidden = true;
+    } else if (item.status === "failed") {
+      footer.hidden = false;
+      meta.textContent = item.error ?? "Try again";
+      retryBtn.hidden = false;
+    } else if (item.artistOverride) {
+      footer.hidden = false;
+      meta.textContent = `by ${item.artistOverride}`;
+      retryBtn.hidden = true;
+    } else {
+      footer.hidden = true;
+      meta.textContent = "";
+      retryBtn.hidden = true;
+    }
+  }
+
+  private updateProgressPill() {
+    const pill = $("batch-pill");
+    const stats = this.batch.stats();
+    const show = !this.isOpen && (stats.active || stats.failed > 0);
+    pill.hidden = !show;
+    if (!show) return;
+
+    pill.classList.toggle("has-error", !stats.active && stats.failed > 0);
+    const fill = $("batch-pill-fill");
+    const pct = stats.total > 0 ? Math.round(((stats.done + stats.failed) / stats.total) * 100) : 0;
+    fill.style.width = `${Math.max(stats.active ? 10 : 100, pct)}%`;
+
+    if (stats.active) {
+      $("batch-pill-text").textContent = `Adding drawings… ${stats.done} / ${stats.total}`;
+    } else {
+      $("batch-pill-text").textContent = `${stats.done} added · ${stats.failed} failed — Tap to retry`;
     }
   }
 

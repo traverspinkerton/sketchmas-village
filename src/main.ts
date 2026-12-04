@@ -8,8 +8,9 @@ import { Creatures } from "./creatures.ts";
 import { Capture } from "./capture.ts";
 import { deleteCreation, listCreations, Live, uploadCreation } from "./net.ts";
 import { pop, sparkle, startMusic, stopMusic } from "./audio.ts";
-import { imageUrl, WORLD_ID_RE, type Creation, type PlayerState } from "./shared.ts";
-import type { Cutout } from "./cutout.ts";
+import { imageUrl, MAX_IMAGE_BYTES, WORLD_ID_RE, type Creation, type PlayerState } from "./shared.ts";
+import { encodeCutoutBlobs, type Cutout } from "./cutout.ts";
+import { allocateSpawnSpots } from "./batch.ts";
 import type { Details } from "./capture.ts";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -128,42 +129,42 @@ listCreations(world)
     toast("Couldn't reach the village. Is the server running?");
   });
 
-/** A clear spot a few steps in front of you. */
-function spawnSpot(): { x: number; z: number } {
-  const dir = new THREE.Vector3(-Math.sin(controls.yaw), 0, -Math.cos(controls.yaw));
-  for (const dist of [5, 6.5, 4, 8]) {
-    for (const side of [0, 1.5, -1.5, 3, -3]) {
-      const x = player.pos.x + dir.x * dist + dir.z * side;
-      const z = player.pos.z + dir.z * dist - dir.x * side;
-      const free =
-        Math.hypot(x, z) < WORLD_RADIUS - 2 &&
-        Math.hypot(x - POND.x, z - POND.z) > POND.r + 0.5 &&
-        !env.colliders.some((c) => Math.hypot(c.x - x, c.z - z) < c.r + 1);
-      if (free) return { x, z };
-    }
-  }
-  return { x: player.pos.x + dir.x * 3, z: player.pos.z + dir.z * 3 };
+/** Clear spawn spot(s) in front of you; batches fan out in an arc. */
+function spawnSpots(count = 1): Array<{ x: number; z: number }> {
+  return allocateSpawnSpots(
+    { playerX: player.pos.x, playerZ: player.pos.z, yaw: controls.yaw, worldRadius: WORLD_RADIUS, pond: POND, colliders: env.colliders },
+    count,
+  );
 }
 
-const toBlob = (c: HTMLCanvasElement, type: string, q?: number) =>
-  new Promise<Blob>((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error("encode failed"))), type, q));
-
-async function submitDrawing(cut: Cutout, details: Details) {
-  const spot = spawnSpot();
-  const [image, preview] = await Promise.all([toBlob(cut.canvas, "image/png"), toBlob(cut.preview, "image/jpeg", 0.85)]);
+async function submitDrawing(
+  cut: Cutout,
+  details: Details,
+  options?: { spot?: { x: number; z: number }; quiet?: boolean },
+): Promise<Creation> {
+  const spot = options?.spot ?? spawnSpots(1)[0]!;
+  const { image, preview } = await encodeCutoutBlobs(cut, MAX_IMAGE_BYTES);
   const creation = await uploadCreation(world, { image, preview, hint: details.hint, artist: details.artist, holiday: theme.holiday, x: spot.x, z: spot.z, aspect: cut.aspect });
   addCreation(creation, true, cut.canvas);
-  // Turn to look at the newcomer.
-  const toward = Math.atan2(creation.x - player.pos.x, creation.z - player.pos.z);
-  player.heading = toward;
-  controls.yaw = toward + Math.PI + 0.75; // over the shoulder, so you see both of you
-  controls.pitch = 0.22;
-  player.showcase = { target: new THREE.Vector3(creation.x, groundHeight(creation.x, creation.z), creation.z), height: creation.size, until: performance.now() + 4500 };
-  const by = creation.artist ? ` by ${esc(creation.artist)}` : "";
-  toast(`Meet <b>${esc(creation.name)}</b>, ${article(creation.kind)} ${esc(creation.kind)}${by}!`, 5000);
+  if (!options?.quiet) {
+    // Turn to look at the newcomer.
+    const toward = Math.atan2(creation.x - player.pos.x, creation.z - player.pos.z);
+    player.heading = toward;
+    controls.yaw = toward + Math.PI + 0.75; // over the shoulder, so you see both of you
+    controls.pitch = 0.22;
+    player.showcase = { target: new THREE.Vector3(creation.x, groundHeight(creation.x, creation.z), creation.z), height: creation.size, until: performance.now() + 4500 };
+    const by = creation.artist ? ` by ${esc(creation.artist)}` : "";
+    toast(`Meet <b>${esc(creation.name)}</b>, ${article(creation.kind)} ${esc(creation.kind)}${by}!`, 5000);
+  }
+  return creation;
 }
 
-const capture = new Capture(submitDrawing);
+const capture = new Capture({
+  onSubmit: submitDrawing,
+  allocateSpots: (count) => spawnSpots(count),
+  getWorldCount: () => creationsById.size,
+  onToast: (html, ms) => toast(html, ms),
+});
 $("add").onclick = () => {
   pop();
   capture.open();
