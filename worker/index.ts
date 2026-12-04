@@ -6,6 +6,7 @@ import {
   type Creation,
 } from "../src/shared.ts";
 import { identifyDrawing } from "./ai.ts";
+import { deleteShareCards, handleShare, uploadShareCard } from "./share.ts"; // [share]
 
 export { World } from "./world.ts";
 
@@ -76,6 +77,7 @@ async function createCreation(request: Request, env: Env, world: string): Promis
   const stub = env.WORLD.getByName(world);
   const evicted = await stub.add(creation);
   await Promise.all(evicted.map((old) => env.DRAWINGS.delete(`${world}/${old}.png`)));
+  await deleteShareCards(env, world, evicted); // [share] evicted drawings stop being public
   return json({ creation, ai: identity.source }, 201);
 }
 
@@ -84,6 +86,10 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname;
     const method = request.method;
+
+    // [share] public share routes (/api/share/*) and HTML pages with link-preview meta (/, /s/*, /w/*).
+    const shared = await handleShare(request, env, url);
+    if (shared) return shared;
 
     const m = path.match(/^\/api\/worlds\/([^/]+)(\/.*)?$/);
     if (!m) return error(404, "Not found");
@@ -100,12 +106,15 @@ export default {
     if (rest === "/creations" && method === "POST") {
       return createCreation(request, env, world);
     }
+    // [share] upload a share card; must sit behind the village's access check.
+    if (rest === "/share-cards" && method === "POST") return uploadShareCard(request, env, world);
 
     const del = rest.match(/^\/creations\/([0-9a-f-]{36})$/);
     if (del && method === "DELETE") {
       const removed = await stub.remove(del[1]!);
       if (!removed) return error(404, "No such creation.");
       await env.DRAWINGS.delete(`${world}/${del[1]}.png`);
+      await deleteShareCards(env, world, [del[1]!]); // [share]
       return json({ ok: true });
     }
 

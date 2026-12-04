@@ -23,6 +23,12 @@ The world changes with the seasons. Right now it's **Christmas**: snow, a giant 
    You can add the **artist's first name** ("Who drew it?"). It shows under the drawing's name tag and in the ♥ list, the drawing may thank the child by name, and the name is remembered on that device for next time. Everyone with the world's link can see it, so first names only.
 4. **Shared worlds**. Each world code (`/w/jolly-elf-42`) is one SQLite-backed Durable Object. New drawings and other visitors' penguins are pushed live over hibernatable WebSockets. Use **Invite** to scan a QR code on a phone: draw on the phone and the drawing pops up on the laptop.
 
+### Sharing
+
+**Share** (top bar) shares the village; tapping a drawing, or **Share** in the ♥ list, shares just that drawing. The app draws a share card in the browser (the flat drawing next to its 3D self, plus its name and an invitation to make your own village) and can record a few seconds of video of it hopping. Phones get the system share sheet; elsewhere there's copy link, X, Facebook, WhatsApp, Reddit, email and image/video download (for Instagram and TikTok). No third-party scripts are loaded.
+
+When you share, the card is uploaded to R2 and the link points at `/s/<world>/<id>` (a drawing) or `/w/<world>` (a village). The Worker injects Open Graph and Twitter tags into those pages so link previews show the card; villages without a card fall back to `public/og-default.png`. Someone opening a drawing's link is greeted by it, with buttons to visit the village or start their own. Only the drawing you chose becomes public, the artist's first name is left out unless you tick the box, and deleting a drawing removes its public card too. See `worker/share.ts` and `src/share.ts`.
+
 Controls: WASD or arrow keys to walk, Shift to run, drag to look, scroll to zoom, Space to jump. On touch screens, drag the left side to walk and the right side to look. Tap a drawing to make it hop.
 
 ## Infrastructure (Alchemy)

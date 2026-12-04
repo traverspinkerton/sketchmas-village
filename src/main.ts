@@ -11,6 +11,9 @@ import { pop, sparkle, startMusic, stopMusic } from "./audio.ts";
 import { imageUrl, WORLD_ID_RE, type Creation, type PlayerState } from "./shared.ts";
 import type { Cutout } from "./cutout.ts";
 import type { Details } from "./capture.ts";
+import { Sharing } from "./share.ts"; // [share]
+import { snapshotScene } from "./sharecard.ts"; // [share]
+import { prettyVillageName } from "./shareTypes.ts"; // [share]
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -23,7 +26,7 @@ const newWorldCode = () =>
   `${ADJ[Math.floor(Math.random() * ADJ.length)]}-${NOUN[Math.floor(Math.random() * NOUN.length)]}-${Math.floor(10 + Math.random() * 90)}`;
 
 function resolveWorld(): string {
-  const fromPath = location.pathname.match(/^\/w\/([a-z0-9-]+)/)?.[1];
+  const fromPath = location.pathname.match(/^\/[ws]\/([a-z0-9-]+)/)?.[1]; // [share] /s/<world>/<id> opens that village
   let code = fromPath && WORLD_ID_RE.test(fromPath) ? fromPath : null;
   if (!code) {
     try {
@@ -243,11 +246,42 @@ canvas.addEventListener("pointerup", (e) => {
   sparkle();
   const c = creationsById.get(id);
   if (c) toast(`<b>${esc(c.name)}</b>: “${esc(c.greeting)}”`);
+  if (c) sharing.offer(c); // [share]
 });
 $("jump").addEventListener("pointerdown", (e) => {
   e.stopPropagation();
   controls.jumpRequested = true;
 });
+
+// ---------------------------------------------------------------------------
+// [share] Social sharing (src/share.ts). Integration points for the villages feature are marked TODO(villages).
+
+const sharing = new Sharing({
+  world,
+  villageName: () => prettyVillageName(world), // TODO(villages): the village's real name
+  isLocked: () => false, // TODO(villages): true when the village has a password
+  palette: { skyTop: theme.sky.top, skyBottom: theme.sky.horizon, ground: theme.ground },
+  creations: () => [...creationsById.values()],
+  liveModel: (id) => creatures.get(id)?.pivot ?? null,
+  snapshot: () => snapshotScene(canvas, () => renderer.render(scene, camera)),
+  imageSrc: (id) => imageUrl(world, id), // TODO(villages): include the access token for locked villages
+  fetch: (input, init) => fetch(input, init), // TODO(villages): add `Authorization: Bearer <token>`
+  toast,
+  enterWorld: () => $("start").click(),
+  visit: (id) => visitCreation(id),
+  startNewVillage: () => {
+    // TODO(villages): open the village-creation flow (name + optional password) instead.
+    const code = newWorldCode();
+    try {
+      localStorage.setItem("world", code);
+    } catch {}
+    location.href = `/w/${code}`;
+  },
+  closePanels: () => ["friends", "invite"].forEach((p) => togglePanel(p, false)),
+});
+$("btn-share").onclick = () => sharing.shareVillage();
+void sharing.showLanding();
+// [/share]
 
 // ---------------------------------------------------------------------------
 // Panels
@@ -282,6 +316,21 @@ $("new-world").onclick = () => {
   location.href = `/w/${code}${location.search}`;
 };
 
+/** Walk up to a drawing (♥ list "Visit", and arriving from a share link). */
+function visitCreation(id: string) {
+  const c = creationsById.get(id);
+  if (!c) return;
+  const cr = creatures.get(id);
+  const at = cr ? cr.root.position : new THREE.Vector3(c.x, 0, c.z);
+  const len = Math.hypot(at.x, at.z);
+  const dx = len > 0.1 ? at.x / len : 0, dz = len > 0.1 ? at.z / len : -1;
+  const px = at.x - dx * 3.5, pz = at.z - dz * 3.5;
+  player.pos.set(px, groundHeight(px, pz), pz);
+  controls.yaw = Math.atan2(player.pos.x - at.x, player.pos.z - at.z);
+  togglePanel("friends", false);
+  creatures.react(id);
+}
+
 function renderFriends() {
   const list = $("friends-list");
   const items = [...creationsById.values()].sort((a, b) => b.createdAt - a.createdAt);
@@ -294,17 +343,7 @@ function renderFriends() {
       const visit = document.createElement("button");
       visit.className = "visit";
       visit.textContent = "Visit";
-      visit.onclick = () => {
-        const cr = creatures.get(c.id);
-        const at = cr ? cr.root.position : new THREE.Vector3(c.x, 0, c.z);
-        const len = Math.hypot(at.x, at.z);
-        const dx = len > 0.1 ? at.x / len : 0, dz = len > 0.1 ? at.z / len : -1;
-        const px = at.x - dx * 3.5, pz = at.z - dz * 3.5;
-        player.pos.set(px, groundHeight(px, pz), pz);
-        controls.yaw = Math.atan2(player.pos.x - at.x, player.pos.z - at.z);
-        togglePanel("friends", false);
-        creatures.react(c.id);
-      };
+      visit.onclick = () => visitCreation(c.id);
       const del = document.createElement("button");
       del.textContent = "Remove";
       del.onclick = async () => {
@@ -316,7 +355,7 @@ function renderFriends() {
           toast("Couldn't remove that one. Try again?");
         }
       };
-      li.append(visit, del);
+      li.append(visit, sharing.friendButton(c), del); // [share]
       return li;
     }),
   );
