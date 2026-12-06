@@ -1,0 +1,23 @@
+# Gradle / Android build outputs
+.gradle/
+.kotlin/
+build/
+app/build/
+captures/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+
+# Local machine config (SDK path, signing)
+local.properties
+*.keystore
+*.jks
+
+# IDE
+.idea/
+*.iml
+.DS_Store
+.cxx/
+.externalNativeBuild/

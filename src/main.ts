@@ -3,7 +3,8 @@ import * as THREE from "three";
 import { CSS2DRenderer } from "three/examples/jsm/renderers/CSS2DRenderer.js";
 import { resolveTheme } from "./theme.ts";
 import { buildWorld, groundHeight, POND, WORLD_RADIUS } from "./world.ts";
-import { createGraphicsPipeline } from "./graphics.ts";
+import { createStyleController } from "./graphics.ts";
+import { createFilamentGraphics } from "./filament/bridge.ts";
 import { Controls, makeCharacter, Player, waddle, angleLerp, raycastGround, type CharacterModel } from "./player.ts";
 import {
   CHARACTERS,
@@ -52,7 +53,6 @@ import { cutoutFromPolished, encodeCutoutBlobs, type Cutout } from "./cutout.ts"
 import { allocateSpawnSpots } from "./batch.ts";
 import type { Details } from "./capture.ts";
 import { Sharing } from "./share.ts"; // [share]
-import { snapshotScene } from "./sharecard.ts"; // [share]
 import { prettyVillageName } from "./shareTypes.ts"; // [share]
 // [kids]
 import "./kids.css";
@@ -71,7 +71,6 @@ interface QualitySpec {
   shadows: boolean;
   shadowMapSize: number;
   shadowRadius: number;
-  shadowInterval: number;
   particleRatio: number;
 }
 const TIER_ORDER: readonly QualityTier[] = ["low", "medium", "high"];
@@ -87,19 +86,13 @@ function createSceneBase(theme: ReturnType<typeof resolveTheme>) {
   const lowEnd = coarse || (hwCores !== undefined && hwCores <= 4) || (devMem !== undefined && devMem <= 4);
 
   const QUALITY_TIERS: Record<QualityTier, QualitySpec> = {
-    high: { maxDpr: coarse ? 1.35 : 1.75, shadows: true, shadowMapSize: coarse ? 1024 : 2048, shadowRadius: 28, shadowInterval: 1, particleRatio: 1 },
-    medium: { maxDpr: coarse ? 1.2 : 1.25, shadows: true, shadowMapSize: 1024, shadowRadius: 22, shadowInterval: 2, particleRatio: 0.55 },
-    low: { maxDpr: 1, shadows: false, shadowMapSize: 512, shadowRadius: 20, shadowInterval: 4, particleRatio: 0.3 },
+    high: { maxDpr: coarse ? 1.35 : 1.75, shadows: true, shadowMapSize: coarse ? 1024 : 2048, shadowRadius: 28, particleRatio: 1 },
+    medium: { maxDpr: coarse ? 1.2 : 1.25, shadows: true, shadowMapSize: 1024, shadowRadius: 22, particleRatio: 0.55 },
+    low: { maxDpr: 1, shadows: false, shadowMapSize: 512, shadowRadius: 20, particleRatio: 0.3 },
   };
 
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance", stencil: false });
-  renderer.shadowMap.enabled = true;
-  renderer.shadowMap.autoUpdate = false;
-  renderer.shadowMap.type = THREE.PCFShadowMap;
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.26;
-  renderer.outputColorSpace = THREE.SRGBColorSpace;
-
+  // three.js is the scene graph; Google Filament (WebAssembly) draws it into `canvas`.
+  // See src/filament/bridge.ts and docs/renderer-migration.md.
   const labels = new CSS2DRenderer({ element: $("labels") });
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(55, 1, 0.1, 280);
@@ -108,7 +101,15 @@ function createSceneBase(theme: ReturnType<typeof resolveTheme>) {
   env.sun.shadow.radius = 2.4;
 
   let currentTier: QualityTier = lowEnd ? "medium" : "high";
-  const graphics = createGraphicsPipeline(renderer, scene, camera, theme, currentTier);
+  const graphics = createFilamentGraphics({
+    canvas,
+    scene,
+    camera,
+    theme,
+    sun: env.sun,
+    style: createStyleController(theme, currentTier),
+  });
+  let pixelRatio = 1;
   let qualityLocked = false;
   const qualityListeners = new Set<(tier: QualityTier) => void>(); // [mobile]
   const quality = {
@@ -130,10 +131,11 @@ function createSceneBase(theme: ReturnType<typeof resolveTheme>) {
 
   function resize() {
     const w = window.innerWidth, h = window.innerHeight;
-    renderer.setSize(w, h, false);
-    graphics.resize(w, h, renderer.getPixelRatio());
+    canvas.width = Math.max(1, Math.floor(w * pixelRatio));
+    canvas.height = Math.max(1, Math.floor(h * pixelRatio));
+    graphics.resize(w, h, pixelRatio);
     labels.setSize(w, h);
-    env.setViewportHeight(renderer.domElement.height);
+    env.setViewportHeight(canvas.height);
     camera.aspect = w / h;
     camera.fov = w < h ? 68 : 55;
     camera.updateProjectionMatrix();
@@ -143,20 +145,11 @@ function createSceneBase(theme: ReturnType<typeof resolveTheme>) {
     currentTier = tier;
     const spec = QUALITY_TIERS[tier];
     const dpr = Math.min(window.devicePixelRatio || 1, spec.maxDpr);
-    renderer.setPixelRatio(dpr);
+    pixelRatio = dpr;
     graphics.setTier(tier);
     resize();
-    renderer.shadowMap.enabled = spec.shadows;
     env.sun.castShadow = spec.shadows;
-    if (spec.shadows) {
-      if (env.sun.shadow.mapSize.x !== spec.shadowMapSize) {
-        env.sun.shadow.map?.dispose();
-        env.sun.shadow.map = null;
-        env.sun.shadow.mapSize.set(spec.shadowMapSize, spec.shadowMapSize);
-      }
-      env.setShadowBounds(spec.shadowRadius);
-      renderer.shadowMap.needsUpdate = true;
-    }
+    if (spec.shadows) env.setShadowBounds(spec.shadowRadius);
     env.setParticleRatio(spec.particleRatio);
     quality.tier = tier;
     quality.dpr = +dpr.toFixed(2);
@@ -177,7 +170,6 @@ function createSceneBase(theme: ReturnType<typeof resolveTheme>) {
   let sampleFrames = 0;
   let goodWindows = 0;
   let upgradeCooldownUntil = 0;
-  let shadowFrameCounter = 0;
 
   function sampleFrameTime(now: number) {
     if (lastFrameNow > 0) {
@@ -230,11 +222,6 @@ function createSceneBase(theme: ReturnType<typeof resolveTheme>) {
       const dt = Math.min(0.05, timer.getDelta());
       const t = timer.getElapsed();
       step(dt, t, now);
-      const spec = QUALITY_TIERS[currentTier];
-      if (spec.shadows && ++shadowFrameCounter >= spec.shadowInterval) {
-        renderer.shadowMap.needsUpdate = true;
-        shadowFrameCounter = 0;
-      }
       graphics.update(t);
       graphics.render();
       const wantLabels = shouldRenderLabels();
@@ -264,11 +251,8 @@ function createSceneBase(theme: ReturnType<typeof resolveTheme>) {
         pauseLoop();
         controls.reset();
       },
-      onRestored: () => {
-        contextLost = false;
-        applyQuality(currentTier);
-        resumeLoop();
-      },
+      // Filament can't rebuild its GPU state on a restored context; start fresh instead.
+      onRestored: () => location.reload(),
     });
     // [/mobile]
     if (!document.hidden) rafId = requestAnimationFrame(frame);
@@ -282,14 +266,14 @@ function createSceneBase(theme: ReturnType<typeof resolveTheme>) {
   controls.yaw = 0;
   camera.position.set(0, 4, 20);
 
-  return { canvas, coarse, renderer, graphics, labels, scene, camera, env, controls, player, quality, runLoop };
+  return { canvas, coarse, graphics, labels, scene, camera, env, controls, player, quality, runLoop };
 }
 
 /** Home / landing screen: render an orbiting background village while user creates or joins a village. */
 function bootHome() {
   const theme = resolveTheme(DEFAULT_THEME_SETTINGS);
   document.title = "Sketch Village";
-  const { renderer, graphics, scene, camera, env, controls, player, quality, runLoop } = createSceneBase(theme);
+  const { graphics, scene, camera, env, controls, player, quality, runLoop } = createSceneBase(theme);
   initHomeScreen();
 
   runLoop(
@@ -300,7 +284,14 @@ function bootHome() {
     },
     () => false,
   );
-  (window as unknown as { sketchVillage: object }).sketchVillage = { mode: "home", theme, player, controls, camera, renderer, graphics, scene, quality };
+  (window as unknown as { sketchVillage: object }).sketchVillage = { mode: "home", theme, player, controls, camera, graphics, scene, quality };
+
+  // Dev only: export the village and characters for the native apps (see shared/README.md).
+  if (import.meta.env.DEV && new URLSearchParams(location.search).has("exportAssets")) {
+    void import("./filament/export-assets.ts").then(({ runAssetExport }) =>
+      runAssetExport({ bridge: () => graphics.bridge, scene, theme, playerRoot: player.penguin.root, colliders: env.colliders }),
+    );
+  }
 }
 
 /** Active village route (/w/<code>). */
@@ -327,7 +318,7 @@ async function bootVillage(world: string) {
   }
 
   const theme = resolveTheme(worldInfo.theme);
-  const { canvas, coarse, renderer, graphics, labels, scene, camera, env, controls, player, quality, runLoop } = createSceneBase(theme);
+  const { canvas, coarse, graphics, labels, scene, camera, env, controls, player, quality, runLoop } = createSceneBase(theme);
   void labels;
 
   function applyWorldInfo(info: WorldInfo) {
@@ -899,7 +890,7 @@ async function bootVillage(world: string) {
     palette: { skyTop: theme.sky.top, skyBottom: theme.sky.horizon, ground: theme.ground },
     creations: () => [...creationsById.values()],
     liveModel: (id) => creatures.get(id)?.pivot ?? null,
-    snapshot: () => snapshotScene(canvas, () => graphics.render()),
+    snapshot: () => graphics.capture(),
     imageSrc: (id) => imageUrl(world, id), // the key provider (net.ts) adds ?key= for locked villages
     fetch: async (input, init) => {
       const headers = new Headers(init?.headers);
@@ -1134,7 +1125,6 @@ async function bootVillage(world: string) {
     controls,
     capture,
     camera,
-    renderer,
     graphics,
     scene,
     quality,

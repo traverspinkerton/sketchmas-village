@@ -40,7 +40,7 @@ export interface ShareHost {
   /** The creature's animated group in the scene (cloned for the card), if it's loaded. */
   liveModel(id: string): THREE.Object3D | null;
   /** A fresh frame of the village, for the village card. */
-  snapshot(): HTMLCanvasElement | null;
+  snapshot(): Promise<HTMLCanvasElement | null>;
   /** URL of a drawing's cutout PNG, with whatever access the village needs. */
   imageSrc(id: string): string;
   /** fetch() with the village's access token (`Authorization: Bearer`). */
@@ -336,7 +336,7 @@ export class Sharing {
   }
 
   private async renderVillageCard() {
-    const snapshot = this.host.snapshot();
+    const snapshot = await this.host.snapshot();
     const recent = this.host.creations().sort((a, b) => b.createdAt - a.createdAt).slice(0, 3);
     const drawings = (await Promise.all(recent.map((c) => loadImage(this.host.imageSrc(c.id)).catch(() => null)))).filter((d): d is HTMLImageElement => !!d);
     return renderVillageCard({ snapshot, drawings, village: this.host.villageName(), count: this.host.creations().length, host: location.host, palette: this.host.palette });

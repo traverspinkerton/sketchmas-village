@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A puffy gold star sitting on a snowy hill (the village's tree-top star). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#FFFFFFFF" android:pathData="M18,78 C30,64 44,62 54,66 C64,62 78,64 90,78 L90,90 L18,90 Z" />
+    <path android:fillColor="#FF2F7D5B" android:pathData="M54,30 L68,66 L40,66 Z" />
+    <path android:fillColor="#FFFFD54A" android:strokeColor="#FF2A2C48" android:strokeWidth="2.5" android:strokeLineJoin="round"
+        android:pathData="M54,20 L58.7,30.5 L70,31.6 L61.4,39.1 L64,50.2 L54,44.3 L44,50.2 L46.6,39.1 L38,31.6 L49.3,30.5 Z" />
+    <path android:fillColor="#FFE63946" android:pathData="M45,62 m-3,0 a3,3 0,1 1,6 0 a3,3 0,1 1,-6 0" />
+    <path android:fillColor="#FF4CC9F0" android:pathData="M60,56 m-2.6,0 a2.6,2.6 0,1 1,5.2 0 a2.6,2.6 0,1 1,-5.2 0" />
+</vector>

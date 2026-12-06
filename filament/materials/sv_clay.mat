@@ -1,0 +1,391 @@
+// Sketch Village: one lit "uber" material that reproduces every lit Three.js
+// material in the village (clay props, ground, playable characters, plush
+// drawings, toon toys, plain standard/lambert meshes).
+//
+// Lighting is evaluated by hand inside `surfaceShading` so it matches
+// Three.js' MeshStandard / MeshToon / MeshLambert math (sun + bounce +
+// hemisphere + a soft sky-dome environment), and Filament only supplies
+// the sun's shadow visibility. The storybook stylization from world.ts,
+// characters.ts and cartoon.ts then runs on the total lit colour, the same
+// way the Three.js `onBeforeCompile` patches do.
+//
+// Per-frame values come from the view's material globals:
+//   G0 = (time, styleAmount, windStrength, grainStrength)
+//   G1 = (rimStrength, aoStrength, wrapStrength, gouacheStrength)
+//   G2 = (hatchStrength, fogNear, fogFar, envIntensity)
+//
+// kind: 0 clay prop, 1 ground, 2 character, 3 plush drawing body,
+//       4 toon, 5 standard, 6 lambert
+material {
+    name : sv_clay,
+    shadingModel : lit,
+    customSurfaceShading : true,
+    requires : [ color, uv0, custom0, custom1 ],
+    parameters : [
+        { type : float4, name : baseColor },
+        { type : float3, name : emissive },
+        { type : sampler2d, name : map },
+        { type : float, name : useMap },
+        { type : float2, name : mapRepeat },
+        { type : float, name : kind },
+        { type : float, name : swayAmp },
+        { type : float, name : aoMode },
+        { type : float, name : roughnessValue },
+        { type : float, name : metalnessValue },
+        { type : float, name : envMapIntensity },
+        { type : float, name : useFog },
+        { type : float, name : isSnow },
+        { type : float3, name : rimColor },
+        { type : float3, name : shadowTint },
+        { type : float3, name : inkColor },
+        { type : float3, name : fogColor },
+        { type : float3, name : hemiSky },
+        { type : float3, name : hemiGround },
+        { type : float3, name : sunRadiance },
+        { type : float3, name : sunDir },
+        { type : float3, name : bounceRadiance },
+        { type : float3, name : bounceDir },
+        { type : float3, name : envTop },
+        { type : float3, name : envHorizon },
+        { type : float3, name : envGround }
+    ],
+    variables : [
+        userPos,
+        localPos
+    ],
+    specularAmbientOcclusion : none,
+    multiBounceAmbientOcclusion : false
+}
+
+vertex {
+    float svGroundH(vec2 p) {
+        float r = length(p);
+        float hills = sin(p.x * 0.15) * cos(p.y * 0.13) * 0.55 + sin((p.x + p.y) * 0.07) * 0.45;
+        float pond = smoothstep(6.5, 10.5, length(p - vec2(-26.0, 9.0)));
+        float rim = smoothstep(44.0, 70.0, r) * (r - 44.0) * 0.55;
+        return hills * smoothstep(20.0, 30.0, r) * pond + rim;
+    }
+
+    void materialVertex(inout MaterialVertexInputs material) {
+        // custom0.xyz: position before any instance transform (local space)
+        // custom1: (instance origin x, origin z, instance yaw, instance scale)
+        vec3 lp = getCustom0().xyz;
+        vec4 inst = getCustom1();
+        vec4 g0 = getMaterialGlobal0();
+
+        if (materialParams.swayAmp > 0.0) {
+            vec2 origin = inst.xy;
+            float phase = origin.x * 0.37 + origin.y * 0.29;
+            float h = max(0.0, lp.y - 0.35);
+            float wave = sin(g0.x * 1.45 + phase + lp.y * 0.6);
+            float wave2 = cos(g0.x * 1.1 + phase * 1.3);
+            float amp = materialParams.swayAmp * g0.z * smoothstep(0.0, 2.2, h);
+            vec3 d = vec3(wave * amp, 0.0, wave2 * amp * 0.7);
+            float c = cos(inst.z);
+            float s = sin(inst.z);
+            vec3 dw = vec3(d.x * c + d.z * s, 0.0, -d.x * s + d.z * c) * inst.w;
+            material.worldPosition.xyz += mulMat3x3Float3(getWorldFromModelMatrix(), dw).xyz;
+        }
+
+        vec3 uw = mulMat4x4Float3(getUserWorldFromWorldMatrix(), material.worldPosition.xyz).xyz;
+        float baseH = 99.0;
+        if (int(materialParams.aoMode + 0.5) == 0) {
+            baseH = lp.y;
+        } else if (int(materialParams.aoMode + 0.5) == 1) {
+            baseH = uw.y - svGroundH(uw.xz);
+        }
+        material.userPos = vec4(uw, baseH);
+        material.localPos = vec4(lp, 0.0);
+    }
+}
+
+fragment {
+    float svHash3(vec3 p) {
+        p = fract(p * 0.3183099 + 0.1);
+        p *= 17.0;
+        return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+    }
+    float svNoise3(vec3 x) {
+        vec3 i = floor(x);
+        vec3 f = fract(x);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(
+            mix(mix(svHash3(i + vec3(0.0, 0.0, 0.0)), svHash3(i + vec3(1.0, 0.0, 0.0)), f.x),
+                mix(svHash3(i + vec3(0.0, 1.0, 0.0)), svHash3(i + vec3(1.0, 1.0, 0.0)), f.x), f.y),
+            mix(mix(svHash3(i + vec3(0.0, 0.0, 1.0)), svHash3(i + vec3(1.0, 0.0, 1.0)), f.x),
+                mix(svHash3(i + vec3(0.0, 1.0, 1.0)), svHash3(i + vec3(1.0, 1.0, 1.0)), f.x), f.y),
+            f.z);
+    }
+    float gHash(vec2 p) {
+        p = fract(p * vec2(234.34, 435.345));
+        p += dot(p, p + 34.23);
+        return fract(p.x * p.y);
+    }
+    vec2 gHash2(vec2 p) {
+        return vec2(gHash(p), gHash(p + vec2(37.2, 17.9)));
+    }
+    float gNoise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(mix(gHash(i), gHash(i + vec2(1.0, 0.0)), f.x),
+                   mix(gHash(i + vec2(0.0, 1.0)), gHash(i + vec2(1.0, 1.0)), f.x), f.y);
+    }
+    vec2 gCobble(vec2 p) {
+        vec2 ip = floor(p);
+        vec2 fp = fract(p);
+        float d1 = 8.0;
+        float d2 = 8.0;
+        float id = 0.0;
+        for (int y = -1; y <= 1; y++) {
+            for (int x = -1; x <= 1; x++) {
+                vec2 nb = vec2(float(x), float(y));
+                vec2 rnd = gHash2(ip + nb);
+                vec2 pt = nb + 0.18 + 0.64 * rnd - fp;
+                float d = dot(pt, pt);
+                if (d < d1) {
+                    d2 = d1;
+                    d1 = d;
+                    id = rnd.x;
+                } else if (d < d2) {
+                    d2 = d;
+                }
+            }
+        }
+        return vec2(sqrt(d2) - sqrt(d1), id);
+    }
+    float plHash(vec2 p) {
+        p = fract(p * vec2(127.1, 311.7));
+        p += dot(p, p + 34.23);
+        return fract(p.x * p.y);
+    }
+    float luma(vec3 c) {
+        return dot(c, vec3(0.299, 0.587, 0.114));
+    }
+    // cartoon.ts makeSoftToonGradient(), sampled with linear filtering
+    float toonRamp(float u) {
+        float s1 = smoothstep(0.30, 0.42, u);
+        float s2 = smoothstep(0.68, 0.80, u);
+        return 0.68 + 0.19 * s1 + 0.13 * s2;
+    }
+    vec3 envDome(vec3 d) {
+        vec3 c = d.y >= 0.0
+            ? mix(materialParams.envHorizon, materialParams.envTop, smoothstep(0.0, 0.7, d.y))
+            : mix(materialParams.envHorizon, materialParams.envGround, smoothstep(0.0, -0.5, d.y));
+        return c;
+    }
+    float D_GGXsv(float a, float NoH) {
+        float a2 = a * a;
+        float d = NoH * NoH * (a2 - 1.0) + 1.0;
+        return a2 / (PI * d * d);
+    }
+    float V_Smith(float a, float NoV, float NoL) {
+        float a2 = a * a;
+        float gv = NoL * sqrt(a2 + (1.0 - a2) * NoV * NoV);
+        float gl = NoV * sqrt(a2 + (1.0 - a2) * NoL * NoL);
+        return 0.5 / max(gv + gl, 1e-5);
+    }
+
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        vec4 c = materialParams.baseColor * getColor();
+        if (materialParams.useMap > 0.5) {
+            c *= texture(materialParams_map, getUV0() * materialParams.mapRepeat);
+        }
+
+        if (int(materialParams.kind + 0.5) == 1) {
+            // ground.onBeforeCompile <color_fragment>
+            float styleAmount = getMaterialGlobal0().y;
+            float gouache = getMaterialGlobal1().w;
+            if (styleAmount > 0.01) {
+                vec2 gp = variable_userPos.xz;
+                float ringDist = abs(length(gp) - 17.0);
+                float pathMask = 1.0 - smoothstep(1.32, 2.02, ringDist);
+                float nBroad = gNoise(gp * 0.22);
+                float nMed = gNoise(gp * 0.65);
+                float nFine = gNoise(gp * 2.6);
+                float terrainVar = (nBroad - 0.5) * (0.09 + 0.08 * gouache) + (nMed - 0.5) * 0.09 + (nFine - 0.5) * 0.05;
+                vec2 cob = gCobble(gp * 1.45);
+                float mortar = 1.0 - smoothstep(0.04, 0.14, cob.x);
+                float stoneTint = (cob.y - 0.5) * 0.22;
+                float pathVar = stoneTint - mortar * (0.14 + 0.12 * gouache);
+                c.rgb *= 1.0 + mix(terrainVar, pathVar, pathMask) * styleAmount;
+                float edgeLine = smoothstep(1.28, 1.65, ringDist) * (1.0 - smoothstep(1.65, 2.08, ringDist));
+                c.rgb *= 1.0 - edgeLine * (0.09 + 0.07 * gouache) * styleAmount;
+            }
+        }
+
+        material.baseColor = vec4(c.rgb, 1.0);
+        material.roughness = materialParams.roughnessValue;
+        material.metallic = materialParams.metalnessValue;
+        material.reflectance = 0.5;
+        material.ambientOcclusion = 1.0;
+    }
+
+    vec3 surfaceShading(const MaterialInputs materialInputs, const ShadingData shadingData,
+            const LightData lightData) {
+        vec4 g0 = getMaterialGlobal0();
+        vec4 g1 = getMaterialGlobal1();
+        vec4 g2 = getMaterialGlobal2();
+        float time = g0.x;
+        float styleAmount = g0.y;
+        float grainStrength = g0.w;
+        float rimStrength = g1.x;
+        float aoStrength = g1.y;
+        float wrapStrength = g1.z;
+        float gouacheStrength = g1.w;
+        float hatchStrength = g2.x;
+        float envIntensity = g2.w;
+
+        int kind = int(materialParams.kind + 0.5);
+        vec3 diffuseColor = materialInputs.baseColor.rgb;
+        vec3 N = shading_normal;
+        vec3 V = shading_view;
+        vec3 wp = variable_userPos.xyz;
+        float baseH = variable_userPos.w;
+        vec3 lp = variable_localPos.xyz;
+        float viewDist = length(getWorldCameraPosition() - getWorldPosition());
+        float viewDepth = -mulMat4x4Float3(getViewFromWorldMatrix(), getWorldPosition()).z;
+
+        // ---- Three.js lighting --------------------------------------------
+        float visibility = lightData.visibility;
+        vec3 L = normalize(materialParams.sunDir);
+        vec3 Lb = normalize(materialParams.bounceDir);
+        float metal = materialParams.metalnessValue;
+        float rough = clamp(materialParams.roughnessValue, 0.0525, 1.0);
+        vec3 hemi = mix(materialParams.hemiGround, materialParams.hemiSky, 0.5 * N.y + 0.5);
+
+        vec3 outgoing;
+        if (kind == 3 || kind == 4) {
+            // MeshToonMaterial
+            vec3 irr = toonRamp(dot(N, L) * 0.5 + 0.5) * materialParams.sunRadiance * visibility
+                     + toonRamp(dot(N, Lb) * 0.5 + 0.5) * materialParams.bounceRadiance;
+            outgoing = (irr + hemi) * diffuseColor * (1.0 / PI);
+        } else if (kind == 6) {
+            // MeshLambertMaterial
+            vec3 irr = saturate(dot(N, L)) * materialParams.sunRadiance * visibility
+                     + saturate(dot(N, Lb)) * materialParams.bounceRadiance;
+            outgoing = (irr + hemi) * diffuseColor * (1.0 / PI);
+        } else {
+            // MeshStandardMaterial (GGX + Lambert, dome environment)
+            vec3 diff = diffuseColor * (1.0 - metal);
+            vec3 f0 = mix(vec3(0.04), diffuseColor, metal);
+            float a = rough * rough;
+            float NoV = max(dot(N, V), 1e-4);
+            vec3 direct = vec3(0.0);
+            for (int i = 0; i < 2; i++) {
+                vec3 l = i == 0 ? L : Lb;
+                vec3 rad = i == 0 ? materialParams.sunRadiance * visibility : materialParams.bounceRadiance;
+                float NoL = saturate(dot(N, l));
+                vec3 H = normalize(l + V);
+                float NoH = saturate(dot(N, H));
+                float VoH = saturate(dot(V, H));
+                vec3 F = f0 + (vec3(1.0) - f0) * pow5(1.0 - VoH);
+                vec3 spec = F * (D_GGXsv(a, NoH) * V_Smith(a, NoV, NoL));
+                direct += NoL * rad * (diff * (1.0 / PI) + spec);
+            }
+            float envI = materialParams.envMapIntensity * envIntensity;
+            vec3 envDiffuse = envDome(N) * envI * diff;
+            vec3 R = reflect(-V, N);
+            vec3 Fr = f0 + (max(vec3(1.0 - rough), f0) - f0) * pow5(1.0 - NoV);
+            vec3 envSpec = mix(envDome(R), envDome(N), rough) * envI * Fr;
+            outgoing = direct + hemi * diff * (1.0 / PI) + envDiffuse + envSpec;
+        }
+        outgoing += materialParams.emissive;
+
+        // ---- Storybook stylization ---------------------------------------
+        if (kind == 0 && styleAmount > 0.01) {
+            float baseLuma = luma(diffuseColor);
+            float lightRatio = clamp(luma(outgoing) / max(0.08, baseLuma), 0.0, 1.8);
+            if (gouacheStrength > 0.01) {
+                float washBroad = svNoise3(wp * 1.15) - 0.5;
+                float washBrush = svNoise3(wp * vec3(4.2, 2.8, 4.2)) - 0.5;
+                float brushVar = (washBroad * 0.65 + washBrush * 0.35) * 0.24 * gouacheStrength;
+                float band1 = smoothstep(0.32, 0.44, lightRatio + brushVar * 0.5);
+                float band2 = smoothstep(0.68, 0.82, lightRatio + brushVar * 0.4);
+                float stepped = 0.46 + band1 * 0.30 + band2 * 0.28;
+                float ratioScale = mix(1.0, stepped / max(0.22, lightRatio), 0.52 * gouacheStrength);
+                outgoing *= ratioScale * (1.0 + brushVar);
+                float coolShadow = (1.0 - band1) * gouacheStrength;
+                outgoing = mix(outgoing, outgoing * mix(vec3(1.0), materialParams.shadowTint * 1.45, 0.48), coolShadow);
+            }
+            float grain = (svNoise3(wp * 3.8) - 0.5) * 0.65 + (svNoise3(wp * 11.5) - 0.5) * 0.35;
+            outgoing *= 1.0 + grain * grainStrength * 2.1;
+            float groundAo = mix(1.0 - aoStrength, 1.0, smoothstep(-0.05, 1.35, baseH));
+            outgoing = mix(outgoing * mix(vec3(1.0), materialParams.shadowTint * 1.2, 0.3), outgoing, groundAo);
+            outgoing *= groundAo;
+            if (hatchStrength > 0.01) {
+                float distFadeH = 1.0 - smoothstep(22.0, 62.0, viewDist);
+                float darkMask = (1.0 - smoothstep(0.34, 0.64, lightRatio * groundAo)) * distFadeH;
+                if (darkMask > 0.02) {
+                    vec2 sc = gl_FragCoord.xy;
+                    float wobble = (svNoise3(wp * 2.5) - 0.5) * 2.6;
+                    float h1 = smoothstep(0.55, 0.92, sin((sc.x + sc.y) * 0.78 + wobble));
+                    float h2 = smoothstep(0.65, 0.95, sin((sc.x - sc.y) * 0.72 - wobble));
+                    float crossMask = (1.0 - smoothstep(0.18, 0.38, lightRatio * groundAo)) * 0.55;
+                    float hatch = clamp(h1 * 0.7 + h2 * crossMask, 0.0, 1.0) * darkMask * hatchStrength * 0.34;
+                    outgoing = mix(outgoing, outgoing * mix(vec3(1.0), materialParams.inkColor * 1.15, 0.72), hatch);
+                }
+            }
+            float rim = pow(1.0 - max(dot(N, V), 0.0), 2.8);
+            float upMask = smoothstep(-0.35, 0.75, N.y);
+            float rimAtten = 1.0 - smoothstep(0.6, 0.96, baseLuma) * 0.7;
+            outgoing += mix(diffuseColor, materialParams.rimColor, 0.55) * rim * (0.5 + 0.5 * upMask) * rimStrength * 0.42 * rimAtten;
+            outgoing += diffuseColor * wrapStrength * 0.06 * rimAtten;
+        } else if (kind == 1 && styleAmount > 0.01) {
+            float grdRatio = clamp(luma(outgoing) / max(0.08, luma(diffuseColor)), 0.0, 1.6);
+            if (gouacheStrength > 0.01) {
+                float shadowArea = 1.0 - smoothstep(0.45, 0.72, grdRatio);
+                outgoing = mix(outgoing, outgoing * mix(vec3(1.0), materialParams.shadowTint * 1.42, 0.42), shadowArea * gouacheStrength);
+                if (hatchStrength > 0.01 && shadowArea > 0.05) {
+                    float distFadeG = 1.0 - smoothstep(18.0, 52.0, viewDist);
+                    vec2 sc = gl_FragCoord.xy;
+                    float wob = (gNoise(wp.xz * 2.2) - 0.5) * 2.4;
+                    float hLine = smoothstep(0.56, 0.92, sin((sc.x + sc.y) * 0.74 + wob));
+                    float hAmt = hLine * shadowArea * distFadeG * hatchStrength * 0.24;
+                    outgoing = mix(outgoing, outgoing * mix(vec3(1.0), materialParams.inkColor * 1.2, 0.65), hAmt);
+                }
+            }
+            if (materialParams.isSnow > 0.5) {
+                float ringDist2 = abs(length(wp.xz) - 17.0);
+                float snowMask = smoothstep(1.3, 2.1, ringDist2);
+                float distFade = 1.0 - smoothstep(16.0, 42.0, viewDist);
+                vec2 cell = floor(wp.xz * 7.5);
+                float r1 = gHash(cell);
+                float r2 = gHash(cell + 19.37);
+                vec3 flakeN = normalize(vec3((r1 - 0.5) * 1.2, 1.0, (r2 - 0.5) * 1.2));
+                vec3 halfV = normalize(L + V);
+                float glint = pow(max(dot(flakeN, halfV), 0.0), 48.0);
+                float sparkle = step(0.86, r1) * glint * snowMask * distFade * styleAmount;
+                outgoing += vec3(0.95, 1.0, 1.15) * sparkle * 0.65;
+            }
+        } else if (kind == 2 && styleAmount > 0.01) {
+            float chRim = pow(1.0 - max(dot(N, V), 0.0), 2.5);
+            float chFuzz = (svHash3(floor(lp * 55.0)) - 0.5) * grainStrength * 0.9;
+            outgoing *= 1.0 + chFuzz * styleAmount;
+            outgoing += mix(diffuseColor, materialParams.rimColor, 0.55) * chRim * rimStrength * 0.7;
+            outgoing += diffuseColor * wrapStrength * 0.14;
+        } else if (kind == 3) {
+            float ndv = max(dot(N, V), 0.0);
+            float cartoonRim = pow(1.0 - ndv, 2.4);
+            float weave = (plHash(floor(lp.xy * 110.0)) - 0.5) * 0.55 + (sin(lp.x * 180.0) * sin(lp.y * 180.0)) * 0.45;
+            outgoing *= 1.0 + weave * grainStrength * 0.85 * styleAmount;
+            float rimBoost = 0.24 + rimStrength * 0.65;
+            float fuzzRim = pow(1.0 - ndv, 1.85);
+            vec3 rimTint = mix(diffuseColor, materialParams.rimColor, 0.56);
+            outgoing += diffuseColor * (0.14 + wrapStrength * 0.16)
+                + rimTint * cartoonRim * rimBoost
+                + rimTint * fuzzRim * rimStrength * 0.16 * styleAmount;
+            outgoing = mix(outgoing, diffuseColor * 1.04, 0.3);
+            float popL = luma(outgoing);
+            outgoing = max(mix(vec3(popL), outgoing, 1.16), vec3(0.0));
+            outgoing = min(outgoing, vec3(1.22));
+        }
+
+        if (materialParams.useFog > 0.5) {
+            float fogFactor = smoothstep(g2.y, g2.z, viewDepth);
+            outgoing = mix(outgoing, materialParams.fogColor, fogFactor);
+        }
+        return outgoing;
+    }
+}

@@ -1,0 +1,155 @@
+// Sketch Village: camera-facing quads that stand in for Three.js Points,
+// Sprites and the batched lamp glows (Filament has no gl_PointSize, so every
+// point is expanded into a quad on the CPU and sized here exactly like the
+// original point shaders, including their pixel clamps).
+// Compiled per blending mode: matc -TBLENDING=transparent|add
+//
+// Vertex data: position = point centre (model space), uv0 = quad corner,
+//              color = point colour, custom0 = (phase, speed, offsetX, offsetY)
+//
+// kind: 0 sprite (world-size quad)          1 fairy lights (world.ts lightsMat)
+//       2 chimney smoke (smokeMat)          3 falling particles (particlesMat)
+//       4 lamp glow billboards              5 PointsMaterial (size attenuated)
+material {
+    name : sv_billboard_${BLENDING},
+    shadingModel : unlit,
+    blending : ${BLENDING},
+    depthWrite : false,
+    culling : none,
+    requires : [ color, uv0, custom0 ],
+    flipUV : false,
+    parameters : [
+        { type : float, name : kind },
+        { type : sampler2d, name : map },
+        { type : float4, name : tint },
+        { type : float, name : size },
+        { type : float3, name : focus },
+        { type : float2, name : boxSize },
+        { type : float, name : fall },
+        { type : float, name : glowy },
+        { type : float, name : useFog },
+        { type : float3, name : fogColor }
+    ],
+    variables : [
+        aux
+    ]
+}
+
+vertex {
+    void materialVertex(inout MaterialVertexInputs material) {
+        vec4 g0 = getMaterialGlobal0();
+        vec4 g2 = getMaterialGlobal2();
+        float time = g0.x;
+        vec4 c0 = getCustom0();
+        float phase = c0.x;
+        float speed = c0.y;
+        int kind = int(materialParams.kind + 0.5);
+
+        vec3 p = getPosition().xyz;
+        float alpha = 1.0;
+        float k = 1.0;
+
+        if (kind == 2) {
+            float life = fract(time * 0.18 + phase);
+            p.y += life * 4.2;
+            p.x += sin(life * 4.5 + phase * 12.0) * 0.45 + life * 0.7;
+            p.z += cos(life * 3.8 + phase * 9.0) * 0.35 + life * 0.3;
+            alpha = smoothstep(0.0, 0.16, life) * (1.0 - smoothstep(0.45, 1.0, life)) * 0.42;
+            k = life;
+        } else if (kind == 3) {
+            float w = materialParams.boxSize.x;
+            float h = materialParams.boxSize.y;
+            float hw = w * 0.5;
+            vec3 f = materialParams.focus;
+            p.x += sin(time * 0.7 + phase) * 0.57 * speed;
+            p.z += cos(time * 0.5 + phase * 1.3) * 0.60 * speed;
+            p.x = mod(p.x - f.x + hw, w) - hw + f.x;
+            p.z = mod(p.z - f.z + hw, w) - hw + f.z;
+            if (materialParams.glowy > 0.5) {
+                p.y = 0.6 + mod(phase * 0.37, 3.0) + sin(time * speed + phase) * 0.5 + f.y * 0.25;
+            } else {
+                float yMin = f.y - 2.0;
+                p.y = mod(p.y - time * speed * materialParams.fall - yMin, h) + yMin;
+            }
+        } else if (kind == 1) {
+            k = 0.55 + 0.45 * sin(time * 2.4 + phase);
+        }
+
+        // Centre in view space.
+        vec4 wc = mulMat4x4Float3(getWorldFromModelMatrix(), p);
+        vec4 vc = mulMat4x4Float3(getViewFromWorldMatrix(), wc.xyz);
+        float depth = -vc.z;
+        float H = getResolution().y;
+        float p11 = getClipFromViewMatrix()[1][1];
+        float scale = H * 0.5;
+
+        // Quad half-size in view-space units.
+        float halfSize;
+        if (kind == 0) {
+            halfSize = materialParams.size * 0.5;
+        } else if (kind == 4) {
+            halfSize = 1.0;
+        } else {
+            float px;
+            if (kind == 1) {
+                px = clamp(materialParams.size * (scale / max(0.5, depth)), 1.0, 64.0);
+            } else if (kind == 2) {
+                float sz = mix(0.65, 2.35, k);
+                px = clamp(sz * (scale / max(0.8, depth)), 1.0, 72.0);
+            } else if (kind == 3) {
+                px = clamp(materialParams.size * (scale / max(0.5, depth)), 1.0, 48.0);
+            } else {
+                px = materialParams.size * (scale / max(1e-3, depth));
+            }
+            halfSize = 0.5 * px * 2.0 * depth / (H * p11);
+        }
+
+        vec2 corner = material.uv0 * 2.0 - 1.0;
+        vec2 offset = kind == 4 ? c0.zw : corner * halfSize;
+        vc.xy += offset;
+        material.worldPosition = mulMat4x4Float3(getWorldFromViewMatrix(), vc.xyz);
+        material.aux = vec4(alpha, depth, k, 0.0);
+    }
+}
+
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        vec4 g0 = getMaterialGlobal0();
+        vec4 g2 = getMaterialGlobal2();
+        int kind = int(materialParams.kind + 0.5);
+        vec2 uv = getUV0();
+        vec4 tex = texture(materialParams_map, uv);
+        vec3 vColor = getColor().rgb;
+        float depth = variable_aux.y;
+        float fogFactor = smoothstep(g2.y, g2.z, depth);
+        vec3 col;
+        float a;
+
+        if (kind == 1) {
+            if (tex.a < 0.01) discard;
+            col = vColor * variable_aux.z * 1.6 * tex.rgb;
+            a = tex.a;
+        } else if (kind == 2) {
+            float styleAmount = g0.y;
+            if (styleAmount < 0.05) discard;
+            a = tex.a * variable_aux.x * styleAmount;
+            if (a < 0.01) discard;
+            col = mix(vec3(0.97, 0.96, 1.0), materialParams.fogColor, fogFactor);
+            a *= 1.0 - fogFactor * 0.7;
+        } else if (kind == 3) {
+            if (tex.a < 0.02) discard;
+            bool glowy = materialParams.glowy > 0.5;
+            col = glowy ? vColor * tex.rgb * (1.0 - fogFactor) : mix(vColor * tex.rgb, materialParams.fogColor, fogFactor);
+            a = tex.a * 0.95 * (glowy ? 1.0 : (1.0 - fogFactor * 0.85));
+        } else {
+            // sprite, lamp glows, PointsMaterial
+            col = materialParams.tint.rgb * vColor * tex.rgb;
+            a = tex.a * materialParams.tint.a;
+            if (materialParams.useFog > 0.5) {
+                col = mix(col, materialParams.fogColor, fogFactor);
+            }
+        }
+        material.baseColor = vec4(col * a, a);
+    }
+}
