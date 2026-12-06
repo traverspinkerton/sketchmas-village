@@ -27,7 +27,7 @@ This file explains what changed, where the old code is in git, and how to compar
 | tag **`threejs-renderer-final`** (commit `02c4da7`) | **Last version where three.js renders the village.** Filament is already there but only runs with `?renderer=filament`. Best place to compare the two renderers side by side. |
 | commit `4097aee` ("Add Magic polish for drawings…") | Last commit before any Filament code. Note: the Storybook ink/gouache shader changes were first committed in `02c4da7`, so `4097aee` shows an older Storybook look. |
 
-The tag exists locally until someone runs `git push origin threejs-renderer-final`. Push it before (or together with) this branch. A squash merge would drop `02c4da7` from `main`'s history, and the tag is then the only way to find it.
+Both are on `main` (the migration was merged with a normal merge commit) and the tag is pushed to `origin`. If you ever rewrite history, keep the tag: it is the stable way to find the three.js version.
 
 Useful commands:
 
