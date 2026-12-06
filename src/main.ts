@@ -57,6 +57,8 @@ import { prettyVillageName } from "./shareTypes.ts"; // [share]
 // [kids]
 import "./kids.css";
 import "./mobile.css"; // [mobile] after kids.css so the responsive fixes win
+import "./polish.css"; // last: app-wide finishing layer (motion, type, emoji spacing)
+import { installEmojiSpacing } from "./emoji-spacing.ts";
 import { Celebration, FriendFinder, friendlyError, GrownUpGate, PenguinDance } from "./kids.ts";
 // [/kids]
 
@@ -275,6 +277,7 @@ function bootHome() {
   document.title = "Sketch Village";
   const { graphics, scene, camera, env, controls, player, quality, runLoop } = createSceneBase(theme);
   initHomeScreen();
+  $("welcome").dataset.ready = ""; // reveal the card now that it shows the right screen
 
   runLoop(
     (dt, t) => {
@@ -348,7 +351,9 @@ async function bootVillage(world: string) {
   const article = (w: string) => (/^[aeiou]/i.test(w) ? "an" : "a");
 
   const hint = $("hint");
-  hint.textContent = coarse ? "👈 Drag left to walk • 👆 Tap a friend!" : "⬅️⬆️⬇️➡️ Walk • Space Jump • 👆 Click a friend!";
+  hint.innerHTML = coarse
+    ? "Drag to walk <i>·</i> Tap a friend"
+    : "<kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> walk <i>·</i> <kbd>Space</kbd> jump <i>·</i> Click a friend to say hi";
 
   // [kids] Kid-friendly controllers (grown-up gate, celebrations, dance, friend compass)
   const gate = new GrownUpGate();
@@ -468,6 +473,7 @@ async function bootVillage(world: string) {
   enhanceMobileCamera(capture); // [mobile]
   $("add").onclick = () => {
     pop();
+    closePanels();
     capture.open();
   };
 
@@ -698,11 +704,33 @@ async function bootVillage(world: string) {
   // Panels & character picker
 
   const PANEL_IDS = ["character-panel", "friends", "invite", "settings"] as const;
+  /** The HUD button that opens each panel; it shows a pressed state while its panel is open. */
+  const PANEL_TRIGGERS: Record<(typeof PANEL_IDS)[number], string> = {
+    "character-panel": "btn-character",
+    friends: "btn-friends",
+    invite: "btn-invite",
+    settings: "btn-settings",
+  };
   function togglePanel(id: string, force?: boolean) {
-    for (const p of PANEL_IDS) if (p !== id) $(p).classList.remove("open");
-    $(id).classList.toggle("open", force);
+    for (const p of PANEL_IDS) {
+      const open = p === id ? $(p).classList.toggle("open", force) : ($(p).classList.remove("open"), false);
+      $(PANEL_TRIGGERS[p]).classList.toggle("is-open", open);
+    }
+  }
+  function closePanels(): boolean {
+    const wasOpen = PANEL_IDS.some((p) => $(p).classList.contains("open"));
+    if (wasOpen) PANEL_IDS.forEach((p) => togglePanel(p, false));
+    return wasOpen;
   }
   document.querySelectorAll<HTMLElement>("[data-close]").forEach((b) => (b.onclick = () => { tap(); togglePanel(b.dataset.close!, false); }));
+  // Escape or a tap on the village closes whichever panel is open (sheets and the gate handle their own Escape).
+  window.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || capture.isOpen || gate.isOpen) return;
+    if (closePanels()) tap();
+  });
+  canvas.addEventListener("pointerdown", () => {
+    closePanels();
+  });
 
   const charGridEl = $("character-grid");
   const scarfSwatchesEl = $("scarf-swatches");
@@ -717,6 +745,7 @@ async function bootVillage(world: string) {
   function syncCharacterUI() {
     const meta = getCharacterMeta(player.character);
     charBtnEmoji.textContent = meta.emoji;
+    $("step-char-pic").textContent = meta.emoji;
     charBtnLabel.textContent = meta.label;
     $("btn-character").setAttribute("aria-label", `Choose your character (currently ${meta.label})`);
     for (const [id, btn] of charCardBtns) {
@@ -849,7 +878,7 @@ async function bootVillage(world: string) {
   });
   $("btn-settings").onclick = () => {
     tap();
-    gate.require("open Village Settings", () => {
+    gate.require("open village settings", () => {
       settingsPanel.sync(worldInfo);
       togglePanel("settings");
     });
@@ -921,7 +950,7 @@ async function bootVillage(world: string) {
     startNewVillage: () => {
       location.href = `/${location.search}#create`;
     },
-    closePanels: () => PANEL_IDS.forEach((p) => togglePanel(p, false)),
+    closePanels: () => void closePanels(),
     guardShare: (reason, proceed) => gate.require(reason, proceed), // [kids]
   });
   $("btn-share").onclick = () => {
@@ -1066,6 +1095,9 @@ async function bootVillage(world: string) {
     }
   }
 
+  // The welcome overlay now shows the right card (enter, unlock or none): reveal it.
+  $("welcome").dataset.ready = "";
+
   // ---------------------------------------------------------------------------
   // Main loop
 
@@ -1135,6 +1167,7 @@ async function bootVillage(world: string) {
 // anything else opens the home screen.
 const pathCode =
   location.pathname.match(/^\/w\/([a-z0-9-]+)\/?$/)?.[1] ?? location.pathname.match(/^\/s\/([a-z0-9-]+)\/[0-9a-f-]{36}\/?$/)?.[1];
+installEmojiSpacing();
 if (pathCode && WORLD_ID_RE.test(pathCode)) {
   void bootVillage(pathCode);
 } else {

@@ -115,7 +115,7 @@ export class GrownUpGate {
   require(reason: string, onPass: () => void): void {
     this.returnFocus = document.activeElement as HTMLElement | null;
     this.onPass = onPass;
-    this.reasonEl.textContent = `Ask a grown-up to: ${reason}`;
+    this.reasonEl.textContent = `Grown-ups, answer this to ${reason}.`;
     this.feedbackEl.textContent = "";
     this.renderNewProblem();
     this.el.classList.add("open");

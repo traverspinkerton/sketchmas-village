@@ -99,14 +99,14 @@
           </svg>
         </div>
         <h2 id="home-title">Sketch Village</h2>
-        <p class="tagline">🖍️ Draw on paper • 📷 Snap a photo • 🐧 Play in 3D!</p>
+        <p class="tagline"><span class="nowrap">🖍️ Draw on paper</span> • <span class="nowrap">📷 Snap a photo</span> • <span class="nowrap">🐧 Play in 3D!</span></p>
 
         <div id="continue-bar" class="continue-bar" hidden>
           <div class="continue-meta">
             <span class="continue-label">Last village</span>
             <b id="continue-name">…</b>
           </div>
-          <button id="continue-btn" type="button" class="big-btn small" aria-label="Play in your last visited village">▶️ Play!</button>
+          <button id="continue-btn" type="button" class="big-btn small" aria-label="Play in your last visited village"><svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.6v12.8a1 1 0 0 0 1.5.86l10.2-6.4a1 1 0 0 0 0-1.72L9.5 4.74A1 1 0 0 0 8 5.6z" fill="currentColor"/></svg>Play!</button>
         </div>
 
         <div class="mode-tabs" role="tablist" aria-label="Start or join a village">
@@ -114,7 +114,7 @@
           <button id="tab-btn-join" type="button" class="mode-tab" role="tab" aria-selected="false" aria-controls="tab-join">🔑 Join</button>
         </div>
 
-        <form id="create-form" class="village-form" role="tabpanel" aria-labelledby="tab-btn-create">
+        <form novalidate id="create-form" class="village-form" role="tabpanel" aria-labelledby="tab-btn-create">
           <label class="field" for="create-name">
             <span>Village name</span>
             <input id="create-name" class="hint-input" maxlength="40" required placeholder="e.g. Maya’s Village" autocomplete="off" />
@@ -126,12 +126,12 @@
           </div>
 
           <details id="create-grownups" class="grownup-box">
-            <summary>🔒 Grown-ups: Add a password (optional)</summary>
+            <summary>🔒 Grown-ups: Add a password</summary>
             <div class="grownup-box-body">
               <div class="field">
                 <label for="create-password"><span>Password <small>(optional)</small></span></label>
                 <div class="pw-wrap">
-                  <input id="create-password" class="hint-input" type="password" maxlength="128" placeholder="Leave blank so anyone with the link can enter" autocomplete="new-password" />
+                  <input id="create-password" class="hint-input" type="password" maxlength="128" placeholder="Leave blank for an open village" autocomplete="new-password" />
                   <button type="button" class="pw-toggle" data-pw-target="create-password" aria-label="Show password" aria-pressed="false">Show</button>
                 </div>
               </div>
@@ -142,7 +142,7 @@
           <button id="create-submit" type="submit" class="big-btn kid-primary full">🚀 Make Village!</button>
         </form>
 
-        <form id="join-form" class="village-form" role="tabpanel" aria-labelledby="tab-btn-join" hidden>
+        <form novalidate id="join-form" class="village-form" role="tabpanel" aria-labelledby="tab-btn-join" hidden>
           <label class="field" for="join-code">
             <span>Grown-ups: Village code or link</span>
             <input id="join-code" class="hint-input" maxlength="120" required placeholder="e.g. maple-street-a4k9" autocomplete="off" autocapitalize="off" spellcheck="false" />
@@ -164,7 +164,7 @@
         </div>
         <h2 id="unlock-title">Locked Village</h2>
         <p id="unlock-msg" class="tagline">Enter the password to visit this village.</p>
-        <form id="unlock-form" class="village-form">
+        <form novalidate id="unlock-form" class="village-form">
           <div class="field">
             <label for="unlock-password"><span>Village password</span></label>
             <div class="pw-wrap">
@@ -202,7 +202,7 @@
             <span class="kid-step-word">Tap Draw!</span>
           </li>
           <li>
-            <span class="kid-step-pic" aria-hidden="true">🐧</span>
+            <span id="step-char-pic" class="kid-step-pic" aria-hidden="true">🐧</span>
             <span class="kid-step-word">Say hello!</span>
           </li>
         </ol>
@@ -210,7 +210,7 @@
           <span class="welcome-char-label">Choose your character</span>
           <div id="welcome-char-strip" class="welcome-char-strip" role="radiogroup" aria-label="Choose your character"></div>
         </div>
-        <button id="start" class="big-btn kid-primary" aria-label="Let's play">▶️ Let’s Play!</button>
+        <button id="start" class="big-btn kid-primary" aria-label="Let's play"><svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.6v12.8a1 1 0 0 0 1.5.86l10.2-6.4a1 1 0 0 0 0-1.72L9.5 4.74A1 1 0 0 0 8 5.6z" fill="currentColor"/></svg>Let’s Play!</button>
         <div class="grownup-footer">
           <span>Grown-ups: </span>
           <button id="enter-home" type="button" class="link-btn">Create or switch village</button>
@@ -454,7 +454,7 @@
         <h3>⚙️ Village settings</h3>
         <button class="close kid-close" data-close="settings" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.8" stroke-linecap="round"/></svg></button>
       </div>
-      <form id="settings-form" class="village-form settings-form">
+      <form novalidate id="settings-form" class="village-form settings-form">
         <label class="field" for="settings-name">
           <span>Village name</span>
           <input id="settings-name" class="hint-input" maxlength="40" required autocomplete="off" />
