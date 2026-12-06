@@ -111,13 +111,9 @@ body.mode-locked .jump { display: none; }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
 .toast b { color: var(--berry); }
 
-/* ---------- Name tags in the world ---------- */
-.tag { display: flex; flex-direction: column; align-items: center; gap: 6px; transform: translateY(-50%); opacity: 0; transition: opacity 0.4s; }
-.tag.near { opacity: 1; }
-.tag-name {
-  background: white; color: var(--ink); font-weight: 600; font-size: 14px; padding: 3px 12px;
-  border-radius: 999px; box-shadow: 0 3px 10px rgba(42,44,72,0.2); white-space: nowrap;
-}
+/* ---------- Greeting bubbles in the world ---------- */
+/* Only a greeting bubble: no floating name tags (see creatures.ts). */
+.tag { display: flex; flex-direction: column; align-items: center; padding-bottom: 8px; }
 .tag-bubble {
   position: relative; background: white; padding: 8px 14px; border-radius: 16px; max-width: 220px; width: max-content;
   font-size: 14.5px; text-align: center; box-shadow: 0 4px 14px rgba(42,44,72,0.2);
@@ -433,7 +429,6 @@ body:has(.welcome:not([data-ready])) :is(.hud-top, .add-btn, .hint, .kid-dock, .
 .field span { font-size: 13.5px; font-weight: 500; color: var(--ink-soft); padding-left: 4px; }
 @media (max-width: 480px) { .fields { grid-template-columns: 1fr; } }
 
-.tag-name small { display: block; font-size: 11.5px; font-weight: 500; color: var(--ink-soft); text-align: center; margin-top: -2px; }
 
 /* Keep the main actions reachable when the review card scrolls on phones. */
 .step-review .row {

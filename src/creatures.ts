@@ -21,12 +21,13 @@ export type CreatureQualityTier = "high" | "medium" | "low";
 const HOP_DURATION = 0.56;
 const GREET_DIST_SQ = 3.4 * 3.4;
 const NEAR_DIST_SQ = 14 * 14;
+/** Keep a finished greeting bubble rendered long enough for its CSS fade-out. */
+const BUBBLE_FADE_MS = 400;
 
 interface TierConfig extends CartoonLodThresholds {
   inflateRes: number;
   texMaxSize: number;
   bleedPasses: number;
-  labelDistSq: number;
 }
 
 const TIER_CONFIG: Record<CreatureQualityTier, TierConfig> = {
@@ -38,7 +39,6 @@ const TIER_CONFIG: Record<CreatureQualityTier, TierConfig> = {
     faceDistSq: 24 * 24,
     limbDistSq: 28 * 28,
     shadowCastDistSq: 24 * 24,
-    labelDistSq: 24 * 24,
   },
   medium: {
     inflateRes: 50,
@@ -48,7 +48,6 @@ const TIER_CONFIG: Record<CreatureQualityTier, TierConfig> = {
     faceDistSq: 16 * 16,
     limbDistSq: 20 * 20,
     shadowCastDistSq: 16 * 16,
-    labelDistSq: 22 * 22,
   },
   low: {
     inflateRes: 46,
@@ -58,7 +57,6 @@ const TIER_CONFIG: Record<CreatureQualityTier, TierConfig> = {
     faceDistSq: 12 * 12,
     limbDistSq: 14 * 14,
     shadowCastDistSq: 0,
-    labelDistSq: 18 * 18,
   },
 };
 
@@ -149,21 +147,16 @@ export class Creatures {
     const x = data.x, z = data.z;
     root.position.set(x, groundHeight(x, z), z);
 
+    // No floating name tags (they crowded the scene); only the greeting bubble,
+    // shown while the drawing is talking. Names live in the ♥ list and toasts.
     const el = document.createElement("div");
     el.className = "tag";
-    const name = document.createElement("div");
-    name.className = "tag-name";
-    name.textContent = data.name;
-    if (data.artist) {
-      const by = document.createElement("small");
-      by.textContent = `by ${data.artist}`;
-      name.append(by);
-    }
     const bubble = document.createElement("div");
     bubble.className = "tag-bubble";
     bubble.textContent = data.greeting;
-    el.append(bubble, name);
+    el.append(bubble);
     const tag = new CSS2DObject(el);
+    tag.center.set(0.5, 1); // the bubble's tail points down at the anchor above the head
     tag.position.y = data.size + 0.35;
     root.add(tag);
 
@@ -538,11 +531,12 @@ export class Creatures {
         );
       }
 
-      // Cache near/talking/visible states so we avoid per-frame DOM classList churn
-      // and skip CSS2DRenderer projection for labels far away (~24m).
+      // Cache near/talking/visible states so we avoid per-frame DOM classList churn.
+      // The bubble is the only label, so CSS2DRenderer skips it unless it is talking
+      // (plus a moment afterwards for its fade-out).
       const talking = now < c.bubbleUntil;
       const near = distSq < NEAR_DIST_SQ;
-      const showLabel = talking || distSq < cfg.labelDistSq;
+      const showLabel = now < c.bubbleUntil + BUBBLE_FADE_MS;
       if (showLabel !== c.labelVisible) {
         c.labelVisible = showLabel;
         c.tag.visible = showLabel;

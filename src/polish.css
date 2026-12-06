@@ -252,3 +252,16 @@ input:focus-visible.hint-input { outline: none; }
 @media (prefers-reduced-motion: reduce) {
   .form-error:not([hidden]) { animation: none; }
 }
+
+/* ---------- Home card: tabs stay put when switching New Village ⇄ Join ----------
+   Centring the card made it jump whenever the form below the tabs changed height.
+   Anchor it from the top instead, offset so the tall New Village form still sits
+   centred on large screens; the short Join form just ends higher. */
+.welcome[data-mode="home"] .welcome-home {
+  margin-top: max(0px, calc((100dvh - 860px) / 2));
+  margin-bottom: auto;
+}
+.welcome-home .village-form:not([hidden]) { animation: sv-reveal var(--dur) var(--ease-out); }
+@media (prefers-reduced-motion: reduce) {
+  .welcome-home .village-form:not([hidden]) { animation: none; }
+}
