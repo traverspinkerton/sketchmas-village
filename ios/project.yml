@@ -1,0 +1,99 @@
+name: SketchVillage
+options:
+  bundleIdPrefix: app.sketchvillage
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+  generateEmptyDirectories: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    CLANG_CXX_LANGUAGE_STANDARD: "c++20"
+    CLANG_CXX_LIBRARY: "libc++"
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+    DEVELOPMENT_TEAM: ""
+    CODE_SIGN_STYLE: Automatic
+
+targets:
+  SketchVillage:
+    type: application
+    platform: iOS
+    sources:
+      - path: SketchVillage
+      # Shared rendering assets, referenced in place (not copied into ios/).
+      - path: ../shared/materials/ios
+        name: materials
+        type: folder
+        buildPhase: resources
+      - path: ../shared/assets
+        name: assets
+        type: folder
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.sketchvillage.ios
+        PRODUCT_NAME: SketchVillage
+        INFOPLIST_FILE: SketchVillage/Support/Info.plist
+        SWIFT_OBJC_BRIDGING_HEADER: SketchVillage/Renderer/SketchVillage-Bridging-Header.h
+        HEADER_SEARCH_PATHS: ["$(PROJECT_DIR)/vendor/filament/include"]
+        OTHER_LDFLAGS: ["-lc++"]
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GCC_PREPROCESSOR_DEFINITIONS: ["$(inherited)", "NDEBUG=1"]
+        SV_API_BASE_URL: "https://sketchmasvillage-website-prod-lgjnpndyjpwuhqkf.traversp.workers.dev"
+      configs:
+        Debug:
+          SV_API_BASE_URL: "http://localhost:1337"
+    dependencies:
+      - framework: vendor/filament/lib/libfilament.xcframework
+        embed: false
+      - framework: vendor/filament/lib/libbackend.xcframework
+        embed: false
+      - framework: vendor/filament/lib/libutils.xcframework
+        embed: false
+      - framework: vendor/filament/lib/libfilabridge.xcframework
+        embed: false
+      - framework: vendor/filament/lib/libfilaflat.xcframework
+        embed: false
+      - framework: vendor/filament/lib/libgeometry.xcframework
+        embed: false
+      - framework: vendor/filament/lib/libmikktspace.xcframework
+        embed: false
+      - framework: vendor/filament/lib/libibl-lite.xcframework
+        embed: false
+      - framework: vendor/filament/lib/libabseil.xcframework
+        embed: false
+      - framework: vendor/filament/lib/libzstd.xcframework
+        embed: false
+      - framework: vendor/filament/lib/libperfetto.xcframework
+        embed: false
+      - framework: vendor/filament/lib/libmeshoptimizer.xcframework
+        embed: false
+      - sdk: Metal.framework
+      - sdk: QuartzCore.framework
+      - sdk: CoreVideo.framework
+      - sdk: AVFoundation.framework
+      - sdk: PhotosUI.framework
+
+  SketchVillageTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: SketchVillageTests
+    dependencies:
+      - target: SketchVillage
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        BUNDLE_LOADER: "$(TEST_HOST)"
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/SketchVillage.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/SketchVillage"
+
+schemes:
+  SketchVillage:
+    build:
+      targets:
+        SketchVillage: all
+        SketchVillageTests: [test]
+    test:
+      targets:
+        - SketchVillageTests

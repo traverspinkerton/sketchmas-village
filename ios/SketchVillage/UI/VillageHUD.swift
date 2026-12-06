@@ -1,0 +1,497 @@
+import CoreImage.CIFilterBuiltins
+import SwiftUI
+
+/// The in-village overlay (index.html HUD + kids.ts): village card, buttons,
+/// name labels, joystick, Draw!/Wave!/Jump and the panels.
+struct VillageHUD: View {
+    @EnvironmentObject var model: AppModel
+    enum Panel: String, Identifiable { case character, friends, invite, settings, draw, debug; var id: String { rawValue } }
+    @State private var panel: Panel?
+    @State private var hintGone = false
+
+    var body: some View {
+        ZStack {
+            LabelsLayer(labels: model.labels).allowsHitTesting(false)
+            JoystickLayer().allowsHitTesting(false)
+            VStack(spacing: 10) {
+                topBar
+                HStack { findFriend; Spacer() }
+                Spacer()
+                bottomBar
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 8)
+            .padding(.bottom, 8)
+            if let t = model.toast {
+                Text(t).font(SV.font(16)).foregroundStyle(SV.ink).multilineTextAlignment(.center)
+                    .padding(.horizontal, 18).padding(.vertical, 12).frosted()
+                    .padding(.horizontal, 30)
+                    .frame(maxHeight: .infinity, alignment: .top).padding(.top, 150)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .allowsHitTesting(false)
+            }
+            if let c = model.celebration {
+                VStack(spacing: 4) {
+                    Text("🎉 Yay! Meet").font(SV.font(18)).foregroundStyle(SV.ink)
+                    Text(c.name).font(SV.font(30, .heavy)).foregroundStyle(SV.berry)
+                    if let a = c.artist, !a.isEmpty { Text("drawn by \(a)").font(SV.font(15, .medium)).foregroundStyle(SV.inkSoft) }
+                }
+                .padding(22).frosted(28)
+                .transition(.scale.combined(with: .opacity))
+                .allowsHitTesting(false)
+            }
+            if model.showWelcome && !model.needsUnlock { WelcomeCard() }
+        }
+        .animation(.spring(response: 0.35, dampingFraction: 0.75), value: model.toast)
+        .animation(.spring(response: 0.4, dampingFraction: 0.7), value: model.celebration?.id)
+        .sheet(item: $panel, onDismiss: { model.sheetOpen = false }) { p in
+            Group {
+                switch p {
+                case .character: CharacterSheet()
+                case .friends: FriendsSheet(onVisit: { panel = nil })
+                case .invite: InviteSheet()
+                case .settings: SettingsSheet()
+                case .draw: DrawSheet()
+                case .debug: DebugMenu()
+                }
+            }
+            .environmentObject(model)
+        }
+        .sheet(isPresented: Binding(get: { model.needsUnlock }, set: { if !$0 && model.needsUnlock { model.goHome() } })) {
+            UnlockSheet().environmentObject(model).interactiveDismissDisabled()
+        }
+    }
+
+    private func open(_ p: Panel) {
+        model.sheetOpen = true
+        panel = p
+    }
+
+    private var topBar: some View {
+        VStack(alignment: .trailing, spacing: 8) {
+            HStack(spacing: 10) {
+                Button { model.goHome() } label: {
+                    Text("⭐️").font(.system(size: 24)).frame(width: 40, height: 40)
+                }
+                .accessibilityLabel("Leave village")
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(spacing: 4) {
+                        Text(model.info?.name ?? "Village").font(SV.font(18, .heavy)).foregroundStyle(SV.ink).lineLimit(1)
+                        if model.info?.locked == true { Text("🔒").font(.system(size: 13)) }
+                    }
+                    (Text("village · ").foregroundStyle(SV.inkSoft) + Text(model.info?.id ?? "").foregroundStyle(SV.pine))
+                        .font(SV.font(13)).lineLimit(1)
+                }
+                Spacer()
+            }
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .frosted(26)
+            HStack(spacing: 8) {
+                Spacer()
+                roundButton(CharacterMeta.of(model.character).emoji, "character") { open(.character) }
+                Button { open(.friends) } label: {
+                    HStack(spacing: 4) { Text("❤️"); Text("\(model.creations.count)").font(SV.font(16, .heavy)) }
+                        .padding(.horizontal, 12).frame(height: 44)
+                }
+                .buttonStyle(PillButtonStyle())
+                Button { open(.invite) } label: { Image(systemName: "qrcode").font(.system(size: 19, weight: .bold)).frame(width: 44, height: 44) }
+                    .buttonStyle(PillButtonStyle())
+                    .accessibilityLabel("Invite")
+                roundButton("⚙️", "settings") { open(.settings) }
+            }
+        }
+    }
+
+    private func roundButton(_ label: String, _ id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Text(label).font(.system(size: 20)).frame(width: 44, height: 44) }
+            .buttonStyle(PillButtonStyle())
+            .accessibilityIdentifier("btn-\(id)")
+    }
+
+    @ViewBuilder private var findFriend: some View {
+        if let id = model.findFriendId, let c = model.creations.first(where: { $0.id == id }), let engine = model.engine {
+            Button { model.visit(c) } label: {
+                HStack(spacing: 8) {
+                    AsyncImage(url: API.shared.imageURL(world: model.info?.id ?? "", id: c.id)) { img in
+                        img.resizable().scaledToFit()
+                    } placeholder: { Color.clear }
+                    .frame(width: 34, height: 34)
+                    .background(Color(hex: "#fff3d6"), in: Circle())
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text("FIND FRIEND").font(SV.font(11, .heavy)).foregroundStyle(SV.pine)
+                        Text(c.name).font(SV.font(15, .heavy)).foregroundStyle(SV.ink).lineLimit(1)
+                    }
+                    FriendArrow(engine: engine, target: c.id)
+                }
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .background(.white.opacity(0.92), in: Capsule())
+                .overlay(Capsule().stroke(SV.pine, lineWidth: 2.5))
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var bottomBar: some View {
+        ZStack(alignment: .bottom) {
+            VStack(spacing: 10) {
+                if !hintGone {
+                    Text("👈 Drag left to walk • 👆 Tap a friend!")
+                        .font(SV.font(13)).foregroundStyle(.white)
+                        .padding(.horizontal, 14).padding(.vertical, 8)
+                        .background(SV.ink.opacity(0.7), in: Capsule())
+                        .task { try? await Task.sleep(nanoseconds: 9_000_000_000); withAnimation { hintGone = true } }
+                }
+                Button { open(.draw) } label: {
+                    Label("Draw!", systemImage: "camera.fill").font(SV.font(24, .heavy))
+                        .padding(.horizontal, 34).padding(.vertical, 16)
+                }
+                .buttonStyle(ChunkyButtonStyle(color: SV.berry, base: Color(hex: "#a31f2c"), radius: 32))
+                .accessibilityIdentifier("btn-draw")
+            }
+            HStack(alignment: .bottom) {
+                Spacer()
+                VStack(spacing: 14) {
+                    Button { model.wave() } label: {
+                        VStack(spacing: 0) { Text("👋").font(.system(size: 28)); Text("Wave!").font(SV.font(13, .heavy)) }
+                            .frame(width: 68, height: 68)
+                    }
+                    .buttonStyle(ChunkyButtonStyle(color: SV.gold, base: Color(hex: "#d9a400"), foreground: SV.ink, radius: 34))
+                    Button { model.jump() } label: {
+                        VStack(spacing: 0) { Image(systemName: "arrow.up").font(.system(size: 24, weight: .heavy)); Text("Jump").font(SV.font(13, .heavy)) }
+                            .frame(width: 68, height: 68)
+                    }
+                    .buttonStyle(ChunkyButtonStyle(color: SV.pine, base: Color(hex: "#1f5e44"), radius: 34))
+                    .accessibilityIdentifier("btn-jump")
+                }
+            }
+        }
+    }
+}
+
+/// Arrow in the Find Friend pill pointing at the friend relative to the camera.
+struct FriendArrow: View {
+    let engine: GameEngine
+    let target: String
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 0.1)) { _ in
+            let angle: Double = {
+                guard let c = engine.creatures?.list[target] else { return 0 }
+                let p = engine.player.pos
+                let a = atan2(c.pos.x - p.x, c.pos.z - p.z)
+                let fwd = engine.controls.yaw + .pi
+                return Double(fwd - a)
+            }()
+            Image(systemName: "arrow.up").font(.system(size: 15, weight: .heavy)).foregroundStyle(.white)
+                .frame(width: 30, height: 30).background(SV.pine, in: Circle())
+                .rotationEffect(.radians(angle))
+        }
+    }
+}
+
+struct LabelsLayer: View {
+    let labels: [ScreenLabel]
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            ForEach(labels) { l in
+                VStack(spacing: 4) {
+                    if l.talking {
+                        Text(l.greeting).font(SV.font(13, .semibold)).foregroundStyle(SV.ink)
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                            .background(.white, in: RoundedRectangle(cornerRadius: 14))
+                            .frame(maxWidth: 200)
+                    }
+                    VStack(spacing: 0) {
+                        Text(l.name).font(SV.font(15, .heavy)).foregroundStyle(SV.ink).lineLimit(1)
+                        if let a = l.artist, !a.isEmpty { Text("by \(a)").font(SV.font(11, .semibold)).foregroundStyle(SV.inkSoft).lineLimit(1) }
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 5)
+                    .background(.white.opacity(0.94), in: Capsule())
+                    .shadow(color: SV.ink.opacity(0.18), radius: 4, y: 2)
+                }
+                .fixedSize()
+                .scaleEffect(l.near ? 1 : 0.85)
+                .position(x: l.point.x, y: l.point.y - 18)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+struct JoystickLayer: View {
+    @EnvironmentObject var model: AppModel
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            if let j = model.joystick {
+                ZStack {
+                    Circle().fill(.white.opacity(0.28)).frame(width: 120, height: 120)
+                        .overlay(Circle().stroke(.white.opacity(0.8), lineWidth: 3))
+                    Circle().fill(.white.opacity(0.92)).frame(width: 52, height: 52)
+                        .shadow(color: SV.ink.opacity(0.25), radius: 4, y: 2)
+                        .offset(j.knob)
+                }
+                .position(j.origin)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+struct WelcomeCard: View {
+    @EnvironmentObject var model: AppModel
+    var body: some View {
+        VStack(spacing: 12) {
+            Text(model.info?.name ?? "Sketch Village").font(SV.font(26, .heavy)).foregroundStyle(SV.berry).multilineTextAlignment(.center)
+            Text(model.theme.tagline).font(SV.font(15, .medium)).foregroundStyle(SV.ink).multilineTextAlignment(.center)
+            Text("Pick your buddy").font(SV.font(13)).foregroundStyle(SV.inkSoft)
+            HStack(spacing: 6) {
+                ForEach(CharacterMeta.all) { c in
+                    Button { model.setCharacter(c.id) } label: {
+                        Text(c.emoji).font(.system(size: 26)).frame(width: 44, height: 44)
+                            .background(Color(hex: c.swatch), in: Circle())
+                            .overlay(Circle().stroke(model.character == c.id ? SV.pine : .clear, lineWidth: 3))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            Button { model.startPlaying() } label: {
+                Text("▶️ Let’s play!").font(SV.font(20, .heavy)).frame(maxWidth: .infinity).padding(.vertical, 14)
+            }
+            .buttonStyle(ChunkyButtonStyle(color: SV.pine, base: Color(hex: "#1f5e44"), radius: 22))
+            .accessibilityIdentifier("btn-start")
+        }
+        .padding(22)
+        .background(SV.cream.opacity(0.97), in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .shadow(color: SV.ink.opacity(0.25), radius: 20, y: 8)
+        .padding(.horizontal, 22)
+        .frame(maxWidth: 460)
+    }
+}
+
+// MARK: Panels
+
+struct CharacterSheet: View {
+    @EnvironmentObject var model: AppModel
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 3), spacing: 12) {
+                        ForEach(CharacterMeta.all) { c in
+                            Button { model.setCharacter(c.id) } label: {
+                                VStack(spacing: 6) {
+                                    Text(c.emoji).font(.system(size: 36)).frame(width: 64, height: 64).background(Color(hex: c.swatch), in: Circle())
+                                    Text(c.label).font(SV.font(15)).foregroundStyle(SV.ink)
+                                }
+                                .frame(maxWidth: .infinity).padding(.vertical, 10)
+                                .background(.white, in: RoundedRectangle(cornerRadius: 18))
+                                .overlay(RoundedRectangle(cornerRadius: 18).stroke(model.character == c.id ? SV.pine : SV.ink.opacity(0.1), lineWidth: model.character == c.id ? 3 : 2))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    Text("Scarf colour").font(SV.font(15)).foregroundStyle(SV.inkSoft)
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 6), spacing: 10) {
+                        ForEach(Manifest.shared.scarfSwatches) { s in
+                            Button { model.setScarf(s.hex) } label: {
+                                Circle().fill(Color(hex: s.hex)).frame(width: 40, height: 40)
+                                    .overlay(Circle().stroke(model.scarf == s.hex.lowercased() ? SV.ink : .white, lineWidth: 3))
+                                    .shadow(color: .black.opacity(0.15), radius: 2, y: 1)
+                            }
+                            .accessibilityLabel("\(s.label) scarf")
+                        }
+                    }
+                }
+                .padding(18)
+            }
+            .background(SV.cream)
+            .navigationTitle("Choose your buddy")
+            .navigationBarTitleDisplayMode(.inline)
+        }
+        .presentationDetents([.medium, .large])
+    }
+}
+
+struct FriendsSheet: View {
+    @EnvironmentObject var model: AppModel
+    var onVisit: () -> Void
+    @State private var confirm: Creation?
+    var body: some View {
+        NavigationStack {
+            List {
+                if model.creations.isEmpty {
+                    Text("No drawings yet. Tap Draw! to add the first friend.").font(SV.font(15, .medium)).foregroundStyle(SV.inkSoft)
+                }
+                ForEach(model.creations) { c in
+                    Button { model.visit(c); onVisit() } label: {
+                        HStack(spacing: 12) {
+                            AsyncImage(url: API.shared.imageURL(world: model.info?.id ?? "", id: c.id)) { $0.resizable().scaledToFit() } placeholder: { Color.clear }
+                                .frame(width: 52, height: 52).background(Color(hex: "#fff3d6"), in: RoundedRectangle(cornerRadius: 12))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(c.name).font(SV.font(17, .heavy)).foregroundStyle(SV.ink)
+                                Text(c.kind + (c.artist.map { " · by \($0)" } ?? "")).font(SV.font(13, .medium)).foregroundStyle(SV.inkSoft)
+                            }
+                            Spacer()
+                            Text("🧭 Go see!").font(SV.font(13, .heavy)).foregroundStyle(.white)
+                                .padding(.horizontal, 10).padding(.vertical, 6).background(SV.pine, in: Capsule())
+                        }
+                    }
+                    .swipeActions { Button("Remove", role: .destructive) { confirm = c } }
+                }
+            }
+            .navigationTitle("Friends (\(model.creations.count))")
+            .navigationBarTitleDisplayMode(.inline)
+            .confirmationDialog("Grown-ups: remove \(confirm?.name ?? "") from the village?", isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }), titleVisibility: .visible) {
+                Button("Remove", role: .destructive) { if let c = confirm { Task { await model.delete(c) } } }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+}
+
+struct InviteSheet: View {
+    @EnvironmentObject var model: AppModel
+    var body: some View {
+        let link = API.shared.villageLink(model.info?.id ?? "")
+        VStack(spacing: 16) {
+            Text("Invite a friend").font(SV.font(22, .heavy)).foregroundStyle(SV.ink)
+            if let img = qr(link.absoluteString) {
+                Image(uiImage: img).interpolation(.none).resizable().scaledToFit().frame(width: 220, height: 220)
+                    .padding(10).background(.white, in: RoundedRectangle(cornerRadius: 18))
+            }
+            Text(model.info?.id ?? "").font(SV.font(18, .heavy)).foregroundStyle(SV.pine)
+            if model.info?.locked == true { Text("🔒 Visitors will need the password.").font(SV.font(14, .medium)).foregroundStyle(SV.inkSoft) }
+            ShareLink(item: link) { Label("Share link", systemImage: "square.and.arrow.up").font(SV.font(17)) }
+                .buttonStyle(.borderedProminent).tint(SV.pine)
+        }
+        .padding(24)
+        .presentationDetents([.medium])
+    }
+
+    private func qr(_ s: String) -> UIImage? {
+        let f = CIFilter.qrCodeGenerator()
+        f.message = Data(s.utf8)
+        f.correctionLevel = "M"
+        guard let out = f.outputImage?.transformed(by: CGAffineTransform(scaleX: 8, y: 8)),
+              let cg = CIContext().createCGImage(out, from: out.extent) else { return nil }
+        return UIImage(cgImage: cg)
+    }
+}
+
+struct SettingsSheet: View {
+    @EnvironmentObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var password = ""
+    @State private var removePassword = false
+    @State private var error: String?
+    @State private var showDebug = false
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Village name") { TextField("Name", text: $name) }
+                Section("Password") {
+                    SecureField(model.info?.locked == true ? "New password" : "Add a password", text: $password)
+                    if model.info?.locked == true { Toggle("Remove password", isOn: $removePassword) }
+                }
+                if let error { Text(error).foregroundStyle(SV.berry) }
+                Section("Graphics") {
+                    Picker("Style", selection: Binding(get: { model.engine?.graphics.style ?? .storybook }, set: { model.setStyle($0) })) {
+                        ForEach(GraphicsStyle.allCases) { Text($0.label).tag($0) }
+                    }
+                    Button("Debug menu…") { showDebug = true }
+                }
+                Section { Button("Leave village", role: .destructive) { dismiss(); model.goHome() } }
+            }
+            .navigationTitle("Grown-ups: Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        Task {
+                            let pw: String?? = removePassword ? .some(nil) : (password.isEmpty ? nil : .some(password))
+                            let n = VillageCode.cleanName(name, max: 40)
+                            error = await model.saveSettings(name: n.isEmpty || n == model.info?.name ? nil : n, password: pw)
+                            if error == nil { dismiss() }
+                        }
+                    }
+                }
+            }
+            .onAppear { name = model.info?.name ?? "" }
+            .sheet(isPresented: $showDebug) { DebugMenu().environmentObject(model) }
+        }
+    }
+}
+
+struct UnlockSheet: View {
+    @EnvironmentObject var model: AppModel
+    @State private var password = ""
+    @State private var error: String?
+    @State private var busy = false
+    var body: some View {
+        VStack(spacing: 14) {
+            Text("🔒").font(.system(size: 44))
+            Text(model.info?.name ?? "Locked village").font(SV.font(22, .heavy)).foregroundStyle(SV.ink)
+            Text(model.unlockMessage ?? "This village is password-protected. Ask a grown-up for the password.")
+                .font(SV.font(15, .medium)).foregroundStyle(SV.inkSoft).multilineTextAlignment(.center)
+            SecureField("Password", text: $password)
+                .padding(12).background(.white, in: RoundedRectangle(cornerRadius: 14))
+                .overlay(RoundedRectangle(cornerRadius: 14).stroke(SV.ink.opacity(0.15), lineWidth: 2))
+                .onSubmit { go() }
+            if let error { Text(error).font(SV.font(14)).foregroundStyle(SV.berry) }
+            Button { go() } label: {
+                HStack { if busy { ProgressView().tint(.white) }; Text("Unlock").font(SV.font(19, .heavy)) }
+                    .frame(maxWidth: .infinity).padding(.vertical, 12)
+            }
+            .buttonStyle(ChunkyButtonStyle(color: SV.pine, base: Color(hex: "#1f5e44"), radius: 20))
+            Button("Back home") { model.goHome() }.font(SV.font(15)).foregroundStyle(SV.inkSoft)
+        }
+        .padding(24)
+        .background(SV.cream)
+        .presentationDetents([.medium])
+    }
+
+    private func go() {
+        guard !password.isEmpty, !busy else { return }
+        busy = true
+        Task {
+            error = await model.unlock(password: password)
+            busy = false
+        }
+    }
+}
+
+struct DebugMenu: View {
+    @EnvironmentObject var model: AppModel
+    @State private var apiURL = API.shared.baseOverride ?? ""
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Graphics style") {
+                    Picker("Style", selection: Binding(get: { model.engine?.graphics.style ?? .storybook }, set: { model.setStyle($0) })) {
+                        ForEach(GraphicsStyle.allCases) { Text($0.label).tag($0) }
+                    }
+                    .pickerStyle(.inline)
+                }
+                Section("Quality") {
+                    Picker("Tier", selection: Binding<String>(get: { model.engine?.tierLocked == true ? (model.engine?.graphics.tier.rawValue ?? "auto") : "auto" },
+                                                            set: { model.lockTier($0 == "auto" ? nil : QualityTier(rawValue: $0)) })) {
+                        Text("Adaptive").tag("auto")
+                        ForEach(QualityTier.allCases) { Text($0.rawValue.capitalized).tag($0.rawValue) }
+                    }
+                    LabeledContent("FPS", value: String(format: "%.0f", model.stats.fps))
+                    LabeledContent("Avg frame", value: String(format: "%.1f ms", model.stats.frameMs))
+                    LabeledContent("Tier", value: model.stats.tier.rawValue)
+                    LabeledContent("Drawable", value: "\(Int(model.stats.drawableSize.width))×\(Int(model.stats.drawableSize.height))")
+                    LabeledContent("Renderables", value: "\(model.stats.renderables)")
+                }
+                Section("API server") {
+                    TextField(API.defaultBaseURL, text: $apiURL).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+                    Button("Use this server") { API.shared.setBaseOverride(apiURL.isEmpty ? nil : apiURL) }
+                    LabeledContent("Current", value: API.shared.baseURL.absoluteString)
+                }
+            }
+            .navigationTitle("Debug")
+            .navigationBarTitleDisplayMode(.inline)
+        }
+    }
+}
