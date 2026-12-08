@@ -79,6 +79,13 @@ typedef NS_ENUM(NSInteger, SVCulling) {
                                  lit:(BOOL)lit;
 /// Re-uploads the position stream (sparkle bursts).
 - (void)updateMesh:(int32_t)mesh positions:(const float *)positions vertexCount:(int)vertexCount;
+/// Re-uploads positions (float3), tangent quaternions (short4 normalized) and
+/// outline normals (float4, custom2) for live-skinned puppet meshes (syncLive in bridge.ts).
+- (void)updateMesh:(int32_t)mesh
+         positions:(const float *)positions
+             quats:(const int16_t *)quats
+           custom2:(const float *)custom2
+       vertexCount:(int)vertexCount;
 - (void)destroyMesh:(int32_t)mesh;
 
 // ---- Material instances -----------------------------------------------------

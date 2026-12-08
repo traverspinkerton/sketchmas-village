@@ -147,9 +147,9 @@ final class Player {
         var look = SIMD3(pos.x, pos.y + 1.1, pos.z)
         var d = controls.distance
         if let s = showcase, now < s.until, speed < 0.5 {
-            let target = SIMD3(s.target.x, s.target.y + s.height * 0.5, s.target.z)
-            look += (target - look) * 0.6
-            d += 1.5
+            let target = SIMD3(s.target.x, s.target.y + s.height * 0.55, s.target.z)
+            look += (target - look) * 0.9
+            d = 2.1 + s.height * 1.65
         } else {
             showcase = nil
         }

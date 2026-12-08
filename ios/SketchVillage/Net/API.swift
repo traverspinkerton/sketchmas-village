@@ -14,6 +14,7 @@ enum APIError: LocalizedError {
         }
     }
     var isAuth: Bool { if case .locked = self { return true } else { return false } }
+    var isResting: Bool { if case .http(429, _, _) = self { return true } else { return false } }
 }
 
 final class API {
@@ -38,7 +39,8 @@ final class API {
 
     private let session: URLSession = {
         let c = URLSessionConfiguration.default
-        c.timeoutIntervalForRequest = 30
+        c.timeoutIntervalForRequest = 120
+        c.timeoutIntervalForResource = 180
         c.requestCachePolicy = .reloadIgnoringLocalCacheData
         return URLSession(configuration: c)
     }()
@@ -163,7 +165,8 @@ final class API {
         var x: Float
         var z: Float
         var aspect: Float
-        var eyes: Bool
+        var identity: UploadIdentity?
+        var rig: Rig?
     }
 
     private struct UploadResponse: Decodable { var creation: Creation }
@@ -186,7 +189,13 @@ final class API {
         field("x", String(u.x))
         field("z", String(u.z))
         field("aspect", String(u.aspect))
-        field("eyes", u.eyes ? "auto" : "off")
+        let enc = JSONEncoder()
+        if let identity = u.identity, let data = try? enc.encode(identity), let str = String(data: data, encoding: .utf8) {
+            field("identity", str)
+        }
+        if let rig = u.rig, let data = try? enc.encode(rig), let str = String(data: data, encoding: .utf8) {
+            field("rig", str)
+        }
         body.append("--\(boundary)--\r\n".data(using: .utf8)!)
         var r = request("/api/worlds/\(world)/creations", method: "POST", world: world)
         r.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "content-type")
@@ -195,31 +204,84 @@ final class API {
         return try decode(UploadResponse.self, try await send(r, fallback: "Upload failed")).creation
     }
 
-    /// polishDrawing(): the server redraws the drawing; nil when the model is unavailable.
-    func polish(_ world: String, preview: Data, hint: String, holiday: String, aspect: Float) async throws -> RGBAImage? {
+    private struct LookResponse: Decodable { var subjects: [Subject]? }
+    /// Who is in this photo? Empty when there is no drawing; nil when the models are unavailable.
+    func lookAtPhoto(_ world: String, photo: Data, holiday: String, artist: String) async throws -> [Subject]? {
         let boundary = "sv-\(UUID().uuidString)"
         var body = Data()
         func field(_ name: String, _ value: String) {
             body.append("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".data(using: .utf8)!)
         }
-        body.append("--\(boundary)\r\nContent-Disposition: form-data; name=\"preview\"; filename=\"preview.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n".data(using: .utf8)!)
-        body.append(preview)
+        body.append("--\(boundary)\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"photo.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n".data(using: .utf8)!)
+        body.append(photo)
         body.append("\r\n".data(using: .utf8)!)
-        field("hint", hint)
         field("holiday", holiday)
-        field("aspect", String(aspect))
-        field("seed", String(Int.random(in: 0..<Int(Int32.max))))
+        field("artist", artist)
         body.append("--\(boundary)--\r\n".data(using: .utf8)!)
-        var r = request("/api/worlds/\(world)/polish", method: "POST", world: world)
+        var r = request("/api/worlds/\(world)/look", method: "POST", world: world)
         r.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "content-type")
         r.httpBody = body
-        r.timeoutInterval = 30
-        let data = try await send(r, fallback: "Polish failed")
-        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let s = obj["image"] as? String, let comma = s.firstIndex(of: ","),
-              let bytes = Data(base64Encoded: String(s[s.index(after: comma)...])) else { return nil }
-        return RGBAImage(data: bytes)
+        r.timeoutInterval = 90
+        #if DEBUG
+        if let fixture = await loadFixture(prefix: "look", delaySeconds: 1.5) {
+            return try decode(LookResponse.self, fixture).subjects
+        }
+        #endif
+        let data = try await send(r, fallback: "The magic fizzled")
+        #if DEBUG
+        saveFixture(data, prefix: "look")
+        #endif
+        return try decode(LookResponse.self, data).subjects
     }
+
+    private struct LiftResponse: Decodable { var lifted: Lifted? }
+    /// Lifts one subject off the paper. Nil when the models are unavailable.
+    func liftDrawing(_ world: String, crop: Data, aspect: Float, subject: Subject) async throws -> Lifted? {
+        let boundary = "sv-\(UUID().uuidString)"
+        var body = Data()
+        func field(_ name: String, _ value: String) {
+            body.append("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".data(using: .utf8)!)
+        }
+        body.append("--\(boundary)\r\nContent-Disposition: form-data; name=\"crop\"; filename=\"crop.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n".data(using: .utf8)!)
+        body.append(crop)
+        body.append("\r\n".data(using: .utf8)!)
+        field("aspect", String(aspect))
+        field("kind", subject.kind)
+        field("look", subject.look)
+        field("hidden", subject.hidden)
+        body.append("--\(boundary)--\r\n".data(using: .utf8)!)
+        var r = request("/api/worlds/\(world)/lift", method: "POST", world: world)
+        r.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "content-type")
+        r.httpBody = body
+        r.timeoutInterval = 120
+        #if DEBUG
+        if let fixture = await loadFixture(prefix: "lift", delaySeconds: 5.0) {
+            return try decode(LiftResponse.self, fixture).lifted
+        }
+        #endif
+        let data = try await send(r, fallback: "The magic fizzled")
+        #if DEBUG
+        saveFixture(data, prefix: "lift")
+        #endif
+        return try decode(LiftResponse.self, data).lifted
+    }
+
+    #if DEBUG
+    private func saveFixture(_ data: Data, prefix: String) {
+        guard let dir = UserDefaults.standard.string(forKey: "sv.saveMagicFixtures"), !dir.isEmpty else { return }
+        let url = URL(fileURLWithPath: dir).appendingPathComponent("\(prefix)-\(Int(Date().timeIntervalSince1970 * 1000)).json")
+        try? data.write(to: url)
+    }
+
+    private func loadFixture(prefix: String, delaySeconds: Double) async -> Data? {
+        guard let dir = UserDefaults.standard.string(forKey: "sv.replayMagicFixtures"), !dir.isEmpty else { return nil }
+        guard let files = try? FileManager.default.contentsOfDirectory(atPath: dir),
+              let hit = files.sorted().first(where: { $0.hasPrefix("\(prefix)-") && $0.hasSuffix(".json") }),
+              let data = try? Data(contentsOf: URL(fileURLWithPath: dir).appendingPathComponent(hit)) else { return nil }
+        try? await Task.sleep(nanoseconds: UInt64(delaySeconds * 1_000_000_000))
+        return data
+    }
+    #endif
 
     func deleteCreation(_ world: String, id: String) async throws {
         do { _ = try await send(request("/api/worlds/\(world)/creations/\(id)", method: "DELETE", world: world), fallback: "Delete failed") }

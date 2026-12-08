@@ -20,7 +20,9 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import java.util.concurrent.TimeUnit
 
-open class ApiException(message: String, val status: Int, val code: String? = null, val retryAfterSeconds: Int? = null) : Exception(message)
+open class ApiException(message: String, val status: Int, val code: String? = null, val retryAfterSeconds: Int? = null) : Exception(message) {
+    val isResting: Boolean get() = status == 429
+}
 class AuthException(message: String = "This village is password-protected.") : ApiException(message, 401, "LOCKED")
 
 @Serializable
@@ -33,7 +35,10 @@ private data class CreationsBody(val creations: List<Creation>)
 private data class CreationBody(val creation: Creation)
 
 @Serializable
-data class PolishResult(val image: String? = null, val kind: String = "")
+private data class LookBody(val subjects: List<Subject>? = null)
+
+@Serializable
+private data class LiftBody(val lifted: Lifted? = null)
 
 /** Upload body for POST /creations (net.ts uploadCreation). */
 class UploadRequest(
@@ -45,7 +50,8 @@ class UploadRequest(
     val x: Float,
     val z: Float,
     val aspect: Float,
-    val eyes: String = "auto",
+    val identity: NewcomerIdentity? = null,
+    val rig: Rig? = null,
 )
 
 /** HTTP client for the Worker API (worker/index.ts), mirroring src/net.ts. */
@@ -53,9 +59,19 @@ class Api(baseUrl: String, private val tokens: (String) -> String?) {
     val base: HttpUrl = baseUrl.toHttpUrl()
     val http: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
         .pingInterval(25, TimeUnit.SECONDS)
+        .build()
+
+    private val lookHttp: OkHttpClient = http.newBuilder()
+        .readTimeout(60, TimeUnit.SECONDS)
+        .callTimeout(60, TimeUnit.SECONDS)
+        .build()
+
+    private val liftHttp: OkHttpClient = http.newBuilder()
+        .readTimeout(120, TimeUnit.SECONDS)
+        .callTimeout(120, TimeUnit.SECONDS)
         .build()
 
     private val jsonType = "application/json".toMediaType()
@@ -80,8 +96,8 @@ class Api(baseUrl: String, private val tokens: (String) -> String?) {
         return this
     }
 
-    private suspend fun call(req: Request, fallback: String): String = withContext(Dispatchers.IO) {
-        http.newCall(req).execute().use { res ->
+    private suspend fun call(req: Request, fallback: String, client: OkHttpClient = http): String = withContext(Dispatchers.IO) {
+        client.newCall(req).execute().use { res ->
             val body = res.body.string()
             if (!res.isSuccessful) throw readError(res, body, fallback)
             body
@@ -92,11 +108,13 @@ class Api(baseUrl: String, private val tokens: (String) -> String?) {
         var msg = fallback
         var code: String? = null
         var retry: Int? = null
-        runCatching {
+        try {
             val o = SvJson.parseToJsonElement(body).jsonObject
             o["error"]?.jsonPrimitive?.contentOrNull?.let { msg = it }
             code = o["code"]?.jsonPrimitive?.contentOrNull
             retry = o["retryAfterSeconds"]?.jsonPrimitive?.intOrNull
+        } catch (_: Throwable) {
+            // Non-JSON error body; keep fallback message.
         }
         if (res.code == 401) return AuthException(msg)
         return ApiException(msg, res.code, code, retry)
@@ -142,22 +160,41 @@ class Api(baseUrl: String, private val tokens: (String) -> String?) {
             .addFormDataPart("x", jsNumber(u.x))
             .addFormDataPart("z", jsNumber(u.z))
             .addFormDataPart("aspect", jsNumber(u.aspect))
-            .addFormDataPart("eyes", u.eyes)
+            .apply {
+                if (u.identity != null) {
+                    addFormDataPart("identity", SvJson.encodeToString(NewcomerIdentity.serializer(), u.identity))
+                }
+                if (u.rig != null) {
+                    addFormDataPart("rig", SvJson.encodeToString(SafeRigSerializer, u.rig))
+                }
+            }
             .build()
         val req = Request.Builder().url(worldUrl(world, "creations")).auth(world, key).post(form).build()
         return SvJson.decodeFromString<CreationBody>(call(req, "Upload failed")).creation
     }
 
-    suspend fun polish(world: String, preview: ByteArray, hint: String, holiday: String, aspect: Float, key: String? = null): PolishResult {
+    /** Who is in this photo? Empty when there is no drawing; null when the models are unavailable. */
+    suspend fun lookAtPhoto(world: String, photo: ByteArray, holiday: String, artist: String, key: String? = null): List<Subject>? {
         val form = MultipartBody.Builder().setType(MultipartBody.FORM)
-            .addFormDataPart("preview", "preview.jpg", preview.toRequestBody("image/jpeg".toMediaType()))
-            .addFormDataPart("hint", hint)
+            .addFormDataPart("photo", "photo.jpg", photo.toRequestBody("image/jpeg".toMediaType()))
             .addFormDataPart("holiday", holiday)
-            .addFormDataPart("aspect", jsNumber(aspect))
-            .addFormDataPart("seed", (Math.random() * Int.MAX_VALUE).toLong().toString())
+            .addFormDataPart("artist", artist)
             .build()
-        val req = Request.Builder().url(worldUrl(world, "polish")).auth(world, key).post(form).build()
-        return SvJson.decodeFromString(call(req, "Polish failed"))
+        val req = Request.Builder().url(worldUrl(world, "look")).auth(world, key).post(form).build()
+        return SvJson.decodeFromString<LookBody>(call(req, "The magic fizzled", lookHttp)).subjects
+    }
+
+    /** Lifts one subject off the paper. Null when the models are unavailable. */
+    suspend fun liftDrawing(world: String, crop: ByteArray, aspect: Float, subject: Subject, key: String? = null): Lifted? {
+        val form = MultipartBody.Builder().setType(MultipartBody.FORM)
+            .addFormDataPart("crop", "crop.jpg", crop.toRequestBody("image/jpeg".toMediaType()))
+            .addFormDataPart("aspect", jsNumber(aspect))
+            .addFormDataPart("kind", subject.kind)
+            .addFormDataPart("look", subject.look)
+            .addFormDataPart("hidden", subject.hidden)
+            .build()
+        val req = Request.Builder().url(worldUrl(world, "lift")).auth(world, key).post(form).build()
+        return SvJson.decodeFromString<LiftBody>(call(req, "The magic fizzled", liftHttp)).lifted
     }
 
     suspend fun deleteCreation(world: String, id: String, key: String? = null) = withContext(Dispatchers.IO) {

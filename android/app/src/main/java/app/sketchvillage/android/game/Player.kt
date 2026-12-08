@@ -202,7 +202,7 @@ class Player(private val colliders: List<Collider>, private val occluders: List<
     var walkPulse = 1f
         private set
 
-    class Showcase(val x: Float, val y: Float, val z: Float, val height: Float, val untilMs: Long)
+    class Showcase(val x: Float, val y: Float, val z: Float, val height: Float, var untilMs: Long)
     var showcase: Showcase? = null
 
     private val intent = FloatArray(2)
@@ -302,10 +302,11 @@ class Player(private val colliders: List<Collider>, private val occluders: List<
         var d = controls.distance
         val sc = showcase
         if (sc != null && nowMs < sc.untilMs && speed < 0.5f) {
-            lx += (sc.x - lx) * 0.6f
-            ly += (sc.y + sc.height * 0.5f - ly) * 0.6f
-            lz += (sc.z - lz) * 0.6f
-            d += 1.5f
+            // Their big moment: come in close, with you peeking in from the side.
+            lx += (sc.x - lx) * 0.9f
+            ly += (sc.y + sc.height * 0.55f - ly) * 0.9f
+            lz += (sc.z - lz) * 0.9f
+            d = 2.1f + sc.height * 1.65f
         } else showcase = null
 
         val cosP = cos(controls.pitch)

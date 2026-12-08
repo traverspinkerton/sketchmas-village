@@ -65,10 +65,17 @@ Deep links work for `https://<prod host>/w/<code>` and `sketchvillage://w/<code>
     settings.
   - Drag anywhere to steer (the joystick appears under your thumb), or tap the ground to walk there.
   - Tap a creature to meet it. Wave and Jump are in the dock.
-- **Drawing.** The **Draw** button opens the camera (CameraX) or the photo picker.
-  - The same cutout algorithm as the web finds the paper and cuts out the drawing.
-  - Review lets you set the cutout strength, googly eyes, an optional Magic polish, a name and the artist.
-  - The drawing is then uploaded and walks into the village.
+- **Drawing.** The **Draw** button opens the camera (CameraX) or the multi-photo picker, with an optional
+  **"Who drew it?"** field.
+  - There are no review, eraser, polish or split steps. After taking or picking photo(s), the app calls
+    `/api/worlds/<code>/look` and `/lift` (running up to 3 lifts at once), keys the lifted drawing, builds a soft
+    rigged puppet mesh off the main thread, and uploads it with its `identity` and `rig`.
+  - Tap **Keep playing while I work** to return to the village while drawings finish in the background (tracked by a
+    progress pill in the HUD).
+  - Each new drawing arrives on its paper in the village and steps out as a living puppet with moving limbs, blinking
+    eyes and a talking mouth. Creations without a `rig` keep using the legacy cartoon path.
+  - HTTP 429 stops with *"The magic is resting, come back tomorrow"*; if the AI models are unavailable for other
+    reasons, the queue falls back to a local cutout.
 - **Live updates.** A WebSocket (`/api/worlds/<code>/live`) shows other players as walking characters. New
   drawings, removals, renames, theme changes and password changes arrive live. It reconnects with backoff from 500ms
   to 10s.
@@ -84,10 +91,12 @@ Deep links work for `https://<prod host>/w/<code>` and `sketchvillage://w/<code>
 ```
 app/src/main/java/app/sketchvillage/android/
   assets/   Glb.kt (GLB parser per shared/README), SvAsset (instance expansion), AssetStore, ThemeData
-  render/   SvRenderer (engine, swapchain, materials, post chain, quality), AssetInstance
-  game/     VillageWorld, Terrain (groundHeight / raycast), Player, CharacterModel, Cartoon (eyes/feet/wings rig),
-            Creatures (port of creatures.ts), Cutout (port of cutout.ts), Inflate, VillageScene (frame loop + labels)
-  net/      Models (wire types), Api (OkHttp REST), Live (WebSocket), Prefs (tokens, recents, settings)
+  render/   SvRenderer (engine, swapchain, materials, live puppet buffers, post chain, quality), AssetInstance
+  game/     VillageWorld, Terrain (groundHeight / raycast), Player, CharacterModel, Cartoon (legacy eyes/feet/wings rig),
+            Puppet (port of puppet.ts), Actor (port of actor.ts), Creatures (port of creatures.ts),
+            Lift (port of lift.ts), Cutout (port of cutout.ts), Inflate, MagicQueue (port of magic.ts),
+            Spawn (port of spawn.ts), VillageScene (frame loop + labels)
+  net/      Models (wire types + Rig sanitizer), Api (OkHttp REST), Live (WebSocket), Prefs (tokens, recents, settings)
   ui/       Compose: AppRoot, HomeScreen, VillageScreen (HUD + sheets), VillageSession, SceneHost, DrawFlow, Theme
 ```
 
@@ -109,14 +118,17 @@ app/src/main/java/app/sketchvillage/android/
 - **GameMathTest:** terrain height against values computed from the web code, the ground raycast, the scarf colour,
   the projection and village codes.
 - **ImageAlgoTest:** Otsu, a cutout of a synthetic photo, rejection of blank paper, and inflation.
+- **PuppetLiftRigTest:** rig decoding and sanitization (missing/malformed fields), keying (`cutoutFromLifted`,
+  `cutoutFromScribble`, `splitAnalysis`), puppet mesh building and CPU skinning (`undoVillageLight`, painted back,
+  bones/weights, blink and jaw warps), and village helpers (`flatteringYaw`, `homeOf`, `Spawn`, `asPaper`, `cropSubject`).
 
 ## Known limitations
 
 - No audio (greeting chimes, music).
-- No batch import (several drawings on one sheet), eraser, or share-card image.
+- No share-card image export.
 - Per-village colour overrides in `ThemeSettings` (sky and ground colours) are not applied. The world is baked
   per theme preset in `shared/assets`, so only the preset is honoured.
 - Tap picking uses a bounding sphere per creature, not a mesh raycast.
 - Camera occlusion is approximate, so the camera can occasionally clip into a tree canopy.
-- Name tags near the screen edge can be clipped.
+- Greeting bubbles near the screen edge can be clipped.
 - The release build is signed with the debug key and not minified.

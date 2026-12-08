@@ -30,10 +30,7 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLifecycleOwner
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -127,11 +124,10 @@ private fun Joystick(scene: VillageScene) {
 }
 
 
-/** `.tag`: speech bubble over a white name pill; fades in when the player is near. */
+/** `.tag`: greeting bubble shown only while a drawing is talking (creatures.ts). */
 @Composable
 private fun NameTag(l: LabelUi) {
-    if (!l.visible) return
-    val alpha by animateFloatAsState(if (l.near) 1f else 0f, label = "tag")
+    if (!l.visible || l.greeting.isBlank()) return
     val bubble by animateFloatAsState(if (l.talking) 1f else 0f, spring(dampingRatio = 0.55f), label = "bubble")
     Column(
         Modifier
@@ -141,47 +137,27 @@ private fun NameTag(l: LabelUi) {
                     p.place(IntOffset((l.x * density - p.width / 2f).roundToInt(), (l.y * density - p.height).roundToInt()))
                 }
             }
-            .graphicsLayer { this.alpha = alpha },
+            .graphicsLayer {
+                this.alpha = bubble.coerceIn(0f, 1f)
+                scaleX = 0.6f + 0.4f * bubble
+                scaleY = 0.6f + 0.4f * bubble
+                translationY = (1 - bubble) * 10 * density
+                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 1f)
+            },
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        if (l.greeting.isNotBlank()) {
-            Column(
-                Modifier.graphicsLayer {
-                    this.alpha = bubble.coerceIn(0f, 1f)
-                    scaleX = 0.6f + 0.4f * bubble
-                    scaleY = 0.6f + 0.4f * bubble
-                    translationY = (1 - bubble) * 10 * density
-                    transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 1f)
-                },
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text(
-                    l.greeting,
-                    style = svText(14, 400),
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .widthIn(max = 220.dp)
-                        .shadow(6.dp, RoundedCornerShape(16.dp), ambientColor = Sv.Ink, spotColor = Sv.Ink)
-                        .background(Color.White, RoundedCornerShape(16.dp))
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                )
-                Box(Modifier.size(16.dp, 8.dp).background(Color.White, GenericShape { s, _ ->
-                    moveTo(0f, 0f); lineTo(s.width, 0f); lineTo(s.width / 2, s.height); close()
-                }))
-            }
-        }
-        Box(Modifier.size(1.dp, 6.dp))
         Text(
-            buildAnnotatedString {
-                append(l.name)
-                if (!l.artist.isNullOrBlank()) withStyle(SpanStyle(fontSize = svText(11).fontSize, color = Sv.InkSoft, fontWeight = androidx.compose.ui.text.font.FontWeight(500))) { append("\nby ${l.artist}") }
-            },
-            style = svText(14, 600),
+            l.greeting,
+            style = svText(14, 400),
             textAlign = TextAlign.Center,
             modifier = Modifier
-                .shadow(5.dp, RoundedCornerShape(999.dp), ambientColor = Sv.Ink, spotColor = Sv.Ink)
-                .background(Color.White, RoundedCornerShape(999.dp))
-                .padding(horizontal = 12.dp, vertical = 3.dp),
+                .widthIn(max = 220.dp)
+                .shadow(6.dp, RoundedCornerShape(16.dp), ambientColor = Sv.Ink, spotColor = Sv.Ink)
+                .background(Color.White, RoundedCornerShape(16.dp))
+                .padding(horizontal = 14.dp, vertical = 8.dp),
         )
+        Box(Modifier.size(16.dp, 8.dp).background(Color.White, GenericShape { s, _ ->
+            moveTo(0f, 0f); lineTo(s.width, 0f); lineTo(s.width / 2, s.height); close()
+        }))
     }
 }

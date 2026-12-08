@@ -407,6 +407,11 @@ export class Creatures {
     if (!c) return;
     c.reactT = 1;
     c.bubbleUntil = performance.now() + 4000;
+    if (c.actor) {
+      // Stay put and look at whoever said hello.
+      c.wait = Math.max(c.wait, 4);
+      c.lookAt = performance.now() + 4000;
+    }
     _burstPos.set(c.root.position.x, c.root.position.y + c.data.size * 0.8, c.root.position.z);
     this.burst(_burstPos, 30);
   }

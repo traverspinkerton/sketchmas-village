@@ -5,6 +5,8 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import app.sketchvillage.android.AppDeps
+import app.sketchvillage.android.game.MagicQueue
+import app.sketchvillage.android.game.Newcomer
 import app.sketchvillage.android.game.RgbaImage
 import app.sketchvillage.android.game.VillageScene
 import app.sketchvillage.android.net.AuthException
@@ -14,19 +16,22 @@ import app.sketchvillage.android.net.MoveMessage
 import app.sketchvillage.android.net.ServerMessage
 import app.sketchvillage.android.net.ThemeSettings
 import app.sketchvillage.android.net.UploadRequest
+import app.sketchvillage.android.net.Village
 import app.sketchvillage.android.net.WorldInfo
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.round
 
 /**
  * Network + game state of one open village (main.ts bootVillage minus the DOM):
- * world info, drawings, the live socket, visitors and position updates.
+ * world info, drawings, the live socket, magic queue, visitors and position updates.
  */
 class VillageSession(val deps: AppDeps, val code: String) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -44,18 +49,39 @@ class VillageSession(val deps: AppDeps, val code: String) {
         private set
     val creations = mutableStateListOf<Creation>()
 
+    /** Called when a newcomer steps into the village so the capture sheet can close itself. */
+    var onReveal: (() -> Unit)? = null
+
+    val magicQueue: MagicQueue = MagicQueue(
+        scope = scope,
+        api = deps.api,
+        world = code,
+        holiday = { scene?.theme?.theme?.holiday ?: "Christmas" },
+        encodeJpeg = { img, q -> Codec.jpeg(img, q) },
+        decodeJpeg = { app.sketchvillage.android.game.Images.decode(it) },
+        decodeDataUrl = { url -> Codec.decodeDataUrl(url) },
+        onReady = { newcomer -> welcome(newcomer) },
+        onAuthError = { promptUnlock("Please unlock this village to continue.") },
+    )
+
     var scene: VillageScene? = null
         set(v) {
             field = v
             if (v != null) {
                 v.onGreet = { /* chime (audio not implemented) */ }
                 v.onFrame = { _, now -> sendPosition(now, false) }
-                for (c in creations) addToScene(c, false, null)
+                for (c in creations) addToScene(c, false, null, null)
             }
         }
 
     private var live: Live? = null
     private var ignoreAuthChangeUntil = 0L
+
+    // Uploads in flight + entrance turn queue (main.ts saving / ownIds / entrance).
+    private val ownIds = HashSet<String>()
+    private var savingCount = 0
+    private val pendingWsCreations = ArrayList<Creation>()
+    private var entrance: CompletableDeferred<Unit> = CompletableDeferred<Unit>().apply { complete(Unit) }
 
     class Toast(val text: String, val id: Long = System.nanoTime())
 
@@ -128,6 +154,18 @@ class VillageSession(val deps: AppDeps, val code: String) {
         }
     }
 
+    private fun flushWsCreations() {
+        if (savingCount > 0 || pendingWsCreations.isEmpty()) return
+        val copy = pendingWsCreations.toList()
+        pendingWsCreations.clear()
+        for (c in copy) {
+            if (ownIds.contains(c.id) || creations.any { it.id == c.id }) continue
+            addCreation(c, true)
+            val from = c.artist?.let { ", drawn by $it" } ?: ""
+            showToast("${c.name} just arrived$from!")
+        }
+    }
+
     private fun onMessage(m: ServerMessage) {
         when (m.t) {
             "hello" -> {
@@ -135,7 +173,9 @@ class VillageSession(val deps: AppDeps, val code: String) {
                 sendPosition(System.currentTimeMillis(), true)
             }
             "creation" -> m.creation?.let { c ->
-                if (creations.none { it.id == c.id }) {
+                if (savingCount > 0) {
+                    pendingWsCreations.add(c)
+                } else if (!ownIds.contains(c.id) && creations.none { it.id == c.id }) {
                     addCreation(c, true)
                     val from = c.artist?.let { ", drawn by $it" } ?: ""
                     showToast("${c.name} just arrived$from!")
@@ -146,7 +186,12 @@ class VillageSession(val deps: AppDeps, val code: String) {
             "left" -> m.id?.let { scene?.removeVisitor(it) }
             "settings" -> {
                 val prev = info
-                val next = (prev ?: WorldInfo(id = code)).copy(name = m.name ?: prev?.name ?: code, theme = m.theme ?: prev?.theme ?: ThemeSettings(), locked = m.locked ?: false, exists = true)
+                val next = (prev ?: WorldInfo(id = code)).copy(
+                    name = m.name ?: prev?.name ?: code,
+                    theme = m.theme ?: prev?.theme ?: ThemeSettings(),
+                    locked = m.locked ?: false,
+                    exists = true,
+                )
                 info = next
                 val now = System.currentTimeMillis()
                 when {
@@ -162,16 +207,25 @@ class VillageSession(val deps: AppDeps, val code: String) {
         }
     }
 
-    fun addCreation(c: Creation, celebrate: Boolean, image: RgbaImage? = null) {
+    fun addCreation(c: Creation, celebrate: Boolean, image: RgbaImage? = null, paper: RgbaImage? = null) {
         if (creations.any { it.id == c.id }) return
         creations.add(c)
-        addToScene(c, celebrate, image)
-        if (celebrate) celebration = c
+        addToScene(c, celebrate, image, paper)
+        if (celebrate) {
+            if (paper != null) {
+                scope.launch {
+                    delay(1450)
+                    celebration = c
+                }
+            } else {
+                celebration = c
+            }
+        }
     }
 
-    private fun addToScene(c: Creation, celebrate: Boolean, image: RgbaImage?) {
+    private fun addToScene(c: Creation, celebrate: Boolean, image: RgbaImage?, paper: RgbaImage?) {
         val s = scene ?: return
-        s.addCreation(c, celebrate, image) { deps.api.imageBytes(code, c.id) }
+        s.addCreation(c, celebrate, image, paper) { deps.api.imageBytes(code, c.id) }
     }
 
     fun removeCreation(id: String) {
@@ -191,11 +245,49 @@ class VillageSession(val deps: AppDeps, val code: String) {
         }
     }
 
-    suspend fun upload(req: UploadRequest, image: RgbaImage?): Creation {
-        val c = deps.api.uploadCreation(code, req)
-        addCreation(c, true, image)
-        scene?.showcase(c)
-        return c
+    /** Saves a finished drawing from [MagicQueue] and lets it step out of its paper in front of you (main.ts welcome). */
+    private suspend fun welcome(n: Newcomer) {
+        val (png, jpg) = withContext(Dispatchers.Default) {
+            Codec.encode(n.cutout.image, n.cutout.preview, Village.MAX_IMAGE_BYTES)
+        }
+        val prevTurn = entrance
+        val nextDone = CompletableDeferred<Unit>()
+        entrance = nextDone
+        prevTurn.await()
+        try {
+            val s = scene
+            val beside = n.friend && s?.player?.showcase != null
+            val spot = s?.spawnSpot(beside) ?: floatArrayOf(0f, 6f)
+            val req = UploadRequest(
+                image = png,
+                preview = jpg,
+                hint = "",
+                artist = Village.cleanName(n.artist),
+                holiday = s?.theme?.theme?.holiday ?: "Christmas",
+                x = spot[0],
+                z = spot[1],
+                aspect = n.cutout.aspect,
+                identity = n.identity,
+                rig = n.rig,
+            )
+            savingCount++
+            val creation = try {
+                deps.api.uploadCreation(code, req).also { ownIds.add(it.id) }
+            } finally {
+                savingCount--
+                flushWsCreations()
+            }
+            onReveal?.invoke()
+            addCreation(creation, celebrate = true, image = n.cutout.image, paper = n.paper)
+            s?.showcase(creation, beside = beside)
+            scope.launch {
+                delay(if (beside) 1800L else 3600L)
+                nextDone.complete(Unit)
+            }
+        } catch (t: Throwable) {
+            nextDone.complete(Unit)
+            throw t
+        }
     }
 
     suspend fun saveSettings(name: String?, theme: ThemeSettings?, password: String?, removePassword: Boolean): Boolean {

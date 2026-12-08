@@ -15,6 +15,8 @@ class Node(var name: String = "") {
     /** Quaternion (x, y, z, w); used when `useEuler` is false. */
     val quaternion = floatArrayOf(0f, 0f, 0f, 1f)
     var useEuler = true
+    /** When false, `local` is written directly (e.g. from a bone matrix) and not recomposed from TRS. */
+    var matrixAutoUpdate = true
     val scale = floatArrayOf(1f, 1f, 1f)
     var visible = true
 
@@ -73,7 +75,7 @@ class Node(var name: String = "") {
 
     /** Recomputes local + world matrices for this subtree. */
     fun updateWorld(parentWorld: FloatArray?) {
-        updateLocal()
+        if (matrixAutoUpdate) updateLocal()
         if (parentWorld == null) local.copyInto(world) else Mat4.multiply(parentWorld, local, world)
         for (i in children.indices) children[i].updateWorld(world)
     }

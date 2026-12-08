@@ -58,8 +58,10 @@ final class CartoonResources {
     let lowSphere: Int32
     let eyeBase: Int32
     let eyePupil: Int32
+    let mouthMesh: Int32
     let wheel: Int32
     let shadowPlane: Int32
+    let paperPlane: Int32
     let outlineMat: Int32
     let bodyOutlineMat: Int32
     let vertexBasicMat: Int32
@@ -92,6 +94,13 @@ final class CartoonResources {
             Primitives.sphere(widthSegments: 6, heightSegments: 4).painted("#ffffff", position: SIMD3(-0.15, -0.14, 0.54), scale: SIMD3(0.095, 0.095, 0.08)),
         ])
         eyePupil = MeshUtil.upload(pupil.geoData(vertexColors: true), lit: false, renderer: r)
+        let s1410 = Primitives.sphere(widthSegments: 14, heightSegments: 10)
+        let mouthGeo = MeshGeometry.merged([
+            s1410.painted("#191222", position: SIMD3(0, 0, -0.06), scale: SIMD3(1.16, 1.16, 0.2)),
+            s1410.painted("#6d1f33", position: .zero, scale: SIMD3(0.98, 0.96, 0.22)),
+            s108.painted("#ff8fa3", position: SIMD3(0, -0.46, 0.06), scale: SIMD3(0.58, 0.42, 0.2)),
+        ])
+        mouthMesh = MeshUtil.upload(mouthGeo.geoData(vertexColors: true), lit: false, renderer: r)
         let rx = M.rotationX(.pi / 2)
         let wheelGeo = MeshGeometry.merged([
             Primitives.cylinder(radiusTop: 1, radiusBottom: 1, height: 0.56, radialSegments: 12).applying(rx).painted("#2c2838"),
@@ -100,6 +109,7 @@ final class CartoonResources {
         ])
         wheel = MeshUtil.upload(wheelGeo.geoData(vertexColors: true), lit: true, renderer: r)
         shadowPlane = MeshUtil.upload(Primitives.groundPlane().geoData(vertexColors: false), lit: false, renderer: r)
+        paperPlane = MeshUtil.upload(Primitives.uprightPlane().geoData(vertexColors: false), lit: false, renderer: r)
 
         let sh = ProceduralTextures.contactShadow
         shadowTexture = sh.pixels.withUnsafeBufferPointer { r.createTexture(withRGBA: $0.baseAddress!, width: Int32(sh.width), height: Int32(sh.height), srgb: false) }
@@ -124,7 +134,7 @@ final class CartoonResources {
             let c = SVColor.linear(p.hex) + (SIMD3<Float>(1, 1, 1) - SVColor.linear(p.hex)) * 0.42
             return CartoonResources.clay(r, theme, kind: 4, color: c, emissive: c * 0.14)
         }
-        all.meshes = [sphere.mesh, lowSphere, eyeBase, eyePupil, wheel, shadowPlane]
+        all.meshes = [sphere.mesh, lowSphere, eyeBase, eyePupil, mouthMesh, wheel, shadowPlane, paperPlane]
         all.mats = [outlineMat, bodyOutlineMat, vertexBasicMat, cheekMat, wheelMat, shadowMat, flyerShadowMat] + toyMats + wingMats
         all.tex = [shadowTexture, glowTexture]
     }
@@ -162,7 +172,7 @@ final class CartoonResources {
 
     /// sv_unlit_* instance for a MeshBasicMaterial.
     static func unlit(_ r: SVRenderer, _ theme: ThemeAsset, blend: String, outlineMode: Float, tint: SIMD4<Float>, culling: SVCulling,
-                      texture: Int32 = -1, depthWrite: Bool = true, polygonOffset: SIMD2<Float>? = nil) -> Int32 {
+                      texture: Int32 = -1, depthWrite: Bool = true, useFog: Bool = true, polygonOffset: SIMD2<Float>? = nil) -> Int32 {
         let mi = r.createMaterialInstance("sv_unlit_\(blend)")
         r.material(mi, setCulling: culling)
         r.material(mi, setDepthWrite: depthWrite)
@@ -171,7 +181,7 @@ final class CartoonResources {
         r.material(mi, setFloat: outlineMode, forName: "outlineMode")
         r.material(mi, setTexture: texture, forName: "map")
         r.material(mi, setFloat: texture >= 0 ? 1 : 0, forName: "useMap")
-        r.material(mi, setFloat: 1, forName: "useFog")
+        r.material(mi, setFloat: useFog ? 1 : 0, forName: "useFog")
         r.material(mi, setFloat3: theme.lighting["fogColor"] ?? .zero, forName: "fogColor")
         r.material(mi, setFloat4: tint, forName: "tint")
         return mi

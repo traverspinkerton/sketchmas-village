@@ -12,6 +12,8 @@ import app.sketchvillage.android.assets.SvMaterial
 import app.sketchvillage.android.assets.SvParam
 import app.sketchvillage.android.assets.SvPrimitive
 import app.sketchvillage.android.assets.StylePreset
+import app.sketchvillage.android.game.LiveGeometry
+import app.sketchvillage.android.game.Puppet
 import app.sketchvillage.android.math.Mat4
 import app.sketchvillage.android.scene.Node
 import com.google.android.filament.Box
@@ -40,6 +42,8 @@ import com.google.android.filament.Viewport
 import com.google.android.filament.android.UiHelper
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.FloatBuffer
+import java.nio.ShortBuffer
 import kotlin.math.floor
 import kotlin.math.log2
 import kotlin.math.max
@@ -68,6 +72,24 @@ class Drawable(
 
 /** GPU buffers uploaded once and drawn by several renderables (three.js shared BufferGeometry). */
 class SharedGeo(val vb: VertexBuffer, val ib: IndexBuffer, val vertexCount: Int, val indexCount: Int, val box: SvBox)
+
+/**
+ * Triple-buffered live puppet geometry (bridge.ts syncLive): pre-allocates direct
+ * buffers for POSITION, TANGENTS and CUSTOM2 so per-frame vertex updates do zero allocations
+ * and never race with Filament's async upload thread.
+ */
+class LiveGeo(
+    val shared: SharedGeo,
+    internal val posBytes: Array<ByteBuffer>,
+    internal val posFloats: Array<FloatBuffer>,
+    internal val quatBytes: Array<ByteBuffer>,
+    internal val quatShorts: Array<ShortBuffer>,
+    internal val outBytes: Array<ByteBuffer>,
+    internal val outFloats: Array<FloatBuffer>,
+) {
+    internal var lastVersion = -1
+    internal var ring = 0
+}
 
 
 /**
@@ -532,6 +554,105 @@ class SvRenderer(private val context: Context, preferVulkan: Boolean = true) {
     fun destroySharedGeo(g: SharedGeo) {
         engine.destroyVertexBuffer(g.vb)
         engine.destroyIndexBuffer(g.ib)
+    }
+
+    /** Creates GPU buffers for a skinned [Puppet] with padded bounds and triple-buffered live streams. */
+    fun createLiveGeo(puppet: Puppet): LiveGeo {
+        val n = puppet.vertexCount
+        val vb = VertexBuffer.Builder().vertexCount(n).bufferCount(7)
+            .attribute(A.POSITION, L_POSITION, T.FLOAT3, 0, 12)
+            .attribute(A.TANGENTS, L_TANGENTS, T.SHORT4, 0, 8)
+            .normalized(A.TANGENTS)
+            .attribute(A.COLOR, L_COLOR, T.FLOAT4, 0, 16)
+            .attribute(A.UV0, L_UV0, T.FLOAT2, 0, 8)
+            .attribute(A.CUSTOM0, L_CUSTOM0, T.FLOAT4, 0, 16)
+            .attribute(A.CUSTOM1, L_CUSTOM1, T.FLOAT4, 0, 16)
+            .attribute(A.CUSTOM2, L_CUSTOM2, T.FLOAT4, 0, 16)
+            .build(engine)
+
+        val colors = FloatArray(n * 4) { 1f }
+        val c0 = FloatArray(n * 4)
+        val c1 = FloatArray(n * 4)
+        val rest = puppet.rest
+        for (i in 0 until n) {
+            c0[i * 4] = rest[i * 3]; c0[i * 4 + 1] = rest[i * 3 + 1]; c0[i * 4 + 2] = rest[i * 3 + 2]; c0[i * 4 + 3] = 1f
+            c1[i * 4 + 3] = 1f
+        }
+        vb.setBufferAt(engine, L_COLOR, floats(colors))
+        vb.setBufferAt(engine, L_UV0, floats(puppet.uvs))
+        vb.setBufferAt(engine, L_CUSTOM0, floats(c0))
+        vb.setBufferAt(engine, L_CUSTOM1, floats(c1))
+
+        val indices = puppet.indices
+        val u32 = n > 65535
+        val ib = IndexBuffer.Builder().indexCount(indices.size)
+            .bufferType(if (u32) IndexBuffer.Builder.IndexType.UINT else IndexBuffer.Builder.IndexType.USHORT)
+            .build(engine)
+        if (u32) {
+            val b = ByteBuffer.allocateDirect(indices.size * 4).order(ByteOrder.nativeOrder())
+            b.asIntBuffer().put(indices)
+            ib.setBuffer(engine, b)
+        } else {
+            val b = ByteBuffer.allocateDirect(indices.size * 2).order(ByteOrder.nativeOrder())
+            val sb = b.asShortBuffer()
+            for (i in indices) sb.put(i.toShort())
+            ib.setBuffer(engine, b)
+        }
+
+        val mn = puppet.minBounds
+        val mx = puppet.maxBounds
+        val clayPad = 0.25f
+        val box = SvBox(
+            floatArrayOf((mn[0] + mx[0]) * 0.5f, (mn[1] + mx[1]) * 0.5f, (mn[2] + mx[2]) * 0.5f),
+            floatArrayOf((mx[0] - mn[0]) * 0.5f + clayPad, (mx[1] - mn[1]) * 0.5f + clayPad, (mx[2] - mn[2]) * 0.5f + clayPad),
+        )
+        val posBytes = Array(3) { ByteBuffer.allocateDirect(n * 12).order(ByteOrder.nativeOrder()) }
+        val posFloats = Array(3) { posBytes[it].asFloatBuffer() }
+        val quatBytes = Array(3) { ByteBuffer.allocateDirect(n * 8).order(ByteOrder.nativeOrder()) }
+        val quatShorts = Array(3) { quatBytes[it].asShortBuffer() }
+        val outBytes = Array(3) { ByteBuffer.allocateDirect(n * 16).order(ByteOrder.nativeOrder()) }
+        val outFloats = Array(3) { outBytes[it].asFloatBuffer() }
+        val liveGeo = LiveGeo(
+            SharedGeo(vb, ib, n, indices.size, box),
+            posBytes, posFloats, quatBytes, quatShorts, outBytes, outFloats,
+        )
+        syncLive(liveGeo, puppet.live)
+        return liveGeo
+    }
+
+    /** Re-uploads POSITION, TANGENTS and CUSTOM2 in place whenever [LiveGeometry.version] changed (zero allocations). */
+    fun syncLive(geo: LiveGeo, live: LiveGeometry) {
+        if (geo.lastVersion == live.version) return
+        geo.lastVersion = live.version
+        val idx = geo.ring
+        geo.ring = (idx + 1) % geo.posBytes.size
+
+        val pb = geo.posBytes[idx]
+        val pf = geo.posFloats[idx]
+        pf.clear()
+        pf.put(live.positions)
+        pb.rewind()
+
+        val qb = geo.quatBytes[idx]
+        val qs = geo.quatShorts[idx]
+        qs.clear()
+        qs.put(live.quats)
+        qb.rewind()
+
+        val ob = geo.outBytes[idx]
+        val of = geo.outFloats[idx]
+        of.clear()
+        of.put(live.outline)
+        ob.rewind()
+
+        val vb = geo.shared.vb
+        vb.setBufferAt(engine, L_POSITION, pb)
+        vb.setBufferAt(engine, L_TANGENTS, qb)
+        vb.setBufferAt(engine, L_CUSTOM2, ob)
+    }
+
+    fun destroyLiveGeo(geo: LiveGeo) {
+        destroySharedGeo(geo.shared)
     }
 
     fun createDrawable(

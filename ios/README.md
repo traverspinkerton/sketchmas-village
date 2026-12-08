@@ -1,6 +1,6 @@
 # Sketch Village for iOS
 
-A native iOS app for Sketch Village, written in SwiftUI with Google Filament v1.81.1 on Metal. Kids draw on paper and photograph the drawing. The drawing becomes a puffy plush creature in a shared village. The player walks around it as a penguin, bunny, bear, fox, cat or frog.
+A native iOS app for Sketch Village, written in SwiftUI with Google Filament v1.81.1 on Metal. Kids draw on paper and photograph the drawing. The drawing is spotted, lifted off the paper, and steps out of its paper in the shared village as a soft puppet with moving parts (eyes, mouth, head, arms, legs, wings, tails, floppy bits). Older creations without a rig continue to render through the classic puffy plush path. The player walks around it as a penguin, bunny, bear, fox, cat or frog.
 
 The app talks to the same Worker API as the web app and draws the same scene with the same compiled materials. Those materials and the exported village and characters come from `../shared/`.
 
@@ -68,6 +68,11 @@ Arguments go into the `NSUserDefaults` argument domain.
 | `-sv.tier high\|medium\|low` | Locks the quality tier. Without it, adaptive quality runs. |
 | `-sv.cycleTiers YES` | Steps through the tiers every 3 s (a stress test for target re-creation). |
 | `-sv.simShadows YES` | Forces sun shadows on in the Simulator (see Known differences). |
+| `-sv.logStats YES` | Logs FPS, frame time, quality tier, and renderable count every second. |
+| `-sv.visit <id\|name\|index>` | Moves the player to visit a specific creation once loaded. |
+| `-sv.ingestPhoto <path>` | Feeds a local image file directly through the Draw/magic upload flow (`-sv.ingestArtist <name>` sets the optional artist, `-sv.ingestCopies <n>` queues it n times). |
+| `-sv.saveMagicFixtures <dir>` | (Debug) Saves raw `/look` and `/lift` JSON responses to `<dir>`. |
+| `-sv.replayMagicFixtures <dir>` | (Debug) Replays saved `/look` and `/lift` JSON responses from `<dir>` without calling the AI endpoints. |
 
 Example:
 
@@ -95,9 +100,9 @@ The `.glb` files follow the "sketch-village-filament-1" format in `shared/README
 
 ```
 SketchVillage/
-  Renderer/   SVRenderer.{h,mm}   Objective-C++ facade over Filament (integer handles)
-  Engine/     Swift ports of the web game code
-  Cutout/     Cutout.swift        port of src/cutout.ts
+  Renderer/   SVRenderer.{h,mm}   Objective-C++ facade over Filament (integer handles + live vertex updates)
+  Engine/     Swift ports of the web game code (including Puppet.swift and Actor.swift)
+  Cutout/     Cutout.swift, Lift.swift, Magic.swift (ports of cutout.ts, lift.ts, magic.ts)
   Net/        API.swift, Models.swift
   UI/         SwiftUI screens and GameView (CAMetalLayer + CADisplayLink + touches)
   App/        SketchVillageApp (entry), AppModel (state / main.ts glue)
@@ -119,22 +124,26 @@ SketchVillageTests/                  XCTest unit tests
 - Camera: a three.js projection through `setCustomProjection`, with `depthMode` 1.
 - Textures: sRGB or linear as specified, with a full mip chain via `generateMipmaps`.
 - Vertex layout: seven buffers in the bridge's LAYOUT order. Tangent frames come from `SurfaceOrientation`.
+- Live mesh updates: `updateMesh:positions:quats:custom2:vertexCount:` re-uploads `POS` (float3), `TAN` (normalized short4), and `C2` (float4) buffers in place for animated puppets, matching `syncLive` in `src/filament/bridge.ts`.
 - Swift owns everything else through nodes, meshes, textures and material instances.
 
-**`Engine/`** files and the web code they port:
+**`Engine/`** and **`Cutout/`** files and the web code they port:
 
 | File | Web source | Contents |
 |---|---|---|
 | `GLB.swift`, `ModelLoader.swift` | — | glTF loader for the shared format |
 | `WorldScene.swift` | `world.ts` | sky follows the player, treeStar spin, glow pulse, falling-particle `focus`, particle ratio |
 | `Characters.swift` | `characters.ts`, `kids.ts` | rig and waddle, dance |
-| `Player.swift` | `player.ts` | movement, colliders, jump, follow camera, tap-to-walk ground raycast |
-| `Inflate.swift` | `inflate.ts` | plush mesh and anatomy |
-| `Cartoon.swift` | `cartoon.ts` | googly eyes, cheeks, feet, wings, wheels, contact shadow, LOD; uses the bridge's `createMatRec` mapping |
-| `Creatures.swift` | `creatures.ts` | walker / hopper / flyer / vehicle / still, greet, react, spawn, sparkles, picking, labels |
+| `Player.swift` | `player.ts` | movement, colliders, jump, follow + showcase camera, tap-to-walk ground raycast |
+| `Inflate.swift` | `inflate.ts` | classic plush mesh and anatomy (used for legacy unrigged creations) |
+| `Cartoon.swift` | `cartoon.ts` | legacy cartoon rig + shared eye/mouth/paper/shadow resources; uses the bridge's `createMatRec` mapping |
+| `Puppet.swift` | `puppet.ts` | `undoVillageLight`, painted back + crayon strokes, soap-film puff, geodesic bones, blink/jaw warps, live CPU skinning (built off the main thread) |
+| `Actor.swift` | `actor.ts` | living puppet animation (walk, wave, flap, blink, talk, synthetic open mouth, scribble googly eyes), distance-throttled skinning & GPU upload |
+| `Creatures.swift` | `creatures.ts` | dual rigged (`Actor`) / legacy (`CartoonRig`) dispatch, paper arrival, `flatteringYaw`, greet/`lookAt`, `quietUntil`, `giveSpace`, camera-view ducking, `homeOf`/newcomers, obstacle avoidance, legless hopping, picking, talking bubbles |
 | `Graphics.swift` | `graphics.ts`, `main.ts` | style presets to material globals and post parameters, quality tiers, adaptive quality |
-| `SpawnSpots.swift` | `batch.ts` | spawn-spot allocation |
-| `GameEngine.swift` | `main.ts` | the frame loop |
+| `SpawnSpots.swift` | `spawn.ts` | spawn-spot allocation (with friend `reach`) |
+| `GameEngine.swift` | `main.ts` | the frame loop, showcase camera, over-the-shoulder visit |
+| `Cutout.swift`, `Lift.swift`, `Magic.swift` | `cutout.ts`, `lift.ts`, `magic.ts` | lifted & scribble keying, `asPaper`, concurrent magic queue (3 at once, star before friends, faithful thresholds, HTTP 429 resting handling, fallbacks) |
 
 Material mapping for the native runtime objects (`Cartoon.swift`):
 
@@ -149,7 +158,8 @@ Material mapping for the native runtime objects (`Cartoon.swift`):
 | Sparkles | `sv_billboard_add` kind 5 |
 
 **`Net/`** covers the REST API from `net.ts`:
-- Requests: village info, create (retries on 409), unlock, settings, creations list, upload (multipart), delete, image download, magic polish.
+- Requests: village info, create (retries on 409), unlock, settings, creations list (with safe `Rig` decoding), `/look` (90 s timeout), `/lift` (120 s timeout), upload (multipart with `identity` and `rig` fields), delete, image download.
+- HTTP 429 ("The magic is resting, come back tomorrow") surfaces directly without falling back to a plain cutout.
 - Tokens are stored per village (`village-token:<code>`) and sent as `Authorization: Bearer` or `?key=`.
 - `LiveSocket` uses `URLSessionWebSocketTask`:
   - Reconnects with backoff from 0.5 s up to 10 s.
@@ -160,16 +170,17 @@ Material mapping for the native runtime objects (`Cartoon.swift`):
 - Home: continue the last village, create a village with a world picker and optional password, join by code or link, recent villages.
 - Village HUD:
   - Village card and buttons for character, friends, invite QR and settings.
-  - Find Friend pill with a direction arrow.
-  - Native name labels and speech bubbles, positioned by projecting 3D points.
+  - Find Friend pill with a direction arrow, plus a floating magic-progress pill when jobs are running in the background.
+  - Native speech bubbles while creations are talking, positioned by projecting 3D points.
   - Floating joystick, Draw!, Wave! and Jump.
   - Toasts, the "Meet …" celebration and the welcome card.
 - Sheets:
+  - Draw: two-step flow matching `index.html #capture` / `src/capture.ts` — camera or multi-photo picker (up to 60 photos) with optional "Who drew it?", followed by the magic progress view (tilted paper card, spotlight box, sweep shimmer, rotating lift lines, multi-photo thumbnail strip, "Keep playing while I work"). Auto-dismisses when a drawing steps out of its paper in the village.
   - Character and scarf picker.
   - Friends list with "Go see!" and swipe-to-remove.
   - Invite: QR code and share link.
   - Grown-up settings: rename, password, graphics style.
-  - Unlock, Draw and Debug (style, tier, FPS, API URL).
+  - Unlock and Debug (style, tier, FPS, API URL).
 
 Touch controls match `Controls` in `player.ts`:
 - A floating joystick on the left 44% of the screen: 50 pt travel, 0.16 dead zone, the same response curve.
@@ -184,23 +195,23 @@ Touch controls match `Controls` in `player.ts`:
 - Joining a village, including locked villages with the unlock flow. Creating a village uses the same API.
 - World `.glb` rendering with the Storybook post chain (ink, bloom, tilt-shift, grain, FXAA). Styles can be switched in the Debug menu.
 - The player character with the saved character and scarf.
-- Existing drawings, downloaded and inflated into plush creatures with googly eyes, outlines and contact shadows.
-- Native labels and speech bubbles.
+- Rigged living puppets (`Puppet` + `Actor`) with painted backs, live CPU skinning and per-frame Filament vertex buffer updates, walking, hopping (legless walkers), waving, blinking, synthetic talking mouths, scribble googly eyes, camera-view ducking, and talking speech bubbles — verified against `lab-all-samples` (45 rigged creations).
+- Legacy unrigged drawings continue to render via the classic plush `CartoonRig` path.
+- Full end-to-end upload flow (`/look` → `/lift` → keying → `/creations` → paper arrival → showcase camera → greeting & celebration) verified in the simulator.
 - A drawing uploaded by another client arrives live over the WebSocket, with a celebration.
 - Adaptive quality tiers, plus tier switching under stress (`-sv.cycleTiers`).
-- Unit tests: ground height, ground raycast, instance expansion, distance transform, inflate, cutout texture, Otsu, the cutout pipeline, village codes and spawn spots.
+- Unit tests (26 tests): ground height, ground raycast, instance expansion, distance transform, inflate, cutout texture, Otsu, the cutout pipeline, rig decoding/sanitization, lifted & scribble keying, `asPaper`, puppet building/skinning, village behaviour helpers, village codes, and spawn spots.
 
 ### Implemented but not exercised end to end in the simulator
 
 The simulator cannot inject touches from the command line, and it has no camera.
-- The Draw flow: photo picker or camera → cutout with a threshold slider → magic polish → upload.
+- Physical camera capture (`UIImagePickerController`) and multi-photo `PhotosPicker` touch selection (multi-photo queue concurrency and UI strip are implemented, while simulator upload testing feeds photos via `-sv.ingestPhoto`).
 - Joystick, look, pinch, tap-to-walk and tap-to-hop.
 - Visitors' characters.
 - Settings saves and deletes.
 
 ### Not done
 
-- Eraser and batch (several drawings in one photo).
 - The share card and the share landing page.
 - Audio and music.
 - Grown-up gate puzzles. Grown-up actions are simply placed in Settings or behind swipe actions.

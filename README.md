@@ -19,13 +19,13 @@ There is nothing to adjust: take a photo (or drop in up to 60) and the drawing s
 1. **Look** (`lookAtPhoto` in `worker/magic.ts`). A Workers AI vision model (`inkling-2-small`, backup `llama-4-scout`) finds the drawing in the photo, ignoring tape, walls and neighbouring sheets. It describes every part and colour, lists what is hidden, and picks a name, greeting, size and how it moves: `walker`, `hopper`, `flyer` (circles overhead), `vehicle` (drives the ring road) or `still`. Other characters on the same sheet come along as friends.
 2. **Lift** (`liftDrawing` in `worker/magic.ts`). An image-editing model (`flux-2-klein-9b`, backup `flux-2-dev`) lifts the child's own drawing off the paper onto flat gray, without tape or shadows, and finishes covered parts in the same style. The vision model then compares it with the photo and scores how faithful it is. Below 7 out of 10 it says what is wrong and the picture is drawn again. The same check marks the eyes, mouth, arms, legs, wings, tail and loose bits: the **rig**.
 3. **Cut out** (`src/lift.ts`). The browser removes the gray. If the lift is too different from the drawing, or the models are down, it cuts the original photo out instead (`src/cutout.ts`). Wild scribbles always keep the child's real strokes.
-4. **Puppet** (`src/puppet.ts`, `src/actor.ts`). The figure is puffed into a soft body with bones from the rig, so it walks, waves, blinks with its own drawn eyes and moves its own mouth. Googly eyes are only added when a living thing has none. Drawings made before rigs existed, or by the native apps, still use `src/inflate.ts` and `src/cartoon.ts`.
+4. **Puppet** (`src/puppet.ts`, `src/actor.ts`). The figure is puffed into a soft body with bones from the rig, so it walks, waves, blinks with its own drawn eyes and moves its own mouth. Googly eyes are only added when a living thing has none. Drawings made before rigs existed still use `src/inflate.ts` and `src/cartoon.ts`.
    You can add the **artist's first name** ("Who drew it?"). It shows in the ♥ list, the drawing may thank the child by name, and the name is remembered on that device for next time. Everyone with the world's link can see it, so first names only.
 5. **Shared villages**. Each village code (`/w/maple-street-a4k9`) is one SQLite-backed Durable Object storing its drawings, name, theme, and optional password hash. New drawings, settings updates, and other visitors' penguins are pushed live over hibernatable WebSockets. Use **Invite** to scan a QR code on a phone: draw on the phone and the drawing pops up on the laptop. Use the gear icon to rename the village, change its theme, or manage its password.
 
 AI work has daily caps per visitor, per village and overall (`worker/limits.ts`). Past them, `/look` and `/lift` answer 429 and the app says the magic is resting until tomorrow.
 
-The native apps still use the older `POST /polish` flow.
+The native apps use the same flow. `POST /polish` stays for copies installed before that. Costs: [`docs/ai-costs.md`](./docs/ai-costs.md).
 
 ### Sharing
 

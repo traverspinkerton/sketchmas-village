@@ -97,13 +97,13 @@ fun VillageScreen(deps: AppDeps, code: String, justEntered: Boolean, onLeave: ()
 
     var panel by remember { mutableStateOf(Panel.None) }
     var welcome by remember { mutableStateOf(!justEntered) }
-    var drawing by remember { mutableStateOf(false) }
+    var drawStep by remember { mutableStateOf<DrawStep?>(null) }
     var gate by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
     var hintGone by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    val blocked = welcome || drawing || session.needsUnlock || panel == Panel.Settings || gate != null
+    val blocked = welcome || drawStep != null || session.needsUnlock || panel == Panel.Settings || gate != null
     Box(Modifier.fillMaxSize().background(scene?.theme?.let { hexColor(it.theme.fog) } ?: Color(0xFFF1DBE8))) {
         if (scene == null) {
             LoadingBackdrop()
@@ -130,8 +130,47 @@ fun VillageScreen(deps: AppDeps, code: String, justEntered: Boolean, onLeave: ()
                 onPanel = { p -> panel = if (panel == p) Panel.None else p },
                 onGate = { reason, run -> gate = reason to run },
             )
+            // Background magic progress pill (#batch-pill)
+            val mq = session.magicQueue
+            val left = mq.remainingCount
+            val stuck = mq.stuckCount
+            val showPill = drawStep == null && (left > 0 || stuck > 0)
+            AnimatedVisibility(
+                showPill,
+                Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(bottom = 96.dp),
+                enter = fadeIn() + slideInVertically { it / 2 },
+                exit = fadeOut(),
+            ) {
+                val hasError = left == 0 && stuck > 0
+                val pillText = when {
+                    left > 1 -> "Waking up $left drawings…"
+                    left == 1 -> "Waking up your drawing…"
+                    stuck == 1 -> "One photo needs another look"
+                    else -> "$stuck photos need another look"
+                }
+                val frac = if (mq.added > 0) ((mq.added - left).toFloat() / mq.added).coerceIn(0f, 1f) else 0f
+                Row(
+                    Modifier
+                        .shadow(10.dp, RoundedCornerShape(999.dp))
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(if (hasError) Color(0xFFFFF0F2) else Color.White)
+                        .border(2.dp, if (hasError) Sv.Berry else Sv.Pine, RoundedCornerShape(999.dp))
+                        .clickable { drawStep = DrawStep.Magic }
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(Modifier.size(10.dp).clip(CircleShape).background(if (hasError) Sv.Berry else Sv.Pine))
+                    Text(pillText, style = svText(14, 600, if (hasError) Sv.Berry else Sv.Ink))
+                    if (!hasError) {
+                        Box(Modifier.width(48.dp).height(6.dp).clip(RoundedCornerShape(999.dp)).background(Sv.Line)) {
+                            Box(Modifier.fillMaxWidth(frac).height(6.dp).background(Sv.Pine))
+                        }
+                    }
+                }
+            }
             // Hint
-            AnimatedVisibility(!hintGone && !welcome, Modifier.align(Alignment.BottomCenter).padding(bottom = 108.dp).safeDrawingPadding(), enter = fadeIn(), exit = fadeOut()) {
+            AnimatedVisibility(!hintGone && !welcome && !showPill, Modifier.align(Alignment.BottomCenter).padding(bottom = 108.dp).safeDrawingPadding(), enter = fadeIn(), exit = fadeOut()) {
                 Text(
                     "👈 Drag left to walk • 👆 Tap a friend!",
                     style = svText(14, 500, Color.White),
@@ -143,7 +182,10 @@ fun VillageScreen(deps: AppDeps, code: String, justEntered: Boolean, onLeave: ()
                 BigButton(
                     "🖍️ Draw!", color = Sv.Berry, edge = Color(0xFF8F1C2E), fontSize = 20,
                     padding = PaddingValues(start = 22.dp, end = 28.dp, top = 16.dp, bottom = 16.dp),
-                ) { drawing = true }
+                ) {
+                    panel = Panel.None
+                    drawStep = if (session.magicQueue.busy) DrawStep.Magic else DrawStep.Camera
+                }
             }
             // Kid dock: wave + jump
             Column(Modifier.align(Alignment.BottomEnd).safeDrawingPadding().padding(end = 16.dp, bottom = 22.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -176,13 +218,13 @@ fun VillageScreen(deps: AppDeps, code: String, justEntered: Boolean, onLeave: ()
                 session.celebration = null
             }
         }
-        AnimatedVisibility(cel != null, Modifier.align(Alignment.Center), enter = fadeIn() + slideInVertically { it / 2 }, exit = fadeOut()) {
+        AnimatedVisibility(cel != null, Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(bottom = 150.dp), enter = fadeIn() + slideInVertically { it / 2 }, exit = fadeOut()) {
             Column(
-                Modifier.padding(24.dp).shadow(20.dp, RoundedCornerShape(28.dp)).background(Color.White, RoundedCornerShape(28.dp)).border(4.dp, Sv.Gold, RoundedCornerShape(28.dp)).padding(horizontal = 26.dp, vertical = 18.dp),
+                Modifier.padding(horizontal = 24.dp).shadow(20.dp, RoundedCornerShape(28.dp)).background(Color.White, RoundedCornerShape(28.dp)).border(4.dp, Sv.Gold, RoundedCornerShape(28.dp)).padding(horizontal = 24.dp, vertical = 10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text("🎉 Yay!", style = svText(18, 600, Sv.InkSoft))
-                Text("Meet ${cel?.name ?: ""}!", style = svText(30, 700, Sv.Berry), textAlign = TextAlign.Center)
+                Text("Meet ${cel?.name ?: ""}!", style = svText(26, 700, Sv.Berry), textAlign = TextAlign.Center)
                 cel?.artist?.let { Text("drawn by $it", style = svText(15, 500, Sv.InkSoft)) }
             }
         }
@@ -219,8 +261,9 @@ fun VillageScreen(deps: AppDeps, code: String, justEntered: Boolean, onLeave: ()
             WelcomeOverlay(deps, session, scene, onPlay = { welcome = false }, onHome = { gate = "leave this village" to onLeave })
         }
         if (session.needsUnlock) UnlockOverlay(session, onHome = onLeave)
-        if (drawing && scene != null) {
-            DrawFlow(deps, session, scene, onClose = { drawing = false })
+        val activeDrawStep = drawStep
+        if (activeDrawStep != null && scene != null) {
+            DrawFlow(deps, session, activeDrawStep, onClose = { drawStep = null })
         }
         gate?.let { (reason, run) ->
             GrownUpGate(reason, onCancel = { gate = null }, onPass = { gate = null; run() })

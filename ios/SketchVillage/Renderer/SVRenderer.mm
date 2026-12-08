@@ -473,6 +473,19 @@ mat4f toMat4f(simd_float4x4 m) {
     it->second.vb->setBufferAt(*_engine, POS, VertexBuffer::BufferDescriptor(copyOf(positions, vertexCount * 3), vertexCount * 12, freeBuffer));
 }
 
+- (void)updateMesh:(int32_t)mesh
+         positions:(const float *)positions
+             quats:(const int16_t *)quats
+           custom2:(const float *)custom2
+       vertexCount:(int)vertexCount {
+    auto it = _meshes.find(mesh);
+    if (it == _meshes.end() || vertexCount != it->second.vertexCount) return;
+    VertexBuffer* vb = it->second.vb;
+    vb->setBufferAt(*_engine, POS, VertexBuffer::BufferDescriptor(copyOf(positions, (size_t)vertexCount * 3), (size_t)vertexCount * 12, freeBuffer));
+    vb->setBufferAt(*_engine, TAN, VertexBuffer::BufferDescriptor(copyOf(quats, (size_t)vertexCount * 4), (size_t)vertexCount * 8, freeBuffer));
+    vb->setBufferAt(*_engine, C2, VertexBuffer::BufferDescriptor(copyOf(custom2, (size_t)vertexCount * 4), (size_t)vertexCount * 16, freeBuffer));
+}
+
 - (void)destroyMesh:(int32_t)mesh {
     auto it = _meshes.find(mesh);
     if (it == _meshes.end()) return;

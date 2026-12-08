@@ -125,6 +125,16 @@ class CartoonShared(private val r: SvRenderer, private val theme: ThemeData) {
         ).toGeoData(true), lit = true, pad = 0.25f,
     )
     val shadowGeo: SharedGeo = r.createSharedGeo(Mesh.plane(1f, 1f).rotateX((-PI / 2).toFloat()).toGeoData(false), lit = false, pad = 0.15f)
+    /** Open mouth (ink rim, dark inside, tongue) for rigged drawings whose own mouth is just a line (actor.ts getMouthGeo). */
+    val mouthGeo: SharedGeo = r.createSharedGeo(
+        Mesh.merge(
+            listOf(
+                Mesh.painted(Mesh.sphere(1f, 14, 10), "#191222", 0f, 0f, -0.06f, 1.16f, 1.16f, 0.2f),
+                Mesh.painted(Mesh.sphere(1f, 14, 10), "#6d1f33", 0f, 0f, 0f, 0.98f, 0.96f, 0.22f),
+                Mesh.painted(Mesh.sphere(1f, 10, 8), "#ff8fa3", 0f, -0.46f, 0.06f, 0.58f, 0.42f, 0.2f),
+            ),
+        ).toGeoData(true), lit = false, pad = 0.15f,
+    )
 
     // ---- Textures
     private val shadowTex: Texture = r.textureFromRgba(
@@ -209,7 +219,7 @@ class CartoonShared(private val r: SvRenderer, private val theme: ThemeData) {
     fun bodyMi(tex: Texture): MaterialInstance = clay(kind = 3, color = floatArrayOf(1f, 1f, 1f), map = tex)
 
     fun destroy() {
-        for (g in listOf(sphereGeo, lowSphereGeo, eyeBaseGeo, eyePupilGeo, wheelGeo, shadowGeo)) r.destroySharedGeo(g)
+        for (g in listOf(sphereGeo, lowSphereGeo, eyeBaseGeo, eyePupilGeo, wheelGeo, shadowGeo, mouthGeo)) r.destroySharedGeo(g)
         val mis = listOf(outlineMi, bodyOutlineMi, vertexBasicMi, shadowMi, flyerShadowMi, cheekMi, wheelMi) + toyMis + wingMis
         for (mi in mis) r.engine.destroyMaterialInstance(mi)
         r.destroyTexture(shadowTex)

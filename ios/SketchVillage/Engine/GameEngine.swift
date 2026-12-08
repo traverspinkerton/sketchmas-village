@@ -72,6 +72,7 @@ final class GameEngine {
     private var danceTimer: Float = 0
     /// Automation: `-sv.cycleTiers YES` steps through the quality tiers every 3 s.
     private let debugCycleTiers = UserDefaults.standard.bool(forKey: "sv.cycleTiers")
+    private let debugLogStats = UserDefaults.standard.bool(forKey: "sv.logStats")
     private var lastCycle: CFTimeInterval = 0
 
     var onLabels: (([ScreenLabel]) -> Void)?
@@ -326,24 +327,38 @@ final class GameEngine {
         let px = at.x - dx * 3.5, pz = at.z - dz * 3.5
         player.pos = SIMD3(px, WorldLayout.groundHeight(px, pz), pz)
         player.heading = atan2(at.x - px, at.z - pz)
-        controls.yaw = atan2(player.pos.x - at.x, player.pos.z - at.z)
-        controls.pitch = 0.2
-        player.showcase = (SIMD3(at.x, WorldLayout.groundHeight(at.x, at.z), at.z), cr.data.size, CACurrentMediaTime() + 2.6)
+        controls.yaw = atan2(player.pos.x - at.x, player.pos.z - at.z) + 0.42
+        controls.pitch = 0.18
+        player.showcase = (SIMD3(at.x, WorldLayout.groundHeight(at.x, at.z), at.z), cr.data.size, CACurrentMediaTime() + 4.0)
         creatures?.react(id, now: CACurrentMediaTime())
     }
 
-    /// After uploading: look at the newcomer over the shoulder.
-    func showcase(_ c: Creation) {
+    /// After uploading: look at the newcomer over the shoulder (or extend for a friend from the same page).
+    func showcase(_ c: Creation, beside: Bool = false) {
+        if beside, let existing = player.showcase {
+            player.showcase = (existing.target, existing.height, CACurrentMediaTime() + 5.0)
+            return
+        }
         let toward = atan2(c.x - player.pos.x, c.z - player.pos.z)
         player.heading = toward
-        controls.yaw = toward + .pi + 0.75
-        controls.pitch = 0.22
-        player.showcase = (SIMD3(c.x, WorldLayout.groundHeight(c.x, c.z), c.z), c.size, CACurrentMediaTime() + 4.5)
+        controls.yaw = toward + .pi + 0.55
+        controls.pitch = 0.16
+        player.showcase = (SIMD3(c.x, WorldLayout.groundHeight(c.x, c.z), c.z), c.size, CACurrentMediaTime() + 7.0)
     }
 
-    /// spawnSpots(1) in main.ts (allocateSpawnSpots from batch.ts, single spot).
-    func spawnSpot() -> (x: Float, z: Float) {
-        SpawnSpots.allocate(playerX: player.pos.x, playerZ: player.pos.z, yaw: controls.yaw, colliders: theme.colliders, count: 1)[0]
+    /// allocateSpawnSpots() from src/spawn.ts, avoiding props and other creatures.
+    func spawnSpot(forFriend: Bool = false) -> (x: Float, z: Float, beside: Bool) {
+        let beside = forFriend ? player.showcase?.target : nil
+        let cols = theme.colliders + (creatures?.footprints() ?? [])
+        let spot = SpawnSpots.allocate(
+            playerX: beside?.x ?? player.pos.x,
+            playerZ: beside?.z ?? player.pos.z,
+            yaw: beside != nil ? controls.yaw - .pi / 2 : controls.yaw,
+            colliders: cols,
+            count: 1,
+            reach: beside != nil ? 0.45 : 1
+        )[0]
+        return (spot.x, spot.z, beside != nil)
     }
 
     func waveAtFriends() -> Int {
@@ -402,7 +417,9 @@ final class GameEngine {
             v.instance.waddle(t: t, moving: v.target.moving ? 1 : 0, airborne: false)
             visitors[id] = v
         }
-        creatures?.update(dt: dt, t: t, now: now, player: player.pos)
+        let camFwd = simd_normalize(player.cameraLook - player.cameraPos)
+        creatures?.update(dt: dt, t: t, now: now, player: player.pos, cameraPos: player.cameraPos,
+                          cameraForward: camFwd, focus: player.showcase?.target ?? player.pos)
         world?.update(time: t, focus: player.pos)
 
         // Camera (three.js PerspectiveCamera + lookAt).
@@ -426,6 +443,9 @@ final class GameEngine {
             stats.renderables = Int(renderer.renderableCount)
             fpsFrames = 0
             fpsStart = now
+            if debugLogStats {
+                NSLog("SV stats: fps=%.1f avgMs=%.1f tier=%@ renderables=%d", stats.fps, stats.frameMs, stats.tier.rawValue, stats.renderables)
+            }
             onStats?(stats)
         }
     }

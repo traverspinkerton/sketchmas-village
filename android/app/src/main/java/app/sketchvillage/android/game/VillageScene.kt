@@ -26,7 +26,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.exp
@@ -306,7 +311,19 @@ class VillageScene(
             v.model.waddle(t, if (v.target.moving) 1f else 0f, false)
         }
 
-        creatures.update(dt, t, player.pos[0], player.pos[1], player.pos[2])
+        val fdx = cam.target[0] - cam.position[0]
+        val fdz = cam.target[2] - cam.position[2]
+        val flen = kotlin.math.hypot(fdx, fdz).let { if (it < 1e-4f) 1f else it }
+        val sc = player.showcase
+        val focusX = sc?.x ?: player.pos[0]
+        val focusZ = sc?.z ?: player.pos[2]
+        creatures.update(
+            dt, t, nowMs,
+            player.pos[0], player.pos[1], player.pos[2],
+            cam.position[0], cam.position[1], cam.position[2],
+            fdx / flen, fdz / flen,
+            focusX, focusZ,
+        )
         world.update(t, player.pos[0], player.pos[1], player.pos[2])
         onFrame?.invoke(dt, nowMs)
 
@@ -396,20 +413,41 @@ class VillageScene(
     // ---------------------------------------------------------------------------------
     // Drawings
 
+    // Limit concurrent off-main-thread puppet builds + stagger GPU attaches when a busy village loads.
+    private val buildPool = Semaphore(2)
+    private val attachTurn = Mutex()
+
     /** Adds a drawing; `load` fetches its PNG (unless `image` is given). */
-    fun addCreation(c: Creation, celebrate: Boolean, image: RgbaImage? = null, load: suspend () -> ByteArray) {
+    fun addCreation(
+        c: Creation,
+        celebrate: Boolean,
+        image: RgbaImage? = null,
+        paper: RgbaImage? = null,
+        load: suspend () -> ByteArray,
+    ) {
         val faceX = if (celebrate) player.pos[0] else null
         val faceZ = if (celebrate) player.pos[2] else null
-        creatures.add(c, celebrate, faceX, faceZ) ?: return
+        creatures.add(c, celebrate, faceX, faceZ, paper) ?: return
         labels.add(LabelUi(c.id, c.name, c.artist, c.greeting))
         val tier = tierState
         scope.launch {
             try {
                 val prepared = withContext(Dispatchers.Default) {
                     val img = image ?: Images.decode(load()) ?: error("bad image")
-                    Creatures.prepare(img, tier)
+                    if (celebrate) {
+                        Creatures.prepare(c, img, tier)
+                    } else {
+                        buildPool.withPermit { Creatures.prepare(c, img, tier) }
+                    }
                 }
-                creatures.attach(c.id, prepared.first, prepared.second)
+                if (!celebrate && c.rig != null) {
+                    attachTurn.withLock {
+                        creatures.attach(c.id, prepared)
+                        delay(24)
+                    }
+                } else {
+                    creatures.attach(c.id, prepared)
+                }
             } catch (t: Throwable) {
                 Log.w(TAG, "Could not load drawing ${c.id}", t)
             }
@@ -438,30 +476,32 @@ class VillageScene(
         creatures.react(id)
     }
 
-    /** After a new drawing arrives: look over the shoulder at it (submitDrawing). */
-    fun showcase(c: Creation) {
+    /** After a new drawing arrives: look over the shoulder at it (main.ts welcome). */
+    fun showcase(c: Creation, beside: Boolean = false) {
+        val sc = player.showcase
+        if (beside && sc != null) {
+            sc.untilMs = System.currentTimeMillis() + 5000
+            return
+        }
         val toward = kotlin.math.atan2(c.x - player.pos[0], c.z - player.pos[2])
         player.heading = toward
-        controls.yaw = toward + Math.PI.toFloat() + 0.75f
-        controls.pitch = 0.22f
-        player.showcase = Player.Showcase(c.x, Terrain.groundHeight(c.x, c.z), c.z, c.size, System.currentTimeMillis() + 4500)
+        controls.yaw = toward + Math.PI.toFloat() + 0.55f
+        controls.pitch = 0.16f
+        player.showcase = Player.Showcase(c.x, Terrain.groundHeight(c.x, c.z), c.z, c.size, System.currentTimeMillis() + 7000)
     }
 
-    /** batch.ts allocateSpawnSpots(count = 1): a clear spot in front of the player. */
-    fun spawnSpot(): FloatArray {
-        val fx = -kotlin.math.sin(controls.yaw)
-        val fz = -kotlin.math.cos(controls.yaw)
-        val px = player.pos[0]
-        val pz = player.pos[2]
-        fun clear(x: Float, z: Float) = kotlin.math.hypot(x, z) < Terrain.WORLD_RADIUS - 2 &&
-            kotlin.math.hypot(x - Terrain.POND_X, z - Terrain.POND_Z) > Terrain.POND_R + 0.6f &&
-            theme.colliders.none { kotlin.math.hypot(it.x - x, it.z - z) < it.r + 1 }
-        for (dist in floatArrayOf(5f, 6.5f, 4f, 8f)) for (side in floatArrayOf(0f, 1.5f, -1.5f, 3f, -3f)) {
-            val x = px + fx * dist + fz * side
-            val z = pz + fz * dist - fx * side
-            if (clear(x, z)) return floatArrayOf(x, z)
-        }
-        return floatArrayOf(px + fx * 3, pz + fz * 3)
+    /** spawn.ts allocateSpawnSpots(count = 1): a clear spot in front of the player (or beside the star). */
+    fun spawnSpot(beside: Boolean = false): FloatArray {
+        val sc = if (beside) player.showcase else null
+        val ctx = Spawn.Context(
+            playerX = sc?.x ?: player.pos[0],
+            playerZ = sc?.z ?: player.pos[2],
+            yaw = if (sc != null) controls.yaw - (Math.PI / 2).toFloat() else controls.yaw,
+            reach = if (sc != null) 0.45f else 1f,
+            colliders = theme.colliders + creatures.footprints(),
+        )
+        val spot = Spawn.allocateSpawnSpots(ctx, 1)[0]
+        return floatArrayOf(spot.x, spot.z)
     }
 
     /** Wave: nearby friends react (the web's dance button). */

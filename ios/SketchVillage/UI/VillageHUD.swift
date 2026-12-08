@@ -5,7 +5,7 @@ import SwiftUI
 /// name labels, joystick, Draw!/Wave!/Jump and the panels.
 struct VillageHUD: View {
     @EnvironmentObject var model: AppModel
-    enum Panel: String, Identifiable { case character, friends, invite, settings, draw, debug; var id: String { rawValue } }
+    enum Panel: String, Identifiable { case character, friends, invite, settings, debug; var id: String { rawValue } }
     @State private var panel: Panel?
     @State private var hintGone = false
 
@@ -17,6 +17,7 @@ struct VillageHUD: View {
                 topBar
                 HStack { findFriend; Spacer() }
                 Spacer()
+                batchPill
                 bottomBar
             }
             .padding(.horizontal, 12)
@@ -36,7 +37,8 @@ struct VillageHUD: View {
                     Text(c.name).font(SV.font(30, .heavy)).foregroundStyle(SV.berry)
                     if let a = c.artist, !a.isEmpty { Text("drawn by \(a)").font(SV.font(15, .medium)).foregroundStyle(SV.inkSoft) }
                 }
-                .padding(22).frosted(28)
+                .padding(.horizontal, 22).padding(.vertical, 12).frosted(28)
+                .frame(maxHeight: .infinity, alignment: .bottom).padding(.bottom, 170) // below the newcomer, not over it
                 .transition(.scale.combined(with: .opacity))
                 .allowsHitTesting(false)
             }
@@ -51,11 +53,13 @@ struct VillageHUD: View {
                 case .friends: FriendsSheet(onVisit: { panel = nil })
                 case .invite: InviteSheet()
                 case .settings: SettingsSheet()
-                case .draw: DrawSheet()
                 case .debug: DebugMenu()
                 }
             }
             .environmentObject(model)
+        }
+        .sheet(isPresented: $model.drawSheetOpen) {
+            DrawSheet().environmentObject(model)
         }
         .sheet(isPresented: Binding(get: { model.needsUnlock }, set: { if !$0 && model.needsUnlock { model.goHome() } })) {
             UnlockSheet().environmentObject(model).interactiveDismissDisabled()
@@ -131,6 +135,40 @@ struct VillageHUD: View {
         }
     }
 
+    @ViewBuilder private var batchPill: some View {
+        let jobs = model.magicQueue?.jobs ?? []
+        let left = jobs.filter { $0.state == .waiting || $0.state == .looking || $0.state == .lifting }.count
+        let stuck = jobs.filter { $0.state == .failed || $0.state == .nothing }.count
+        if !model.drawSheetOpen && (left > 0 || stuck > 0) {
+            let hasError = left == 0 && stuck > 0
+            let text = left > 0
+                ? (left == 1 ? "Waking up your drawing…" : "Waking up \(left) drawings…")
+                : (stuck == 1 ? "One photo needs another look" : "\(stuck) photos need another look")
+            let frac = model.magicAdded > 0 ? CGFloat(max(0, model.magicAdded - left)) / CGFloat(model.magicAdded) : 0
+            Button { model.openMagic() } label: {
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(hasError ? SV.berry : SV.pine)
+                        .frame(width: 9, height: 9)
+                    Text(text)
+                        .font(SV.font(14, .bold))
+                        .foregroundStyle(SV.ink)
+                    if left > 0 {
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(SV.ink.opacity(0.12)).frame(width: 48, height: 6)
+                            Capsule().fill(SV.pine).frame(width: max(6, 48 * frac), height: 6)
+                        }
+                    }
+                }
+                .padding(.horizontal, 14).padding(.vertical, 9)
+                .background(.white.opacity(0.95), in: Capsule())
+                .overlay(Capsule().stroke(hasError ? SV.berry : SV.pine, lineWidth: 2))
+                .shadow(color: SV.ink.opacity(0.18), radius: 6, y: 2)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
     private var bottomBar: some View {
         ZStack(alignment: .bottom) {
             VStack(spacing: 10) {
@@ -141,7 +179,7 @@ struct VillageHUD: View {
                         .background(SV.ink.opacity(0.7), in: Capsule())
                         .task { try? await Task.sleep(nanoseconds: 9_000_000_000); withAnimation { hintGone = true } }
                 }
-                Button { open(.draw) } label: {
+                Button { model.openDraw() } label: {
                     Label("Draw!", systemImage: "camera.fill").font(SV.font(24, .heavy))
                         .padding(.horizontal, 34).padding(.vertical, 16)
                 }
@@ -193,24 +231,19 @@ struct LabelsLayer: View {
     var body: some View {
         ZStack(alignment: .topLeading) {
             ForEach(labels) { l in
-                VStack(spacing: 4) {
-                    if l.talking {
-                        Text(l.greeting).font(SV.font(13, .semibold)).foregroundStyle(SV.ink)
-                            .padding(.horizontal, 10).padding(.vertical, 6)
-                            .background(.white, in: RoundedRectangle(cornerRadius: 14))
-                            .frame(maxWidth: 200)
-                    }
-                    VStack(spacing: 0) {
-                        Text(l.name).font(SV.font(15, .heavy)).foregroundStyle(SV.ink).lineLimit(1)
-                        if let a = l.artist, !a.isEmpty { Text("by \(a)").font(SV.font(11, .semibold)).foregroundStyle(SV.inkSoft).lineLimit(1) }
-                    }
-                    .padding(.horizontal, 12).padding(.vertical, 5)
-                    .background(.white.opacity(0.94), in: Capsule())
-                    .shadow(color: SV.ink.opacity(0.18), radius: 4, y: 2)
-                }
-                .fixedSize()
-                .scaleEffect(l.near ? 1 : 0.85)
-                .position(x: l.point.x, y: l.point.y - 18)
+                Text(l.greeting)
+                    .font(SV.font(13, .semibold))
+                    .foregroundStyle(SV.ink)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 12).padding(.vertical, 7)
+                    .background(.white.opacity(0.96), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .shadow(color: SV.ink.opacity(0.18), radius: 5, y: 2)
+                    .frame(maxWidth: 220)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .opacity(l.talking ? 1 : 0)
+                    .scaleEffect(l.near ? 1 : 0.88)
+                    .animation(.easeOut(duration: 0.3), value: l.talking)
+                    .position(x: l.point.x, y: l.point.y - 22)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

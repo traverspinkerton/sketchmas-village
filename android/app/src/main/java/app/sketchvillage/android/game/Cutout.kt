@@ -10,8 +10,8 @@ import kotlin.math.roundToInt
 /**
  * Port of src/cutout.ts: turns a photo of a drawing on paper into a clean
  * cutout (paper lighting normalisation, inkiness, Otsu threshold, outline
- * closing, enclosed fill, clutter removal, feathered edge, crop). Pure
- * Kotlin over [RgbaImage] so it runs off the main thread and in JVM tests.
+ * closing, enclosed fill, clutter removal, multi-drawing splitting, feathered edge, crop).
+ * Pure Kotlin over [RgbaImage] so it runs off the main thread and in JVM tests.
  */
 object Cutout {
     const val MAX_ANALYSIS = 640
@@ -23,6 +23,14 @@ object Cutout {
 
     /** `image`: transparent cutout (max 512 px); `preview`: composited on white (max 384 px). */
     class Result(val image: RgbaImage, val preview: RgbaImage, val aspect: Float, val coverage: Float, val crop: Crop)
+
+    class SplitDrawing(
+        val analysis: Analysis,
+        val excluded: ByteArray,
+        val bbox: Crop,
+        val crop: Crop,
+        val area: Int,
+    )
 
     // ------------------------------------------------------------------ paper model
 
@@ -291,6 +299,7 @@ object Cutout {
     fun morph(mask: ByteArray, w: Int, h: Int, r: Int, dilate: Boolean): ByteArray {
         val tmp = ByteArray(w * h)
         val out = ByteArray(w * h)
+        if (r <= 0) { mask.copyInto(out); return out }
         val hit: Byte = if (dilate) 1 else 0
         val miss: Byte = if (dilate) 0 else 1
         for (y in 0 until h) for (x in 0 until w) {
@@ -450,16 +459,16 @@ object Cutout {
         return out
     }
 
-    fun buildFilledMask(a: Analysis, threshold: Float, erased: ByteArray? = null): ByteArray {
+    fun buildFilledMask(a: Analysis, threshold: Float, excluded: ByteArray? = null): ByteArray {
         val w = a.w
         val h = a.h
         val n = w * h
-        var mask = ByteArray(n) { if (a.ink[it] > threshold && (erased == null || erased[it].toInt() == 0)) 1 else 0 }
+        var mask = ByteArray(n) { if (a.ink[it] > threshold && (excluded == null || excluded[it].toInt() == 0)) 1 else 0 }
         val dim = min(w, h)
         val rSmall = max(1, (dim / 220f).roundToInt())
         mask = morph(morph(mask, w, h, rSmall, true), w, h, rSmall, false)
         mask = dropSpecks(mask, w, h, max(6, (n * 0.00012f).roundToInt()))
-        if (erased != null) for (i in 0 until n) if (erased[i].toInt() != 0) mask[i] = 0
+        if (excluded != null) for (i in 0 until n) if (excluded[i].toInt() != 0) mask[i] = 0
         mask = dropEdgeClutter(mask, w, h)
         val filledSmall = fillEnclosed(mask, w, h)
         val rBig = max(rSmall + 1, (dim / 70f).roundToInt())
@@ -469,16 +478,281 @@ object Cutout {
         val filled = ByteArray(n) {
             if (filledSmall[it].toInt() != 0 || (interiors[it].toInt() != 0 && filledBig[it].toInt() != 0)) 1 else 0
         }
-        if (erased != null) for (i in 0 until n) if (erased[i].toInt() != 0) filled[i] = 0
+        if (excluded != null) for (i in 0 until n) if (excluded[i].toInt() != 0) filled[i] = 0
         return filled
     }
 
-    fun makeCutout(a: Analysis, threshold: Float, erased: ByteArray? = null): Result? {
+    // ------------------------------------------------------------------ multi-drawing split
+
+    private class Group(val root: Int, var area: Int, var minX: Int, var minY: Int, var maxX: Int, var maxY: Int)
+
+    private fun cropAnalysis(a: Analysis, crop: Crop): Analysis {
+        val cw = crop.w; val ch = crop.h; val cx0 = crop.x; val cy0 = crop.y
+        val norm = FloatArray(cw * ch * 3)
+        val ink = FloatArray(cw * ch)
+        for (y in 0 until ch) {
+            val sy = y + cy0
+            for (x in 0 until cw) {
+                val si = sy * a.w + (x + cx0)
+                val di = y * cw + x
+                ink[di] = a.ink[si]
+                norm[di * 3] = a.norm[si * 3]
+                norm[di * 3 + 1] = a.norm[si * 3 + 1]
+                norm[di * 3 + 2] = a.norm[si * 3 + 2]
+            }
+        }
+        return Analysis(cw, ch, norm, ink, a.autoThreshold)
+    }
+
+    /** Port of splitAnalysis() in src/cutout.ts (used for plainCutout fallback when AI models are unavailable). */
+    fun splitAnalysis(a: Analysis, threshold: Float = a.autoThreshold): List<SplitDrawing> {
         val w = a.w
         val h = a.h
         val n = w * h
-        val filled = buildFilledMask(a, threshold, erased)
-        val (main, largest) = keepMainComponents(filled, w, h, 0.08f)
+        if (n == 0) return emptyList()
+        val filled = buildFilledMask(a, threshold)
+        val label = IntArray(n) { -1 }
+        val compArea = ArrayList<Int>()
+        val compMinX = ArrayList<Int>()
+        val compMinY = ArrayList<Int>()
+        val compMaxX = ArrayList<Int>()
+        val compMaxY = ArrayList<Int>()
+        val stack = IntStack()
+
+        for (start in 0 until n) {
+            if (filled[start].toInt() == 0 || label[start] != -1) continue
+            val id = compArea.size
+            var area = 0
+            var minX = w; var minY = h; var maxX = -1; var maxY = -1
+            label[start] = id
+            stack.push(start)
+            while (stack.isNotEmpty()) {
+                val i = stack.pop()
+                area++
+                val y = i / w
+                val x = i - y * w
+                if (x < minX) minX = x; if (x > maxX) maxX = x
+                if (y < minY) minY = y; if (y > maxY) maxY = y
+                for (yy in max(0, y - 1)..min(h - 1, y + 1)) {
+                    val row = yy * w
+                    for (xx in max(0, x - 1)..min(w - 1, x + 1)) {
+                        val j = row + xx
+                        if (filled[j].toInt() != 0 && label[j] == -1) {
+                            label[j] = id
+                            stack.push(j)
+                        }
+                    }
+                }
+            }
+            compArea.add(area); compMinX.add(minX); compMinY.add(minY); compMaxX.add(maxX); compMaxY.add(maxY)
+        }
+        val kCount = compArea.size
+        if (kCount == 0) return emptyList()
+
+        val microMin = max(4, (n * 0.00008f).roundToInt())
+        val alive = BooleanArray(kCount) { compArea[it] >= microMin }
+        val aliveCount = alive.count { it }
+        if (aliveCount == 0) return emptyList()
+
+        val parent = IntArray(kCount) { it }
+        fun find(x0: Int): Int {
+            var r = x0
+            while (parent[r] != r) r = parent[r]
+            var x = x0
+            while (parent[x] != r) {
+                val next = parent[x]
+                parent[x] = r
+                x = next
+            }
+            return r
+        }
+        fun union(x: Int, y: Int) {
+            val ra = find(x); val rb = find(y)
+            if (ra != rb) parent[rb] = ra
+        }
+
+        val dim = min(w, h)
+        val baseMergeDist = max(4, (dim * 0.025f).roundToInt())
+        val smallAttachDist = max(baseMergeDist + 4, (dim * 0.048f).roundToInt())
+        val maxExpand = ceil(smallAttachDist / 2f).toInt()
+
+        if (aliveCount > 1 && maxExpand > 0) {
+            val owner = IntArray(n) { i -> val id = label[i]; if (id >= 0 && alive[id]) id else -1 }
+            val dist = ShortArray(n)
+            val queue = IntArray(n)
+            var qHead = 0; var qTail = 0
+            for (y in 0 until h) {
+                val row = y * w
+                val hasUp = y > 0; val hasDn = y + 1 < h
+                for (x in 0 until w) {
+                    val i = row + x
+                    val oa = owner[i]
+                    if (oa < 0) continue
+                    if ((x > 0 && owner[i - 1] != oa) || (x + 1 < w && owner[i + 1] != oa) ||
+                        (hasUp && owner[i - w] != oa) || (hasDn && owner[i + w] != oa) ||
+                        (hasUp && x > 0 && owner[i - w - 1] != oa) || (hasUp && x + 1 < w && owner[i - w + 1] != oa) ||
+                        (hasDn && x > 0 && owner[i + w - 1] != oa) || (hasDn && x + 1 < w && owner[i + w + 1] != oa)
+                    ) {
+                        queue[qTail++] = i
+                    }
+                }
+            }
+            val pairDist = HashMap<Long, Int>()
+            fun recordPair(aId: Int, bId: Int, d: Int) {
+                val lo = min(aId, bId).toLong()
+                val hi = max(aId, bId).toLong()
+                val key = lo * kCount + hi
+                val prev = pairDist[key]
+                if (prev == null || d < prev) pairDist[key] = d
+            }
+            while (qHead < qTail) {
+                val u = queue[qHead++]
+                val oa = owner[u]
+                val du = dist[u].toInt()
+                val uy = u / w; val ux = u - uy * w
+                for (yy in max(0, uy - 1)..min(h - 1, uy + 1)) {
+                    val row = yy * w
+                    for (xx in max(0, ux - 1)..min(w - 1, ux + 1)) {
+                        val v = row + xx
+                        val ob = owner[v]
+                        if (ob == -1) {
+                            if (du < maxExpand) {
+                                owner[v] = oa
+                                dist[v] = (du + 1).toShort()
+                                queue[qTail++] = v
+                            }
+                        } else if (ob != oa) {
+                            val d = du + dist[v].toInt() + 1
+                            if (d <= smallAttachDist) recordPair(oa, ob, d)
+                        }
+                    }
+                }
+            }
+            for ((key, d) in pairDist) {
+                if (d <= baseMergeDist) union((key / kCount).toInt(), (key % kCount).toInt())
+            }
+            val aliveIds = (0 until kCount).filter { alive[it] }
+            if (aliveIds.size <= 500) {
+                for (i in aliveIds.indices) {
+                    val ai = aliveIds[i]
+                    for (j in aliveIds.indices) {
+                        if (i == j) continue
+                        val bi = aliveIds[j]
+                        if (compArea[ai] <= compArea[bi] &&
+                            compMinX[ai] >= compMinX[bi] - 2 && compMaxX[ai] <= compMaxX[bi] + 2 &&
+                            compMinY[ai] >= compMinY[bi] - 2 && compMaxY[ai] <= compMaxY[bi] + 2
+                        ) {
+                            union(ai, bi)
+                        }
+                    }
+                }
+            }
+            val groupArea = IntArray(kCount)
+            var maxGroupArea = 0
+            for (id in 0 until kCount) {
+                if (!alive[id]) continue
+                val r = find(id)
+                groupArea[r] += compArea[id]
+                if (groupArea[r] > maxGroupArea) maxGroupArea = groupArea[r]
+            }
+            val smallLimit = max(maxGroupArea * 0.07f, n * 0.004f)
+            class Neighbor(val target: Int, val dist: Int, val targetArea: Int)
+            val bestNeighbor = HashMap<Int, Neighbor>()
+            fun consider(src: Int, dst: Int, d: Int) {
+                if (groupArea[src] >= smallLimit) return
+                val prev = bestNeighbor[src]
+                val dstArea = groupArea[dst]
+                if (prev == null || d < prev.dist || (d == prev.dist && dstArea > prev.targetArea)) {
+                    bestNeighbor[src] = Neighbor(dst, d, dstArea)
+                }
+            }
+            for ((key, d) in pairDist) {
+                if (d > smallAttachDist) continue
+                val ra = find((key / kCount).toInt())
+                val rb = find((key % kCount).toInt())
+                if (ra == rb) continue
+                consider(ra, rb, d)
+                consider(rb, ra, d)
+            }
+            for ((src, best) in bestNeighbor) union(src, best.target)
+        }
+
+        val groupMap = HashMap<Int, Group>()
+        for (id in 0 until kCount) {
+            if (!alive[id]) continue
+            val r = find(id)
+            val g = groupMap[r]
+            if (g == null) {
+                groupMap[r] = Group(r, compArea[id], compMinX[id], compMinY[id], compMaxX[id], compMaxY[id])
+            } else {
+                g.area += compArea[id]
+                if (compMinX[id] < g.minX) g.minX = compMinX[id]
+                if (compMinY[id] < g.minY) g.minY = compMinY[id]
+                if (compMaxX[id] > g.maxX) g.maxX = compMaxX[id]
+                if (compMaxY[id] > g.maxY) g.maxY = compMaxY[id]
+            }
+        }
+        val allGroups = groupMap.values.toList()
+        val largestArea = allGroups.maxOfOrNull { it.area } ?: 0
+        if (largestArea == 0) return emptyList()
+        val minArea = max(max(40, (n * 0.003f).roundToInt()), (largestArea * 0.05f).roundToInt())
+        val minSpan = max(6, (dim * 0.03f).roundToInt())
+        var kept = allGroups.filter { g ->
+            val bw = g.maxX - g.minX + 1
+            val bh = g.maxY - g.minY + 1
+            g.area >= minArea && (bw >= minSpan || bh >= minSpan)
+        }
+        if (kept.size > 16) kept = kept.sortedByDescending { it.area }.take(16)
+        if (kept.isEmpty()) return emptyList()
+
+        val compToRoot = IntArray(kCount) { if (alive[it]) find(it) else -1 }
+        val exclDilateR = max(2, (dim * 0.008f).roundToInt())
+
+        return kept.map { g ->
+            val bw = g.maxX - g.minX + 1
+            val bh = g.maxY - g.minY + 1
+            val pad = max(12, (max(bw, bh) * 0.15f).roundToInt())
+            val cx0 = max(0, g.minX - pad)
+            val cy0 = max(0, g.minY - pad)
+            val cx1 = min(w - 1, g.maxX + pad)
+            val cy1 = min(h - 1, g.maxY + pad)
+            val cw = cx1 - cx0 + 1
+            val ch = cy1 - cy0 + 1
+            val cn = cw * ch
+            val mask = ByteArray(cn)
+            val otherRaw = ByteArray(cn)
+            var hasOther = false
+            for (y in 0 until ch) {
+                val sy = y + cy0
+                for (x in 0 until cw) {
+                    val si = sy * w + (x + cx0)
+                    val ci = y * cw + x
+                    val cid = label[si]
+                    if (cid >= 0 && compToRoot[cid] == g.root) {
+                        mask[ci] = 1
+                    } else if (filled[si].toInt() != 0) {
+                        otherRaw[ci] = 1
+                        hasOther = true
+                    }
+                }
+            }
+            val excluded = if (hasOther) {
+                val ex = morph(otherRaw, cw, ch, exclDilateR, true)
+                val ownGuard = morph(mask, cw, ch, 1, true)
+                for (i in 0 until cn) if (ownGuard[i].toInt() != 0) ex[i] = 0
+                ex
+            } else ByteArray(cn)
+            val crop = Crop(cx0, cy0, cw, ch)
+            SplitDrawing(cropAnalysis(a, crop), excluded, Crop(g.minX, g.minY, bw, bh), crop, g.area)
+        }
+    }
+
+    fun makeCutout(a: Analysis, threshold: Float, excluded: ByteArray? = null): Result? {
+        val w = a.w
+        val h = a.h
+        val n = w * h
+        val filled = buildFilledMask(a, threshold, excluded)
+        val (main, largest) = keepMainComponents(filled, w, h, if (excluded != null) 0.02f else 0.08f)
         if (largest < n * 0.004f) return null
         val f = FloatArray(n) { main[it].toFloat() }
         val blurred = boxBlur(boxBlur(f, w, h, 2), w, h, 1)
@@ -523,68 +797,6 @@ object Cutout {
             o[k + 2] = (bb.coerceIn(0f, 1f) * 246).roundToInt().toByte()
             o[k + 3] = (alpha[i] * 255).roundToInt().toByte()
         }
-        return Result(scale(full, 512), onWhite(scale(full, 384)), cw.toFloat() / ch, coverage.toFloat() / n, Crop(minX, minY, cw, ch))
-    }
-
-    /** cutoutFromPolished(): flood-fill the near-white background away from an AI-polished picture. */
-    fun fromPolished(src: RgbaImage): Result? {
-        val img = scale(src, 512)
-        val w = img.width
-        val h = img.height
-        val d = img.data
-        val n = w * h
-        fun isPaper(i: Int): Boolean {
-            val r = d[i * 4].toInt() and 255
-            val g = d[i * 4 + 1].toInt() and 255
-            val b = d[i * 4 + 2].toInt() and 255
-            return min(r, min(g, b)) > 226 && max(r, max(g, b)) - min(r, min(g, b)) < 26
-        }
-        val bg = ByteArray(n)
-        val stack = IntStack()
-        fun seed(i: Int) { if (bg[i].toInt() == 0 && isPaper(i)) { bg[i] = 1; stack.push(i) } }
-        for (x in 0 until w) { seed(x); seed((h - 1) * w + x) }
-        for (y in 0 until h) { seed(y * w); seed(y * w + w - 1) }
-        while (stack.isNotEmpty()) {
-            val i = stack.pop()
-            val x = i % w
-            val y = i / w
-            if (x > 0) seed(i - 1)
-            if (x < w - 1) seed(i + 1)
-            if (y > 0) seed(i - w)
-            if (y < h - 1) seed(i + w)
-        }
-        val obj = ByteArray(n) { if (bg[it].toInt() != 0) 0 else 1 }
-        val (mask, largest) = keepMainComponents(obj, w, h, 0.03f)
-        if (largest < n * 0.02f) return null
-        val blurred = boxBlur(FloatArray(n) { mask[it].toFloat() }, w, h, 1)
-        var minX = w
-        var minY = h
-        var maxX = -1
-        var maxY = -1
-        var coverage = 0
-        val out = RgbaImage(w, h)
-        for (y in 0 until h) for (x in 0 until w) {
-            val i = y * w + x
-            val a = min(1f, max(0f, (blurred[i] - 0.25f) / 0.5f))
-            if (a > 0.5f) coverage++
-            if (a > 0.02f) {
-                if (x < minX) minX = x
-                if (x > maxX) maxX = x
-                if (y < minY) minY = y
-                if (y > maxY) maxY = y
-            }
-            val k = i * 4
-            out.data[k] = d[k]; out.data[k + 1] = d[k + 1]; out.data[k + 2] = d[k + 2]
-            out.data[k + 3] = (a * 255).roundToInt().toByte()
-        }
-        if (maxX < 0 || coverage > n * 0.9f) return null
-        val pad = 3
-        minX = max(0, minX - pad); minY = max(0, minY - pad)
-        maxX = min(w - 1, maxX + pad); maxY = min(h - 1, maxY + pad)
-        val cw = maxX - minX + 1
-        val ch = maxY - minY + 1
-        val full = RgbaImage(cw, ch)
-        for (y in 0 until ch) System.arraycopy(out.data, ((y + minY) * w + minX) * 4, full.data, y * cw * 4, cw * 4)
         return Result(scale(full, 512), onWhite(scale(full, 384)), cw.toFloat() / ch, coverage.toFloat() / n, Crop(minX, minY, cw, ch))
     }
 

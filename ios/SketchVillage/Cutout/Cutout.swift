@@ -512,67 +512,20 @@ enum Cutout {
                       aspect: Float(cw) / Float(ch), coverage: Float(coverage) / Float(n), crop: (minX, minY, cw, ch))
     }
 
-    /// cutoutFromPolished(): flood-fills the white background of an AI-polished drawing.
-    static func fromPolished(_ src: RGBAImage) -> Result? {
-        let img = src.scaled(max: 512, background: UIColor.white.cgColor)
-        let w = img.width, h = img.height, n = w * h
-        let d = img.pixels
-        func isPaper(_ i: Int) -> Bool {
-            let r = d[i * 4], g = d[i * 4 + 1], b = d[i * 4 + 2]
-            return min(r, g, b) > 226 && Int(max(r, g, b)) - Int(min(r, g, b)) < 26
-        }
-        var bg = [UInt8](repeating: 0, count: n)
-        var stack: [Int] = []
-        func seed(_ i: Int) { if bg[i] == 0 && isPaper(i) { bg[i] = 1; stack.append(i) } }
-        for x in 0..<w { seed(x); seed((h - 1) * w + x) }
-        for y in 0..<h { seed(y * w); seed(y * w + w - 1) }
-        while let i = stack.popLast() {
-            let x = i % w, y = i / w
-            if x > 0 { seed(i - 1) }
-            if x < w - 1 { seed(i + 1) }
-            if y > 0 { seed(i - w) }
-            if y < h - 1 { seed(i + w) }
-        }
-        let obj = bg.map { $0 != 0 ? UInt8(0) : 1 }
-        let (mask, largest) = keepMainComponents(obj, w, h, minRelative: 0.03)
-        if Float(largest) < Float(n) * 0.02 { return nil }
-        let blurred = boxBlur(mask.map { Float($0) }, w, h, 1)
-        var minX = w, minY = h, maxX = -1, maxY = -1, coverage = 0
-        var out = d
-        for y in 0..<h {
-            for x in 0..<w {
-                let i = y * w + x
-                let a = min(1, max(0, (blurred[i] - 0.25) / 0.5))
-                if a > 0.5 { coverage += 1 }
-                if a > 0.02 { minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y) }
-                out[i * 4 + 3] = UInt8((a * 255).rounded())
-            }
-        }
-        if maxX < 0 || Float(coverage) > Float(n) * 0.9 { return nil }
-        let pad = 3
-        minX = max(0, minX - pad); minY = max(0, minY - pad)
-        maxX = min(w - 1, maxX + pad); maxY = min(h - 1, maxY + pad)
-        let cw = maxX - minX + 1, ch = maxY - minY + 1
-        var px = [UInt8](repeating: 0, count: cw * ch * 4)
-        for y in 0..<ch {
-            let s = ((y + minY) * w + minX) * 4
-            px.replaceSubrange((y * cw * 4)..<((y + 1) * cw * 4), with: out[s..<(s + cw * 4)])
-        }
-        let full = RGBAImage(width: cw, height: ch, pixels: px)
-        return Result(image: full.scaled(max: 512), preview: full.scaled(max: 384, background: UIColor.white.cgColor),
-                      aspect: Float(cw) / Float(ch), coverage: Float(coverage) / Float(n), crop: (minX, minY, cw, ch))
-    }
-
     /// encodeCutoutBlobs(): PNG + JPEG preview, both under `maxBytes`.
     static func encode(_ cut: Result, maxBytes: Int = 1_500_000) throws -> (image: Data, preview: Data) {
-        guard var image = cut.image.pngData() else { throw APIError.transport("Could not encode the drawing.") }
-        for dim in [384, 288, 220] where image.count > maxBytes {
-            image = cut.image.scaled(max: dim).pngData() ?? image
+        try encode(image: cut.image, preview: cut.preview, maxBytes: maxBytes)
+    }
+
+    static func encode(image srcImage: RGBAImage, preview srcPreview: RGBAImage, maxBytes: Int = 1_500_000) throws -> (image: Data, preview: Data) {
+        guard var image = srcImage.pngData() else { throw APIError.transport("Could not encode the drawing.") }
+        for dim in [512, 384, 288, 220] where image.count > maxBytes {
+            image = srcImage.scaled(max: dim).pngData() ?? image
         }
         if image.count > maxBytes { throw APIError.transport("Drawing image is too large to upload.") }
-        var preview = cut.preview.jpegData(quality: 0.85) ?? Data()
-        if preview.count > maxBytes { preview = cut.preview.jpegData(quality: 0.65) ?? preview }
-        if preview.count > maxBytes { preview = cut.preview.scaled(max: 256, background: UIColor.white.cgColor).jpegData(quality: 0.7) ?? preview }
+        var preview = srcPreview.jpegData(quality: 0.85) ?? Data()
+        if preview.count > maxBytes { preview = srcPreview.jpegData(quality: 0.65) ?? preview }
+        if preview.count > maxBytes { preview = srcPreview.scaled(max: 256, background: UIColor.white.cgColor).jpegData(quality: 0.7) ?? preview }
         if preview.count > maxBytes || preview.isEmpty { throw APIError.transport("Drawing preview is too large to upload.") }
         return (image, preview)
     }

@@ -228,6 +228,14 @@ enum Primitives {
         let uv: [Float] = [0, 1, 1, 1, 0, 0, 1, 0]
         return MeshGeometry(positions: pos, normals: nrm, uvs: uv, colors: nil, indices: [0, 2, 1, 2, 3, 1])
     }
+
+    /// Upright PlaneGeometry(1, 1) facing +Z (used for paper arrival).
+    static func uprightPlane() -> MeshGeometry {
+        let pos: [Float] = [-0.5, 0.5, 0, 0.5, 0.5, 0, -0.5, -0.5, 0, 0.5, -0.5, 0]
+        let nrm: [Float] = [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]
+        let uv: [Float] = [0, 1, 1, 1, 0, 0, 1, 0]
+        return MeshGeometry(positions: pos, normals: nrm, uvs: uv, colors: nil, indices: [0, 2, 1, 2, 3, 1])
+    }
 }
 
 /// bridge.ts quadGeoData(): points/sprites expanded into camera-facing quads for sv_billboard.

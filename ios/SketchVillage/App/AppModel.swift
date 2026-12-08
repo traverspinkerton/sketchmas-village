@@ -1,9 +1,10 @@
+import Combine
 import Foundation
 import SwiftUI
 import UIKit
 
-/// App state: which screen is up, the current village, live updates and the
-/// HUD's view of the engine. The bootHome()/bootVillage() glue of src/main.ts.
+/// App state: which screen is up, the current village, live updates, magic queue
+/// and the HUD's view of the engine. The bootHome()/bootVillage() glue of src/main.ts.
 @MainActor
 final class AppModel: ObservableObject {
     enum Screen: Equatable { case home, loading(String), village }
@@ -24,14 +25,27 @@ final class AppModel: ObservableObject {
     @Published var engineError: String?
     @Published var showWelcome = false
     @Published var sheetOpen = false { didSet { syncInput() } }
+    @Published var drawSheetOpen = false { didSet { syncInput() } }
+    @Published var drawSheetStep: DrawStep = .camera
+    @Published var drawSelectedJobId: Int?
+    @Published var magicAdded: Int = 0
     @Published var findFriendId: String?
 
+    enum DrawStep: Equatable { case camera, magic }
+
     private(set) var engine: GameEngine?
+    private(set) var magicQueue: MagicQueue?
+    private var magicCancellable: AnyCancellable?
     private weak var view: GameUIView?
     private var live: LiveSocket?
     private var toastTask: Task<Void, Never>?
     private var homeTheme = ThemeAsset.load("christmas")
     private var worldReady = false
+
+    // Upload / entrance serialization (matching saving / ownIds / entrance in src/main.ts).
+    private var ownIds = Set<String>()
+    private var inFlightUploads = 0
+    private var entranceTail: Task<Void, Never> = Task {}
 
     var theme: ThemeAsset { engine?.theme ?? homeTheme }
 
@@ -66,7 +80,7 @@ final class AppModel: ObservableObject {
     private var pendingVillage: String?
 
     private func syncInput() {
-        engine?.inputEnabled = screen == .village && !sheetOpen && !needsUnlock && !showWelcome
+        engine?.inputEnabled = screen == .village && !sheetOpen && !drawSheetOpen && !needsUnlock && !showWelcome
     }
 
     // MARK: Navigation
@@ -77,6 +91,7 @@ final class AppModel: ObservableObject {
         screen = .loading(code)
         live?.close()
         live = nil
+        resetMagicQueue()
         var w: WorldInfo
         do { w = try await API.shared.getWorldInfo(code) } catch {
             w = WorldInfo(id: code, name: code, theme: .default, locked: false, exists: false, createdAt: nil)
@@ -89,6 +104,8 @@ final class AppModel: ObservableObject {
         }
         engine.enterVillage(code)
         creations = []
+        ownIds.removeAll()
+        setupMagicQueue(world: code)
         RecentVillages.remember(w)
         UserDefaults.standard.set(code, forKey: "world")
         screen = .village
@@ -98,6 +115,7 @@ final class AppModel: ObservableObject {
             // Automation (`-autoplay YES`) skips the welcome card.
             showWelcome = !UserDefaults.standard.bool(forKey: "autoplay")
             await loadCreations()
+            handleAutomationArgs()
         }
         syncInput()
     }
@@ -105,6 +123,8 @@ final class AppModel: ObservableObject {
     func goHome() {
         live?.close()
         live = nil
+        resetMagicQueue()
+        drawSheetOpen = false
         engine?.enterHome()
         info = nil
         creations = []
@@ -137,6 +157,42 @@ final class AppModel: ObservableObject {
         }
     }
 
+    private func handleAutomationArgs() {
+        // Automation: `-sv.visit <id-or-index>` moves the player to inspect a drawing up close.
+        if let visitArg = UserDefaults.standard.string(forKey: "sv.visit"), !visitArg.isEmpty {
+            Task { [weak self] in
+                guard let self else { return }
+                let target: Creation?
+                if let idx = Int(visitArg), idx >= 0, idx < self.creations.count {
+                    target = self.creations[idx]
+                } else {
+                    target = self.creations.first { $0.id == visitArg || $0.name.lowercased() == visitArg.lowercased() }
+                }
+                guard let target else { return }
+                for _ in 0..<120 {
+                    if self.engine?.creatures?.list[target.id]?.hasBody == true { break }
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                }
+                NSLog("SV visit: %@ (%@)", target.name, target.id)
+                self.visit(target)
+            }
+        }
+        // Automation: `-sv.ingestPhoto <path>` feeds a local photo through the full capture/magic flow.
+        if let path = UserDefaults.standard.string(forKey: "sv.ingestPhoto"), !path.isEmpty,
+           let img = UIImage(contentsOfFile: path) {
+            let artist = UserDefaults.standard.string(forKey: "sv.ingestArtist") ?? ""
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                guard let self else { return }
+                self.showWelcome = false
+                self.openDraw(camera: true)
+                guard let photo = await PackedPhoto.pack({ img }) else { return }
+                // `-sv.ingestCopies <n>` queues the same photo n times.
+                self.ingestPhotos(Array(repeating: photo, count: max(1, UserDefaults.standard.integer(forKey: "sv.ingestCopies"))), artist: artist)
+            }
+        }
+    }
+
     private func startLive() {
         guard let code = info?.id else { return }
         live?.close()
@@ -152,9 +208,16 @@ final class AppModel: ObservableObject {
             visitors = engine.visitorCount
             engine.forceSendPosition()
         case .creation(let c):
-            let isNew = !creations.contains { $0.id == c.id }
-            add(c, celebrate: true)
-            if isNew && !sheetOpen { flash("\(c.name) just arrived\(c.artist.map { ", drawn by \($0)" } ?? "")!") }
+            Task { [weak self] in
+                guard let self else { return }
+                // Let any in-flight local upload register its ownId first.
+                while self.inFlightUploads > 0 { try? await Task.sleep(nanoseconds: 50_000_000) }
+                guard !self.ownIds.contains(c.id), !self.creations.contains(where: { $0.id == c.id }) else { return }
+                self.add(c, celebrate: true)
+                if !self.sheetOpen && !self.drawSheetOpen {
+                    self.flash("\(c.name) just arrived\(c.artist.map { ", drawn by \($0)" } ?? "")!")
+                }
+            }
         case .removed(let id):
             remove(id)
         case .player(let p):
@@ -177,15 +240,165 @@ final class AppModel: ObservableObject {
         }
     }
 
+    // MARK: Magic queue & Capture
+
+    private func resetMagicQueue() {
+        magicCancellable?.cancel()
+        magicCancellable = nil
+        magicQueue?.cancelAll()
+        magicQueue = nil
+        magicAdded = 0
+        drawSelectedJobId = nil
+    }
+
+    private func setupMagicQueue(world code: String) {
+        let q = MagicQueue(world: code, holiday: { [weak self] in self?.theme.holiday ?? "Christmas" }) { [weak self] newcomer in
+            guard let self else { return }
+            try await self.welcome(newcomer)
+        }
+        magicQueue = q
+        magicCancellable = q.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
+    }
+
+    func openDraw(camera: Bool? = nil) {
+        let wantCamera = camera ?? !(magicQueue?.busy ?? false)
+        if wantCamera {
+            drawSheetStep = .camera
+        } else {
+            let jobs = magicQueue?.jobs ?? []
+            if let next = jobs.first(where: { $0.state == .lifting || $0.state == .looking }) ?? jobs.last {
+                drawSelectedJobId = next.id
+                drawSheetStep = .magic
+            } else {
+                drawSheetStep = .camera
+            }
+        }
+        drawSheetOpen = true
+    }
+
+    func openMagic(jobId: Int? = nil) {
+        let jobs = magicQueue?.jobs ?? []
+        if let jobId, jobs.contains(where: { $0.id == jobId }) {
+            drawSelectedJobId = jobId
+            drawSheetStep = .magic
+            drawSheetOpen = true
+        } else if let next = jobs.first(where: { $0.state == .lifting || $0.state == .looking }) ?? jobs.last {
+            drawSelectedJobId = next.id
+            drawSheetStep = .magic
+            drawSheetOpen = true
+        } else {
+            openDraw(camera: true)
+        }
+    }
+
+    func closeDraw() {
+        drawSheetOpen = false
+    }
+
+    /// A drawing just stepped into the village: close the magic sheet so the child can watch.
+    func revealDrawSheet() {
+        if drawSheetOpen && drawSheetStep == .magic {
+            drawSheetOpen = false
+        }
+    }
+
+    func ingestPhotos(_ photos: [PackedPhoto], unreadable: Int = 0, artist rawArtist: String) {
+        guard let queue = magicQueue else { return }
+        let artist = VillageCode.cleanName(rawArtist, max: 24)
+        UserDefaults.standard.set(artist, forKey: "artist")
+        if unreadable > 0 {
+            flash(photos.isEmpty ? "That photo wouldn’t open. Try another one!" : "One of those photos wouldn’t open, so I skipped it.")
+        }
+        guard !photos.isEmpty else { return }
+        if !queue.busy { magicAdded = 0 }
+        queue.tidy()
+        magicAdded += photos.count
+        let jobs = photos.map { queue.add(photo: $0, artist: artist) }
+        drawSelectedJobId = jobs.first?.id
+        drawSheetStep = .magic
+        drawSheetOpen = true
+    }
+
+    /// Saves a finished drawing, then lets it step out of its paper in front of the player (welcome() in src/main.ts).
+    private func welcome(_ n: Newcomer) async throws {
+        guard let code = info?.id, let engine else { throw APIError.transport("Not in a village") }
+        let blobs = try await Task.detached(priority: .userInitiated) {
+            try Cutout.encode(image: n.cutout.image, preview: n.cutout.preview)
+        }.value
+
+        // Serialize entrances so each newcomer gets its moment.
+        let prev = entranceTail
+        var releaseEntrance: (() -> Void)?
+        entranceTail = Task {
+            await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                releaseEntrance = { c.resume() }
+            }
+        }
+        await prev.value
+
+        var scheduledRelease = false
+        defer { if !scheduledRelease { releaseEntrance?() } }
+
+        let spot = engine.spawnSpot(forFriend: n.friend)
+        inFlightUploads += 1
+        let creation: Creation
+        do {
+            creation = try await API.shared.uploadCreation(code, .init(
+                image: blobs.image,
+                preview: blobs.preview,
+                hint: "",
+                artist: n.artist,
+                holiday: engine.theme.holiday,
+                x: spot.x,
+                z: spot.z,
+                aspect: n.cutout.aspect,
+                identity: n.identity,
+                rig: n.rig
+            ))
+            ownIds.insert(creation.id)
+            inFlightUploads -= 1
+        } catch {
+            inFlightUploads -= 1
+            if (error as? APIError)?.isAuth == true {
+                drawSheetOpen = false
+                promptUnlock("Please unlock this village to add drawings.")
+            }
+            throw error
+        }
+
+        revealDrawSheet()
+        add(creation, celebrate: true, image: n.cutout.image, paper: n.paper)
+        engine.showcase(creation, beside: spot.beside)
+
+        scheduledRelease = true
+        let delayNs: UInt64 = spot.beside ? 1_800_000_000 : 3_600_000_000
+        Task {
+            try? await Task.sleep(nanoseconds: delayNs)
+            releaseEntrance?()
+        }
+    }
+
     // MARK: Drawings
 
-    func add(_ c: Creation, celebrate: Bool, image: RGBAImage? = nil) {
+    func add(_ c: Creation, celebrate: Bool, image: RGBAImage? = nil, paper: RGBAImage? = nil) {
         guard !creations.contains(where: { $0.id == c.id }) else { return }
         creations.append(c)
         creations.sort { $0.createdAt > $1.createdAt }
         let now = CACurrentMediaTime()
-        engine?.creatures?.add(c, celebrate: celebrate, faceToward: celebrate ? engine?.player.pos : nil, image: image, now: now)
-        if celebrate { celebration = c; Task { try? await Task.sleep(nanoseconds: 3_200_000_000); if celebration?.id == c.id { celebration = nil } } }
+        engine?.creatures?.add(c, celebrate: celebrate, faceToward: celebrate ? engine?.player.pos : nil,
+                               image: image, paper: paper, now: now)
+        if celebrate {
+            let delayNs: UInt64 = paper != nil ? 1_450_000_000 : 0
+            Task { [weak self] in
+                if delayNs > 0 { try? await Task.sleep(nanoseconds: delayNs) }
+                guard let self else { return }
+                self.celebration = c
+                try? await Task.sleep(nanoseconds: 3_200_000_000)
+                if self.celebration?.id == c.id { self.celebration = nil }
+            }
+        }
         if celebrate || findFriendId == nil { findFriendId = c.id }
     }
 
@@ -217,25 +430,6 @@ final class AppModel: ObservableObject {
     private func handleTap(_ p: CGPoint) {
         guard let c = engine?.tap(at: p) else { return }
         flash("\(c.name): “\(c.greeting)”")
-    }
-
-    /// submitDrawing(): optional magic polish, encode, upload, then celebrate.
-    func submit(_ cut: Cutout.Result, hint: String, artist: String, eyes: Bool, polish: Bool) async throws -> Creation {
-        guard let code = info?.id, let engine else { throw APIError.transport("Not in a village") }
-        var cut = cut
-        if polish, let jpeg = cut.preview.jpegData(quality: 0.9) {
-            if let img = try? await API.shared.polish(code, preview: jpeg, hint: hint, holiday: engine.theme.holiday, aspect: cut.aspect),
-               let polished = Cutout.fromPolished(img) {
-                cut = polished
-            }
-        }
-        let blobs = try Cutout.encode(cut)
-        let spot = engine.spawnSpot()
-        let c = try await API.shared.uploadCreation(code, .init(image: blobs.image, preview: blobs.preview, hint: hint, artist: artist,
-                                                               holiday: engine.theme.holiday, x: spot.x, z: spot.z, aspect: cut.aspect, eyes: eyes))
-        add(c, celebrate: true, image: cut.image)
-        engine.showcase(c)
-        return c
     }
 
     // MARK: Player
