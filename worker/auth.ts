@@ -70,25 +70,33 @@ export function randomTokenSecret(): string {
   return toBase64Url(bytes);
 }
 
-async function hmacSha256(secretBytes: Uint8Array, message: string): Promise<Uint8Array> {
-  const key = await crypto.subtle.importKey(
+const hmacKeyCache = new Map<string, Promise<CryptoKey>>();
+
+function getHmacKey(secret: string): Promise<CryptoKey> | null {
+  let cached = hmacKeyCache.get(secret);
+  if (cached) return cached;
+  const secretBytes = fromBase64Url(secret);
+  if (!secretBytes) return null;
+  cached = crypto.subtle.importKey(
     "raw",
     secretBytes as BufferSource,
     { name: "HMAC", hash: "SHA-256" },
     false,
-    ["sign"],
+    ["sign", "verify"],
   );
-  const sig = await crypto.subtle.sign("HMAC", key, encoder.encode(message));
-  return new Uint8Array(sig);
+  if (hmacKeyCache.size >= 64) hmacKeyCache.clear();
+  hmacKeyCache.set(secret, cached);
+  return cached;
 }
 
 export async function signAccessToken(secret: string): Promise<string> {
-  const secretBytes = fromBase64Url(secret);
-  if (!secretBytes) throw new Error("Invalid token secret");
+  const keyPromise = getHmacKey(secret);
+  if (!keyPromise) throw new Error("Invalid token secret");
   const nonceBytes = new Uint8Array(TOKEN_NONCE_BYTES);
   crypto.getRandomValues(nonceBytes);
   const nonce = toBase64Url(nonceBytes);
-  const sig = await hmacSha256(secretBytes, nonce);
+  const key = await keyPromise;
+  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(nonce)));
   return `${nonce}.${toBase64Url(sig)}`;
 }
 
@@ -100,8 +108,8 @@ export async function verifyAccessToken(token: string | null | undefined, secret
   const sigStr = token.slice(dot + 1);
   if (!nonce || !sigStr) return false;
   const sig = fromBase64Url(sigStr);
-  const secretBytes = fromBase64Url(secret);
-  if (!sig || !secretBytes || sig.length !== HASH_BYTES) return false;
-  const expected = await hmacSha256(secretBytes, nonce);
-  return constantTimeEqual(sig, expected);
+  const keyPromise = getHmacKey(secret);
+  if (!sig || !keyPromise || sig.length !== HASH_BYTES) return false;
+  const key = await keyPromise;
+  return crypto.subtle.verify("HMAC", key, sig as BufferSource, encoder.encode(nonce));
 }

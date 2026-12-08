@@ -93,32 +93,123 @@ export async function loadImageForAnalysis(file: Blob, maxSize = MAX_SOURCE): Pr
 // ---------------------------------------------------------------------------
 // Paper (background) model
 
-/** Box blur with running sums: O(n) regardless of radius. */
-function fastBlur(src: Float32Array, w: number, h: number, r: number): Float32Array {
-  const tmp = new Float32Array(w * h);
-  const out = new Float32Array(w * h);
+/** Precomputed LUT for Math.pow(x, 1.15) on [0, 1] (4096 entries -> max error < 5e-5, bit-exact 8-bit RGB). */
+const POW_115_LEN = 4096;
+const POW_115_LUT = new Float32Array(POW_115_LEN + 1);
+for (let i = 0; i <= POW_115_LEN; i++) POW_115_LUT[i] = Math.pow(i / POW_115_LEN, 1.15);
+
+/** Box blur with running sums: O(w * h) regardless of radius, row-major vertical pass for cache locality. */
+function fastBlur(
+  src: Float32Array,
+  w: number,
+  h: number,
+  r: number,
+  tmpBuf?: Float32Array,
+  outBuf?: Float32Array,
+): Float32Array {
+  const n = w * h;
+  const tmp = tmpBuf && tmpBuf.length === n ? tmpBuf : new Float32Array(n);
+  const out = outBuf && outBuf.length === n ? outBuf : new Float32Array(n);
+  if (r <= 0) {
+    out.set(src);
+    return out;
+  }
+  const winFull = 2 * r + 1;
+  const invWinFull = 1 / winFull;
+  const rClampedX = Math.min(r, w - 1);
+  // Horizontal pass
   for (let y = 0; y < h; y++) {
     const row = y * w;
-    let s = 0, c = 0;
-    for (let x = 0; x < Math.min(w, r + 1); x++) { s += src[row + x]!; c++; }
-    for (let x = 0; x < w; x++) {
-      tmp[row + x] = s / c;
-      const add = x + r + 1, rem = x - r;
-      if (add < w) { s += src[row + add]!; c++; }
-      if (rem >= 0) { s -= src[row + rem]!; c--; }
+    let s = 0;
+    let c = rClampedX + 1;
+    for (let x = 0; x <= rClampedX; x++) s += src[row + x]!;
+    if (w > winFull) {
+      // Left border: window grows
+      for (let x = 0; x < r; x++) {
+        tmp[row + x] = s / c;
+        s += src[row + x + r + 1]!;
+        c++;
+      }
+      // Interior: fixed window width (branchless)
+      const xEnd = w - r - 1;
+      for (let x = r; x < xEnd; x++) {
+        tmp[row + x] = s * invWinFull;
+        s += src[row + x + r + 1]! - src[row + x - r]!;
+      }
+      // Last interior pixel (x === xEnd): window starts shrinking next
+      tmp[row + xEnd] = s * invWinFull;
+      s -= src[row + xEnd - r]!;
+      c--;
+      // Right border: window shrinks
+      for (let x = xEnd + 1; x < w; x++) {
+        tmp[row + x] = s / c;
+        s -= src[row + x - r]!;
+        c--;
+      }
+    } else {
+      for (let x = 0; x < w; x++) {
+        tmp[row + x] = s / c;
+        const add = x + r + 1;
+        const rem = x - r;
+        if (add < w) { s += src[row + add]!; c++; }
+        if (rem >= 0) { s -= src[row + rem]!; c--; }
+      }
     }
   }
-  for (let x = 0; x < w; x++) {
-    let s = 0, c = 0;
-    for (let y = 0; y < Math.min(h, r + 1); y++) { s += tmp[y * w + x]!; c++; }
-    for (let y = 0; y < h; y++) {
-      out[y * w + x] = s / c;
-      const add = y + r + 1, rem = y - r;
-      if (add < h) { s += tmp[add * w + x]!; c++; }
-      if (rem >= 0) { s -= tmp[rem * w + x]!; c--; }
+  // Vertical pass: sweep row-by-row with Float64 column accumulators (sequential memory access, exact float precision)
+  const colSum = new Float64Array(w);
+  const initRows = Math.min(h, r + 1);
+  for (let y = 0; y < initRows; y++) {
+    const row = y * w;
+    for (let x = 0; x < w; x++) colSum[x]! += tmp[row + x]!;
+  }
+  let c = initRows;
+  for (let y = 0; y < h; y++) {
+    const invC = 1 / c;
+    const outRow = y * w;
+    for (let x = 0; x < w; x++) out[outRow + x] = colSum[x]! * invC;
+    const addY = y + r + 1;
+    const remY = y - r;
+    if (addY < h && remY >= 0) {
+      const addRow = addY * w;
+      const remRow = remY * w;
+      for (let x = 0; x < w; x++) colSum[x]! += tmp[addRow + x]! - tmp[remRow + x]!;
+    } else if (addY < h) {
+      const addRow = addY * w;
+      for (let x = 0; x < w; x++) colSum[x]! += tmp[addRow + x]!;
+      c++;
+    } else if (remY >= 0) {
+      const remRow = remY * w;
+      for (let x = 0; x < w; x++) colSum[x]! -= tmp[remRow + x]!;
+      c--;
     }
   }
   return out;
+}
+
+/** In-place O(n) quickselect for the k-th smallest float in `arr`. */
+function quickselect(arr: Float32Array, k: number): number {
+  let lo = 0, hi = arr.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    const pivot = arr[mid]!;
+    let i = lo, j = hi;
+    while (i <= j) {
+      while (arr[i]! < pivot) i++;
+      while (arr[j]! > pivot) j--;
+      if (i <= j) {
+        const tmp = arr[i]!;
+        arr[i] = arr[j]!;
+        arr[j] = tmp;
+        i++;
+        j--;
+      }
+    }
+    if (k <= j) hi = j;
+    else if (k >= i) lo = i;
+    else return arr[k]!;
+  }
+  return arr[k]!;
 }
 
 interface PaperModel {
@@ -138,23 +229,22 @@ function findSheet(weight: Float32Array, tw: number, th: number): Uint8Array | n
   const cells = tw * th;
   const label = new Int32Array(cells).fill(-1);
   let best = -1, bestSize = 0;
-  const stack: number[] = [];
+  const stack = new Int32Array(cells);
   for (let start = 0; start < cells; start++) {
     if (!weight[start] || label[start] !== -1) continue;
     let size = 0;
+    let sp = 0;
     label[start] = start;
-    stack.push(start);
-    while (stack.length) {
-      const t = stack.pop()!;
+    stack[sp++] = start;
+    while (sp > 0) {
+      const t = stack[--sp]!;
       size++;
-      const x = t % tw, y = (t - x) / tw;
-      const visit = (u: number) => {
-        if (weight[u] && label[u] === -1) { label[u] = start; stack.push(u); }
-      };
-      if (x > 0) visit(t - 1);
-      if (x < tw - 1) visit(t + 1);
-      if (y > 0) visit(t - tw);
-      if (y < th - 1) visit(t + tw);
+      const y = (t / tw) | 0;
+      const x = t - y * tw;
+      if (x > 0 && weight[t - 1] && label[t - 1] === -1) { label[t - 1] = start; stack[sp++] = t - 1; }
+      if (x < tw - 1 && weight[t + 1] && label[t + 1] === -1) { label[t + 1] = start; stack[sp++] = t + 1; }
+      if (y > 0 && weight[t - tw] && label[t - tw] === -1) { label[t - tw] = start; stack[sp++] = t - tw; }
+      if (y < th - 1 && weight[t + tw] && label[t + tw] === -1) { label[t + tw] = start; stack[sp++] = t + tw; }
     }
     if (size > bestSize) { bestSize = size; best = start; }
   }
@@ -163,29 +253,39 @@ function findSheet(weight: Float32Array, tw: number, th: number): Uint8Array | n
   for (let t = 0; t < cells; t++) if (label[t] === best) sheet[t] = 1;
   // Fill holes: cells not reachable from the border without crossing the sheet.
   const outside = new Uint8Array(cells);
-  const push = (t: number) => {
-    if (!outside[t] && !sheet[t]) { outside[t] = 1; stack.push(t); }
-  };
-  for (let x = 0; x < tw; x++) { push(x); push((th - 1) * tw + x); }
-  for (let y = 0; y < th; y++) { push(y * tw); push(y * tw + tw - 1); }
-  while (stack.length) {
-    const t = stack.pop()!;
-    const x = t % tw, y = (t - x) / tw;
-    if (x > 0) push(t - 1);
-    if (x < tw - 1) push(t + 1);
-    if (y > 0) push(t - tw);
-    if (y < th - 1) push(t + tw);
+  let sp = 0;
+  for (let x = 0; x < tw; x++) {
+    if (!outside[x] && !sheet[x]) { outside[x] = 1; stack[sp++] = x; }
+    const b = (th - 1) * tw + x;
+    if (!outside[b] && !sheet[b]) { outside[b] = 1; stack[sp++] = b; }
+  }
+  for (let y = 0; y < th; y++) {
+    const l = y * tw;
+    if (!outside[l] && !sheet[l]) { outside[l] = 1; stack[sp++] = l; }
+    const r = l + tw - 1;
+    if (!outside[r] && !sheet[r]) { outside[r] = 1; stack[sp++] = r; }
+  }
+  while (sp > 0) {
+    const t = stack[--sp]!;
+    const y = (t / tw) | 0;
+    const x = t - y * tw;
+    if (x > 0 && !outside[t - 1] && !sheet[t - 1]) { outside[t - 1] = 1; stack[sp++] = t - 1; }
+    if (x < tw - 1 && !outside[t + 1] && !sheet[t + 1]) { outside[t + 1] = 1; stack[sp++] = t + 1; }
+    if (y > 0 && !outside[t - tw] && !sheet[t - tw]) { outside[t - tw] = 1; stack[sp++] = t - tw; }
+    if (y < th - 1 && !outside[t + tw] && !sheet[t + tw]) { outside[t + tw] = 1; stack[sp++] = t + tw; }
   }
   // Shrink by one cell: the paper's own edge (and its shadow) would otherwise
   // read as a dark frame around everything and get filled solid.
   const inner = new Uint8Array(cells);
-  for (let y = 1; y < th - 1; y++)
+  for (let y = 1; y < th - 1; y++) {
+    const row = y * tw;
     for (let x = 1; x < tw - 1; x++) {
-      const t = y * tw + x;
+      const t = row + x;
       if (outside[t]) continue;
       if (outside[t - 1] || outside[t + 1] || outside[t - tw] || outside[t + tw]) continue;
       inner[t] = 1;
     }
+  }
   return inner;
 }
 
@@ -202,66 +302,100 @@ function fitPaper(img: ImageData): PaperModel {
   const cells = tw * th;
   const cr = new Float32Array(cells), cg = new Float32Array(cells), cb = new Float32Array(cells), cl = new Float32Array(cells);
   cl.fill(-1);
+  // Precompute x -> tx once instead of Math.floor(x / q) per full-res pixel.
+  const txLut = new Int32Array(W);
+  for (let x = 0; x < W; x++) txLut[x] = (x / q) | 0;
+  let k = 0;
   for (let y = 0; y < H; y++) {
-    const ty = Math.floor(y / q) * tw;
+    const ty = ((y / q) | 0) * tw;
     for (let x = 0; x < W; x++) {
-      const k = (y * W + x) * 4;
-      const r = data[k]! / 255, g = data[k + 1]! / 255, b = data[k + 2]! / 255;
+      const r = data[k]!, g = data[k + 1]!, b = data[k + 2]!;
+      k += 4;
       const l = 0.299 * r + 0.587 * g + 0.114 * b;
-      const t = ty + Math.floor(x / q);
+      const t = ty + txLut[x]!;
       if (l > cl[t]!) { cl[t] = l; cr[t] = r; cg[t] = g; cb[t] = b; }
     }
   }
-  // Paper = bright relative to the photo and not saturated.
-  const sorted = Float32Array.from(cl).sort();
-  const bright = sorted[Math.floor(cells * 0.9)]!;
-  const weight = new Float32Array(cells);
+  const inv255 = 1 / 255;
   for (let t = 0; t < cells; t++) {
-    const mx = Math.max(cr[t]!, cg[t]!, cb[t]!), mn = Math.min(cr[t]!, cg[t]!, cb[t]!);
-    const sat = mx > 0 ? (mx - mn) / mx : 0;
-    weight[t] = cl[t]! > bright * 0.6 && sat < 0.22 ? 1 : 0;
+    cl[t]! *= inv255;
+    cr[t]! *= inv255;
+    cg[t]! *= inv255;
+    cb[t]! *= inv255;
   }
-  const rgb = new Float32Array(cells * 3);
-  const chans = [cr, cg, cb];
-  const filled = new Uint8Array(cells);
-  for (const radius of [Math.max(2, Math.round(Math.max(tw, th) * 0.03)), Math.round(Math.max(tw, th) * 0.12), Math.max(tw, th)]) {
-    const wsum = fastBlur(weight, tw, th, radius);
-    const sums = chans.map((ch) => {
-      const v = new Float32Array(cells);
-      for (let t = 0; t < cells; t++) v[t] = ch[t]! * weight[t]!;
-      return fastBlur(v, tw, th, radius);
-    });
-    for (let t = 0; t < cells; t++) {
-      if (filled[t] || wsum[t]! < 0.05) continue;
-      for (let c = 0; c < 3; c++) rgb[t * 3 + c] = sums[c]![t]! / wsum[t]!;
-      filled[t] = 1;
+  // Paper = bright relative to the photo and not saturated.
+  const bright = quickselect(Float32Array.from(cl), Math.floor(cells * 0.9));
+  const weight = new Float32Array(cells);
+  const brightThresh = bright * 0.6;
+  const wr = new Float32Array(cells), wg = new Float32Array(cells), wb = new Float32Array(cells);
+  let totalW = 0, totalR = 0, totalG = 0, totalB = 0;
+  for (let t = 0; t < cells; t++) {
+    const r = cr[t]!, g = cg[t]!, b = cb[t]!;
+    const mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
+    const mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+    const sat = mx > 0 ? (mx - mn) / mx : 0;
+    if (cl[t]! > brightThresh && sat < 0.22) {
+      weight[t] = 1;
+      wr[t] = r; wg[t] = g; wb[t] = b;
+      totalW += 1; totalR += r; totalG += g; totalB += b;
     }
   }
-  for (let t = 0; t < cells; t++) {
-    if (filled[t]) continue;
-    rgb[t * 3] = rgb[t * 3 + 1] = rgb[t * 3 + 2] = Math.max(0.5, bright);
+  const rgb = new Float32Array(cells * 3);
+  const filled = new Uint8Array(cells);
+  let remaining = cells;
+  const blurTmp = new Float32Array(cells);
+  const blurW = new Float32Array(cells);
+  const blurR = new Float32Array(cells);
+  const blurG = new Float32Array(cells);
+  const blurB = new Float32Array(cells);
+  for (const radius of [Math.max(2, Math.round(Math.max(tw, th) * 0.03)), Math.round(Math.max(tw, th) * 0.12)]) {
+    if (remaining === 0) break;
+    fastBlur(weight, tw, th, radius, blurTmp, blurW);
+    fastBlur(wr, tw, th, radius, blurTmp, blurR);
+    fastBlur(wg, tw, th, radius, blurTmp, blurG);
+    fastBlur(wb, tw, th, radius, blurTmp, blurB);
+    for (let t = 0; t < cells; t++) {
+      if (filled[t]) continue;
+      const wv = blurW[t]!;
+      if (wv < 0.05) continue;
+      const invW = 1 / wv;
+      const o = t * 3;
+      rgb[o] = blurR[t]! * invW;
+      rgb[o + 1] = blurG[t]! * invW;
+      rgb[o + 2] = blurB[t]! * invW;
+      filled[t] = 1;
+      remaining--;
+    }
+  }
+  // Third radius = max(tw, th): window covers the entire grid, so fastBlur equals the global mean.
+  if (remaining > 0) {
+    const meanW = totalW / cells;
+    if (meanW >= 0.05) {
+      const mr = totalR / totalW, mg = totalG / totalW, mb = totalB / totalW;
+      for (let t = 0; t < cells; t++) {
+        if (filled[t]) continue;
+        const o = t * 3;
+        rgb[o] = mr; rgb[o + 1] = mg; rgb[o + 2] = mb;
+      }
+    } else {
+      const fb = Math.max(0.5, bright);
+      for (let t = 0; t < cells; t++) {
+        if (filled[t]) continue;
+        const o = t * 3;
+        rgb[o] = rgb[o + 1] = rgb[o + 2] = fb;
+      }
+    }
   }
   // Smooth the cell grid so the model has no blocky seams.
   for (let c = 0; c < 3; c++) {
-    const ch = new Float32Array(cells);
-    for (let t = 0; t < cells; t++) ch[t] = rgb[t * 3 + c]!;
-    const sm = fastBlur(ch, tw, th, 2);
-    for (let t = 0; t < cells; t++) rgb[t * 3 + c] = Math.max(0.12, sm[t]!);
+    for (let t = 0; t < cells; t++) blurR[t] = rgb[t * 3 + c]!;
+    fastBlur(blurR, tw, th, 2, blurTmp, blurG);
+    for (let t = 0; t < cells; t++) {
+      const v = blurG[t]!;
+      rgb[t * 3 + c] = v > 0.12 ? v : 0.12;
+    }
   }
   return { tw, th, rgb, sheet: findSheet(weight, tw, th) };
-}
-
-/** Bilinear paper colour at a fractional cell position. */
-function paperAt(p: PaperModel, fx: number, fy: number, out: Float32Array) {
-  const x = Math.min(p.tw - 1, Math.max(0, fx - 0.5)), y = Math.min(p.th - 1, Math.max(0, fy - 0.5));
-  const x0 = Math.floor(x), y0 = Math.floor(y);
-  const x1 = Math.min(p.tw - 1, x0 + 1), y1 = Math.min(p.th - 1, y0 + 1);
-  const ax = x - x0, ay = y - y0;
-  for (let c = 0; c < 3; c++) {
-    const a = p.rgb[(y0 * p.tw + x0) * 3 + c]!, b = p.rgb[(y0 * p.tw + x1) * 3 + c]!;
-    const d = p.rgb[(y1 * p.tw + x0) * 3 + c]!, e = p.rgb[(y1 * p.tw + x1) * 3 + c]!;
-    out[c] = (a * (1 - ax) + b * ax) * (1 - ay) + (d * (1 - ax) + e * ax) * ay;
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -269,8 +403,11 @@ function paperAt(p: PaperModel, fx: number, fy: number, out: Float32Array) {
 function otsu(values: Float32Array): number {
   const bins = 128;
   const hist = new Float64Array(bins);
-  for (const v of values) hist[Math.min(bins - 1, Math.max(0, Math.floor(v * bins)))]!++;
   const total = values.length;
+  for (let i = 0; i < total; i++) {
+    const b = (values[i]! * bins) | 0;
+    hist[b < 0 ? 0 : b >= bins ? bins - 1 : b]!++;
+  }
   let sum = 0;
   for (let i = 0; i < bins; i++) sum += i * hist[i]!;
   let sumB = 0, wB = 0, best = 0, bestT = 0;
@@ -290,210 +427,362 @@ function otsu(values: Float32Array): number {
 export function analyze(img: ImageData): Analysis {
   const { width: W, height: H, data } = img;
   const paper = fitPaper(img);
-  const q = Math.max(W / paper.tw, H / paper.th);
+  const pTw = paper.tw, pTh = paper.th, pRgb = paper.rgb;
+  const q = Math.max(W / pTw, H / pTh);
+  const invQ = 1 / q;
   const scale = Math.min(1, MAX_ANALYSIS / Math.max(W, H));
   const w = Math.max(1, Math.round(W * scale)), h = Math.max(1, Math.round(H * scale));
   const n = w * h;
 
-  // Pool the full-size photo into the analysis grid: average colour, but the
-  // *darkest* relative darkness, so a 1-2px pen line still fills its cell.
+  // Precompute x-mappings once instead of Math.floor per full-res pixel.
+  const axLut = new Int32Array(W);
+  const cellLut = new Int32Array(W);
+  for (let x = 0; x < W; x++) {
+    const ax = ((x * w) / W) | 0;
+    axLut[x] = ax < w ? ax : w - 1;
+    cellLut[x] = (x * invQ) | 0;
+  }
+
+  // Pool the full-size photo into the analysis grid: average colour (stored in 0..255 sum),
+  // and the *darkest* relative darkness, so a 1-2px pen line still fills its cell.
   const sum = new Float32Array(n * 3);
   const count = new Float32Array(n);
   const dark = new Float32Array(n);
-  const bg = new Float32Array(3);
-  // Paper changes slowly, so sample it once per paper cell row segment.
+  // Paper changes slowly, so sample it once per paper cell row segment with row-hoisted y interpolation.
+  let k = 0;
   for (let y = 0; y < H; y++) {
-    const ay = Math.min(h - 1, Math.floor((y * h) / H));
+    const ayRaw = ((y * h) / H) | 0;
+    const ayRow = (ayRaw < h ? ayRaw : h - 1) * w;
+    const py = Math.min(pTh - 1, Math.max(0, (y + 0.5) * invQ - 0.5));
+    const y0 = py | 0;
+    const y1 = y0 + 1 < pTh ? y0 + 1 : pTh - 1;
+    const ayF = py - y0;
+    const oneMinusAy = 1 - ayF;
+    const row0 = y0 * pTw;
+    const row1 = y1 * pTw;
+
     let lastCell = -1;
-    let bgL = 1;
+    let bgL255 = 255;
+    let invBgL255 = 1 / 255;
     for (let x = 0; x < W; x++) {
-      const cell = Math.floor(x / q);
+      const cell = cellLut[x]!;
       if (cell !== lastCell) {
-        paperAt(paper, (x + 0.5) / q, (y + 0.5) / q, bg);
-        bgL = 0.299 * bg[0]! + 0.587 * bg[1]! + 0.114 * bg[2]!;
+        const px = Math.min(pTw - 1, Math.max(0, (x + 0.5) * invQ - 0.5));
+        const x0 = px | 0;
+        const x1 = x0 + 1 < pTw ? x0 + 1 : pTw - 1;
+        const axF = px - x0;
+        const oneMinusAx = 1 - axF;
+        const i00 = (row0 + x0) * 3, i10 = (row0 + x1) * 3;
+        const i01 = (row1 + x0) * 3, i11 = (row1 + x1) * 3;
+        const br = (pRgb[i00]! * oneMinusAx + pRgb[i10]! * axF) * oneMinusAy + (pRgb[i01]! * oneMinusAx + pRgb[i11]! * axF) * ayF;
+        const bg = (pRgb[i00 + 1]! * oneMinusAx + pRgb[i10 + 1]! * axF) * oneMinusAy + (pRgb[i01 + 1]! * oneMinusAx + pRgb[i11 + 1]! * axF) * ayF;
+        const bb = (pRgb[i00 + 2]! * oneMinusAx + pRgb[i10 + 2]! * axF) * oneMinusAy + (pRgb[i01 + 2]! * oneMinusAx + pRgb[i11 + 2]! * axF) * ayF;
+        bgL255 = (0.299 * br + 0.587 * bg + 0.114 * bb) * 255;
+        invBgL255 = 1 / bgL255;
         lastCell = cell;
       }
-      const k = (y * W + x) * 4;
-      const r = data[k]! / 255, g = data[k + 1]! / 255, b = data[k + 2]! / 255;
-      const i = ay * w + Math.min(w - 1, Math.floor((x * w) / W));
-      sum[i * 3] += r; sum[i * 3 + 1] += g; sum[i * 3 + 2] += b;
-      count[i]++;
-      const l = 0.299 * r + 0.587 * g + 0.114 * b;
-      const d = (bgL - l) / bgL;
+      const r = data[k]!, g = data[k + 1]!, b = data[k + 2]!;
+      k += 4;
+      const i = ayRow + axLut[x]!;
+      const i3 = i * 3;
+      sum[i3]! += r; sum[i3 + 1]! += g; sum[i3 + 2]! += b;
+      count[i]!++;
+      const l255 = 0.299 * r + 0.587 * g + 0.114 * b;
+      const d = (bgL255 - l255) * invBgL255;
       if (d > dark[i]!) dark[i] = d;
     }
+  }
+
+  // Precompute analysis-grid x -> paper bilinear coords
+  const px0Lut = new Int32Array(w);
+  const px1Lut = new Int32Array(w);
+  const paxLut = new Float32Array(w);
+  const sheetTxLut = new Int32Array(w);
+  const scaleXPaper = (W / w) * invQ;
+  const scaleYPaper = (H / h) * invQ;
+  for (let x = 0; x < w; x++) {
+    const fx = (x + 0.5) * scaleXPaper;
+    const clamped = fx - 0.5 < 0 ? 0 : fx - 0.5 > pTw - 1 ? pTw - 1 : fx - 0.5;
+    const x0 = clamped | 0;
+    px0Lut[x] = x0;
+    px1Lut[x] = x0 + 1 < pTw ? x0 + 1 : pTw - 1;
+    paxLut[x] = clamped - x0;
+    const stx = fx | 0;
+    sheetTxLut[x] = stx < pTw ? stx : pTw - 1;
   }
 
   const norm = new Float32Array(n * 3);
   const chroma = new Float32Array(n);
   const lumInk = new Float32Array(n);
-  for (let y = 0; y < h; y++)
+  for (let y = 0; y < h; y++) {
+    const fy = (y + 0.5) * scaleYPaper;
+    const clampedY = fy - 0.5 < 0 ? 0 : fy - 0.5 > pTh - 1 ? pTh - 1 : fy - 0.5;
+    const y0 = clampedY | 0;
+    const y1 = y0 + 1 < pTh ? y0 + 1 : pTh - 1;
+    const ayF = clampedY - y0;
+    const oneMinusAy = 1 - ayF;
+    const row0 = y0 * pTw;
+    const row1 = y1 * pTw;
+    const aRow = y * w;
     for (let x = 0; x < w; x++) {
-      const i = y * w + x;
-      paperAt(paper, ((x + 0.5) * W) / w / q, ((y + 0.5) * H) / h / q, bg);
-      let mx = 0, mn = 1, lum = 0;
-      for (let c = 0; c < 3; c++) {
-        const val = Math.min(1, sum[i * 3 + c]! / Math.max(1, count[i]!) / bg[c]!);
-        norm[i * 3 + c] = val;
-        mx = Math.max(mx, val);
-        mn = Math.min(mn, val);
-        lum += val * (c === 0 ? 0.299 : c === 1 ? 0.587 : 0.114);
-      }
+      const i = aRow + x;
+      const x0 = px0Lut[x]!, x1 = px1Lut[x]!;
+      const axF = paxLut[x]!;
+      const oneMinusAx = 1 - axF;
+      const i00 = (row0 + x0) * 3, i10 = (row0 + x1) * 3;
+      const i01 = (row1 + x0) * 3, i11 = (row1 + x1) * 3;
+      const br = (pRgb[i00]! * oneMinusAx + pRgb[i10]! * axF) * oneMinusAy + (pRgb[i01]! * oneMinusAx + pRgb[i11]! * axF) * ayF;
+      const bg = (pRgb[i00 + 1]! * oneMinusAx + pRgb[i10 + 1]! * axF) * oneMinusAy + (pRgb[i01 + 1]! * oneMinusAx + pRgb[i11 + 1]! * axF) * ayF;
+      const bb = (pRgb[i00 + 2]! * oneMinusAx + pRgb[i10 + 2]! * axF) * oneMinusAy + (pRgb[i01 + 2]! * oneMinusAx + pRgb[i11 + 2]! * axF) * ayF;
+      const cnt = count[i]!;
+      const inv255Cnt = 1 / (255 * (cnt > 1 ? cnt : 1));
+      const i3 = i * 3;
+      let vr = (sum[i3]! * inv255Cnt) / br;
+      let vg = (sum[i3 + 1]! * inv255Cnt) / bg;
+      let vb = (sum[i3 + 2]! * inv255Cnt) / bb;
+      if (vr > 1) vr = 1;
+      if (vg > 1) vg = 1;
+      if (vb > 1) vb = 1;
+      norm[i3] = vr; norm[i3 + 1] = vg; norm[i3 + 2] = vb;
+      const mx = vr > vg ? (vr > vb ? vr : vb) : (vg > vb ? vg : vb);
+      const mn = vr < vg ? (vr < vb ? vr : vb) : (vg < vb ? vg : vb);
       chroma[i] = mx - mn;
-      lumInk[i] = 1 - lum;
+      lumInk[i] = 1 - (0.299 * vr + 0.587 * vg + 0.114 * vb);
     }
+  }
   // Colourfulness is smoothed (crayon texture is speckly); darkness is not (lines are thin).
   const chromaSm = fastBlur(chroma, w, h, 1);
   const ink = new Float32Array(n);
-  for (let y = 0; y < h; y++)
-    for (let x = 0; x < w; x++) {
-      const i = y * w + x;
-      if (paper.sheet) {
-        const tx = Math.min(paper.tw - 1, Math.floor(((x + 0.5) * W) / w / q));
-        const ty = Math.min(paper.th - 1, Math.floor(((y + 0.5) * H) / h / q));
-        if (!paper.sheet[ty * paper.tw + tx]) continue; // off the paper: table, wall, floor
+  const sheet = paper.sheet;
+  if (sheet) {
+    for (let y = 0; y < h; y++) {
+      const styRaw = ((y + 0.5) * scaleYPaper) | 0;
+      const sheetRow = (styRaw < pTh ? styRaw : pTh - 1) * pTw;
+      const aRow = y * w;
+      for (let x = 0; x < w; x++) {
+        if (!sheet[sheetRow + sheetTxLut[x]!]) continue; // off the paper: table, wall, floor
+        const i = aRow + x;
+        const d0 = dark[i]! * 0.9;
+        const l0 = lumInk[i]!;
+        const c0 = chromaSm[i]! * 1.3;
+        let v = d0 > l0 ? d0 : l0;
+        if (c0 > v) v = c0;
+        ink[i] = v > 1 ? 1 : v < 0 ? 0 : v;
       }
-      ink[i] = Math.min(1, Math.max(0, dark[i]! * 0.9, lumInk[i]!, chromaSm[i]! * 1.3));
     }
+  } else {
+    for (let i = 0; i < n; i++) {
+      const d0 = dark[i]! * 0.9;
+      const l0 = lumInk[i]!;
+      const c0 = chromaSm[i]! * 1.3;
+      let v = d0 > l0 ? d0 : l0;
+      if (c0 > v) v = c0;
+      ink[i] = v > 1 ? 1 : v < 0 ? 0 : v;
+    }
+  }
   const autoThreshold = Math.min(0.32, Math.max(0.14, otsu(ink) * 0.8));
   return { w, h, norm, ink, autoThreshold };
 }
 
 // ---------------------------------------------------------------------------
-// Morphology helpers on Uint8 masks (separable square structuring element)
+// Morphology helpers on Uint8 masks (O(w*h) separable sliding hit-count)
 
-function morph(mask: Uint8Array, w: number, h: number, r: number, dilate: boolean): Uint8Array<ArrayBuffer> {
-  const tmp = new Uint8Array(w * h);
-  const out = new Uint8Array(w * h);
+function morph(
+  mask: Uint8Array,
+  w: number,
+  h: number,
+  r: number,
+  dilate: boolean,
+  tmpBuf?: Uint8Array<ArrayBuffer>,
+  outBuf?: Uint8Array<ArrayBuffer>,
+): Uint8Array<ArrayBuffer> {
+  const n = w * h;
+  const tmp = tmpBuf && tmpBuf.length === n ? tmpBuf : new Uint8Array(n);
+  const out = outBuf && outBuf.length === n ? outBuf : new Uint8Array(n);
+  if (r <= 0) {
+    out.set(mask);
+    return out;
+  }
   const hit = dilate ? 1 : 0;
-  for (let y = 0; y < h; y++)
-    for (let x = 0; x < w; x++) {
-      let v = dilate ? 0 : 1;
-      for (let d = -r; d <= r; d++) {
-        const xx = x + d;
-        const m = xx < 0 || xx >= w ? (dilate ? 0 : 1) : mask[y * w + xx]!;
-        if (m === hit) { v = hit; break; }
-      }
-      tmp[y * w + x] = v;
-    }
-  for (let y = 0; y < h; y++)
-    for (let x = 0; x < w; x++) {
-      let v = dilate ? 0 : 1;
-      for (let d = -r; d <= r; d++) {
-        const yy = y + d;
-        const m = yy < 0 || yy >= h ? (dilate ? 0 : 1) : tmp[yy * w + x]!;
-        if (m === hit) { v = hit; break; }
-      }
-      out[y * w + x] = v;
-    }
-  return out;
-}
+  const miss = dilate ? 0 : 1;
+  const winFull = 2 * r + 1;
+  const rClampedX = Math.min(r, w - 1);
 
-function boxBlur(src: Float32Array, w: number, h: number, r: number): Float32Array {
-  const tmp = new Float32Array(w * h);
-  const out = new Float32Array(w * h);
-  for (let y = 0; y < h; y++)
-    for (let x = 0; x < w; x++) {
-      let s = 0, c = 0;
-      for (let d = -r; d <= r; d++) {
-        const xx = x + d;
-        if (xx >= 0 && xx < w) { s += src[y * w + xx]!; c++; }
-      }
-      tmp[y * w + x] = s / c;
+  // Horizontal pass: count `hit` pixels in sliding window [max(0, x-r), min(w-1, x+r)]
+  for (let y = 0; y < h; y++) {
+    const row = y * w;
+    let hits = 0;
+    for (let x = 0; x <= rClampedX; x++) {
+      if (mask[row + x] === hit) hits++;
     }
-  for (let y = 0; y < h; y++)
-    for (let x = 0; x < w; x++) {
-      let s = 0, c = 0;
-      for (let d = -r; d <= r; d++) {
-        const yy = y + d;
-        if (yy >= 0 && yy < h) { s += tmp[yy * w + x]!; c++; }
+    if (w > winFull) {
+      for (let x = 0; x < r; x++) {
+        tmp[row + x] = hits > 0 ? hit : miss;
+        if (mask[row + x + r + 1] === hit) hits++;
       }
-      out[y * w + x] = s / c;
+      const xEnd = w - r - 1;
+      for (let x = r; x < xEnd; x++) {
+        tmp[row + x] = hits > 0 ? hit : miss;
+        if (mask[row + x + r + 1] === hit) hits++;
+        if (mask[row + x - r] === hit) hits--;
+      }
+      tmp[row + xEnd] = hits > 0 ? hit : miss;
+      if (mask[row + xEnd - r] === hit) hits--;
+      for (let x = xEnd + 1; x < w; x++) {
+        tmp[row + x] = hits > 0 ? hit : miss;
+        if (mask[row + x - r] === hit) hits--;
+      }
+    } else {
+      for (let x = 0; x < w; x++) {
+        tmp[row + x] = hits > 0 ? hit : miss;
+        const add = x + r + 1;
+        const rem = x - r;
+        if (add < w && mask[row + add] === hit) hits++;
+        if (rem >= 0 && mask[row + rem] === hit) hits--;
+      }
     }
+  }
+
+  // Vertical pass: row-major sweep with Int32 column hit counters
+  const colHits = new Int32Array(w);
+  const initRows = Math.min(h, r + 1);
+  for (let y = 0; y < initRows; y++) {
+    const row = y * w;
+    for (let x = 0; x < w; x++) {
+      if (tmp[row + x] === hit) colHits[x]!++;
+    }
+  }
+  for (let y = 0; y < h; y++) {
+    const outRow = y * w;
+    for (let x = 0; x < w; x++) {
+      out[outRow + x] = colHits[x]! > 0 ? hit : miss;
+    }
+    const addY = y + r + 1;
+    const remY = y - r;
+    if (addY < h && remY >= 0) {
+      const addRow = addY * w;
+      const remRow = remY * w;
+      for (let x = 0; x < w; x++) {
+        if (tmp[addRow + x] === hit) colHits[x]!++;
+        if (tmp[remRow + x] === hit) colHits[x]!--;
+      }
+    } else if (addY < h) {
+      const addRow = addY * w;
+      for (let x = 0; x < w; x++) if (tmp[addRow + x] === hit) colHits[x]!++;
+    } else if (remY >= 0) {
+      const remRow = remY * w;
+      for (let x = 0; x < w; x++) if (tmp[remRow + x] === hit) colHits[x]!--;
+    }
+  }
   return out;
 }
 
 /** Marks pixels reachable from the border through non-ink: everything else is the drawing. */
-function fillEnclosed(mask: Uint8Array, w: number, h: number): Uint8Array {
-  const outside = new Uint8Array(w * h);
-  const stack: number[] = [];
-  const push = (i: number) => {
-    if (!outside[i] && !mask[i]) { outside[i] = 1; stack.push(i); }
-  };
-  for (let x = 0; x < w; x++) { push(x); push((h - 1) * w + x); }
-  for (let y = 0; y < h; y++) { push(y * w); push(y * w + w - 1); }
-  while (stack.length) {
-    const i = stack.pop()!;
-    const x = i % w, y = (i - x) / w;
-    if (x > 0) push(i - 1);
-    if (x < w - 1) push(i + 1);
-    if (y > 0) push(i - w);
-    if (y < h - 1) push(i + w);
+function fillEnclosed(mask: Uint8Array, w: number, h: number, stackBuf?: Int32Array): Uint8Array<ArrayBuffer> {
+  const n = w * h;
+  const outside = new Uint8Array(n);
+  const stack = stackBuf && stackBuf.length >= n ? stackBuf : new Int32Array(n);
+  let sp = 0;
+  for (let x = 0; x < w; x++) {
+    if (!outside[x] && !mask[x]) { outside[x] = 1; stack[sp++] = x; }
+    const b = (h - 1) * w + x;
+    if (!outside[b] && !mask[b]) { outside[b] = 1; stack[sp++] = b; }
   }
-  const obj = new Uint8Array(w * h);
-  for (let i = 0; i < w * h; i++) obj[i] = outside[i] ? 0 : 1;
-  return obj;
+  for (let y = 0; y < h; y++) {
+    const l = y * w;
+    if (!outside[l] && !mask[l]) { outside[l] = 1; stack[sp++] = l; }
+    const r = l + w - 1;
+    if (!outside[r] && !mask[r]) { outside[r] = 1; stack[sp++] = r; }
+  }
+  while (sp > 0) {
+    const i = stack[--sp]!;
+    const y = (i / w) | 0;
+    const x = i - y * w;
+    if (x > 0 && !outside[i - 1] && !mask[i - 1]) { outside[i - 1] = 1; stack[sp++] = i - 1; }
+    if (x < w - 1 && !outside[i + 1] && !mask[i + 1]) { outside[i + 1] = 1; stack[sp++] = i + 1; }
+    if (y > 0 && !outside[i - w] && !mask[i - w]) { outside[i - w] = 1; stack[sp++] = i - w; }
+    if (y < h - 1 && !outside[i + w] && !mask[i + w]) { outside[i + w] = 1; stack[sp++] = i + w; }
+  }
+  // Invert in-place: outside=1 -> 0, inside=0 -> 1.
+  for (let i = 0; i < n; i++) outside[i] ^= 1;
+  return outside;
 }
 
 function keepMainComponents(obj: Uint8Array, w: number, h: number, minRelative = 0.08): { mask: Uint8Array; largest: number } {
-  const label = new Int32Array(w * h).fill(-1);
+  const n = w * h;
+  const label = new Int32Array(n).fill(-1);
   const sizes: number[] = [];
-  const stack: number[] = [];
-  for (let start = 0; start < w * h; start++) {
+  const stack = new Int32Array(n);
+  let largest = 0;
+  for (let start = 0; start < n; start++) {
     if (!obj[start] || label[start] !== -1) continue;
     const id = sizes.length;
     let size = 0;
+    let sp = 0;
     label[start] = id;
-    stack.push(start);
-    while (stack.length) {
-      const i = stack.pop()!;
+    stack[sp++] = start;
+    while (sp > 0) {
+      const i = stack[--sp]!;
       size++;
-      const x = i % w, y = (i - x) / w;
-      const visit = (j: number) => {
-        if (obj[j] && label[j] === -1) { label[j] = id; stack.push(j); }
-      };
-      if (x > 0) visit(i - 1);
-      if (x < w - 1) visit(i + 1);
-      if (y > 0) visit(i - w);
-      if (y < h - 1) visit(i + w);
+      const y = (i / w) | 0;
+      const x = i - y * w;
+      if (x > 0 && obj[i - 1] && label[i - 1] === -1) { label[i - 1] = id; stack[sp++] = i - 1; }
+      if (x < w - 1 && obj[i + 1] && label[i + 1] === -1) { label[i + 1] = id; stack[sp++] = i + 1; }
+      if (y > 0 && obj[i - w] && label[i - w] === -1) { label[i - w] = id; stack[sp++] = i - w; }
+      if (y < h - 1 && obj[i + w] && label[i + w] === -1) { label[i + w] = id; stack[sp++] = i + w; }
     }
     sizes.push(size);
+    if (size > largest) largest = size;
   }
-  const largest = sizes.length ? Math.max(...sizes) : 0;
-  const minKeep = Math.max(largest * minRelative, w * h * 0.002);
-  const mask = new Uint8Array(w * h);
-  for (let i = 0; i < w * h; i++) if (label[i]! >= 0 && sizes[label[i]!]! >= minKeep) mask[i] = 1;
+  const minKeep = Math.max(largest * minRelative, n * 0.002);
+  const mask = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    const id = label[i]!;
+    if (id >= 0 && sizes[id]! >= minKeep) mask[i] = 1;
+  }
   return { mask, largest };
 }
 
 /** Removes 8-connected blobs smaller than minArea pixels (paper grain, dust, JPEG noise). */
-function dropSpecks(mask: Uint8Array, w: number, h: number, minArea: number): Uint8Array {
+function dropSpecks(mask: Uint8Array, w: number, h: number, minArea: number, stackBuf?: Int32Array): Uint8Array<ArrayBuffer> {
   const n = w * h;
   const seen = new Uint8Array(n);
   const out = new Uint8Array(n);
-  const stack: number[] = [];
-  const comp: number[] = [];
+  const stack = stackBuf && stackBuf.length >= n ? stackBuf : new Int32Array(n);
+  // Only buffer the first minArea pixels; once reached, write directly to `out`.
+  const smallBuf = new Int32Array(minArea);
   for (let start = 0; start < n; start++) {
     if (!mask[start] || seen[start]) continue;
     seen[start] = 1;
-    stack.push(start);
-    comp.length = 0;
-    while (stack.length) {
-      const i = stack.pop()!;
-      comp.push(i);
-      const x = i % w, y = (i - x) / w;
-      for (let dy = -1; dy <= 1; dy++) {
-        const yy = y + dy;
-        if (yy < 0 || yy >= h) continue;
-        for (let dx = -1; dx <= 1; dx++) {
-          const xx = x + dx;
-          if (xx < 0 || xx >= w) continue;
-          const j = yy * w + xx;
-          if (mask[j] && !seen[j]) { seen[j] = 1; stack.push(j); }
+    let sp = 0;
+    let count = 0;
+    let kept = false;
+    stack[sp++] = start;
+    while (sp > 0) {
+      const i = stack[--sp]!;
+      if (kept) {
+        out[i] = 1;
+      } else {
+        smallBuf[count++] = i;
+        if (count >= minArea) {
+          kept = true;
+          for (let k = 0; k < count; k++) out[smallBuf[k]!] = 1;
+        }
+      }
+      const y = (i / w) | 0;
+      const x = i - y * w;
+      const y0 = y > 0 ? y - 1 : 0;
+      const y1 = y + 1 < h ? y + 1 : h - 1;
+      const x0 = x > 0 ? x - 1 : 0;
+      const x1 = x + 1 < w ? x + 1 : w - 1;
+      for (let yy = y0; yy <= y1; yy++) {
+        const row = yy * w;
+        for (let xx = x0; xx <= x1; xx++) {
+          const j = row + xx;
+          if (mask[j] && !seen[j]) { seen[j] = 1; stack[sp++] = j; }
         }
       }
     }
-    if (comp.length >= minArea) for (const i of comp) out[i] = 1;
   }
   return out;
 }
@@ -503,40 +792,56 @@ function dropSpecks(mask: Uint8Array, w: number, h: number, minArea: number): Ui
  * a hand or toy in frame) unless one is clearly the drawing itself: the largest
  * shape is kept, and so is anything at least 40% of its size.
  */
-function dropEdgeClutter(mask: Uint8Array, w: number, h: number): Uint8Array {
+function dropEdgeClutter(mask: Uint8Array<ArrayBuffer>, w: number, h: number, stackBuf?: Int32Array): Uint8Array<ArrayBuffer> {
   const n = w * h;
   const label = new Int32Array(n).fill(-1);
   const sizes: number[] = [];
-  const touches: boolean[] = [];
-  const stack: number[] = [];
+  const touches: number[] = [];
+  const stack = stackBuf && stackBuf.length >= n ? stackBuf : new Int32Array(n);
+  let largest = 0;
   for (let start = 0; start < n; start++) {
     if (!mask[start] || label[start] !== -1) continue;
     const id = sizes.length;
-    let size = 0, edge = false;
+    let size = 0, edge = 0;
+    let sp = 0;
     label[start] = id;
-    stack.push(start);
-    while (stack.length) {
-      const i = stack.pop()!;
+    stack[sp++] = start;
+    while (sp > 0) {
+      const i = stack[--sp]!;
       size++;
-      const x = i % w, y = (i - x) / w;
-      if (x === 0 || y === 0 || x === w - 1 || y === h - 1) edge = true;
-      if (x > 0 && mask[i - 1] && label[i - 1] === -1) { label[i - 1] = id; stack.push(i - 1); }
-      if (x < w - 1 && mask[i + 1] && label[i + 1] === -1) { label[i + 1] = id; stack.push(i + 1); }
-      if (y > 0 && mask[i - w] && label[i - w] === -1) { label[i - w] = id; stack.push(i - w); }
-      if (y < h - 1 && mask[i + w] && label[i + w] === -1) { label[i + w] = id; stack.push(i + w); }
+      const y = (i / w) | 0;
+      const x = i - y * w;
+      if (x === 0 || y === 0 || x === w - 1 || y === h - 1) edge = 1;
+      if (x > 0 && mask[i - 1] && label[i - 1] === -1) { label[i - 1] = id; stack[sp++] = i - 1; }
+      if (x < w - 1 && mask[i + 1] && label[i + 1] === -1) { label[i + 1] = id; stack[sp++] = i + 1; }
+      if (y > 0 && mask[i - w] && label[i - w] === -1) { label[i - w] = id; stack[sp++] = i - w; }
+      if (y < h - 1 && mask[i + w] && label[i + w] === -1) { label[i + w] = id; stack[sp++] = i + w; }
     }
     sizes.push(size);
     touches.push(edge);
+    if (size > largest) largest = size;
   }
   if (!sizes.length) return mask;
-  const largest = Math.max(...sizes);
+  const keepThresh = largest * 0.4;
+  const keep = new Uint8Array(sizes.length);
+  let droppedAny = false;
+  for (let id = 0; id < sizes.length; id++) {
+    if (!touches[id] || sizes[id] === largest || sizes[id]! >= keepThresh) keep[id] = 1;
+    else droppedAny = true;
+  }
+  if (!droppedAny) return mask;
   const out = new Uint8Array(n);
   for (let i = 0; i < n; i++) {
     const id = label[i]!;
-    if (id < 0) continue;
-    if (!touches[id] || sizes[id] === largest || sizes[id]! >= largest * 0.4) out[i] = 1;
+    if (id >= 0 && keep[id]) out[i] = 1;
   }
   return out;
+}
+
+function hasAnySet(arr?: Uint8Array): boolean {
+  if (!arr) return false;
+  for (let i = 0; i < arr.length; i++) if (arr[i]) return true;
+  return false;
 }
 
 /** Builds the closed, speck-filtered, enclosed-filled binary drawing mask. */
@@ -548,34 +853,58 @@ export function buildFilledMask(
 ): Uint8Array {
   const { w, h, ink } = a;
   const n = w * h;
-  let mask: Uint8Array = new Uint8Array(n);
-  for (let i = 0; i < n; i++) mask[i] = ink[i]! > threshold && !erased?.[i] && !excluded?.[i] ? 1 : 0;
+  const hasErased = hasAnySet(erased);
+  const hasExcluded = hasAnySet(excluded);
+  const maskA = new Uint8Array(n);
+  const maskB = new Uint8Array(n);
+  const morphTmp = new Uint8Array(n);
+  const stackBuf = new Int32Array(n);
+
+  if (hasErased && hasExcluded) {
+    for (let i = 0; i < n; i++) maskA[i] = ink[i]! > threshold && !erased![i] && !excluded![i] ? 1 : 0;
+  } else if (hasErased) {
+    for (let i = 0; i < n; i++) maskA[i] = ink[i]! > threshold && !erased![i] ? 1 : 0;
+  } else if (hasExcluded) {
+    for (let i = 0; i < n; i++) maskA[i] = ink[i]! > threshold && !excluded![i] ? 1 : 0;
+  } else {
+    for (let i = 0; i < n; i++) maskA[i] = ink[i]! > threshold ? 1 : 0;
+  }
 
   const dim = Math.min(w, h);
   const rSmall = Math.max(1, Math.round(dim / 220));
-  mask = morph(morph(mask, w, h, rSmall, true), w, h, rSmall, false); // close tiny gaps in outlines
-  mask = dropSpecks(mask, w, h, Math.max(6, Math.round(n * 0.00012))); // by size, so 1px pen lines survive
-  if (erased || excluded) {
-    for (let i = 0; i < n; i++) if (erased?.[i] || excluded?.[i]) mask[i] = 0;
+  morph(maskA, w, h, rSmall, true, morphTmp, maskB);
+  morph(maskB, w, h, rSmall, false, morphTmp, maskA); // close tiny gaps in outlines
+  let mask = dropSpecks(maskA, w, h, Math.max(6, Math.round(n * 0.00012)), stackBuf); // by size, so 1px pen lines survive
+  if (hasErased || hasExcluded) {
+    for (let i = 0; i < n; i++) if ((hasErased && erased![i]) || (hasExcluded && excluded![i])) mask[i] = 0;
   }
-  mask = dropEdgeClutter(mask, w, h);
+  mask = dropEdgeClutter(mask, w, h, stackBuf);
 
   // Pen outlines often have small breaks (where lines meet, or a light stroke).
   // Fill once as drawn, and once with gaps up to ~3% of the photo bridged; the
   // bridged fill only adds shapes thick enough to be real interiors.
-  const filledSmall = fillEnclosed(mask, w, h);
+  const filledSmall = fillEnclosed(mask, w, h, stackBuf);
   const rBig = Math.max(rSmall + 1, Math.round(dim / 70));
-  const bridged = morph(morph(mask, w, h, rBig, true), w, h, rBig, false);
-  const filledBig = fillEnclosed(bridged, w, h);
-  const interiors = morph(morph(filledBig, w, h, rBig, false), w, h, rBig, true);
-  const filled = new Uint8Array(n);
-  for (let i = 0; i < n; i++) filled[i] = filledSmall[i]! || (interiors[i]! && filledBig[i]!) ? 1 : 0;
+  morph(mask, w, h, rBig, true, morphTmp, maskA);
+  morph(maskA, w, h, rBig, false, morphTmp, maskB);
+  const filledBig = fillEnclosed(maskB, w, h, stackBuf);
+  let hasExtra = false;
+  for (let i = 0; i < n; i++) {
+    if (filledBig[i] && !filledSmall[i]) { hasExtra = true; break; }
+  }
+  if (hasExtra) {
+    morph(filledBig, w, h, rBig, false, morphTmp, maskA);
+    morph(maskA, w, h, rBig, true, morphTmp, maskB);
+    for (let i = 0; i < n; i++) {
+      if (maskB[i]) filledSmall[i] = 1;
+    }
+  }
 
   // Erasing or excluding inside a closed outline should still remove it.
-  if (erased || excluded) {
-    for (let i = 0; i < n; i++) if (erased?.[i] || excluded?.[i]) filled[i] = 0;
+  if (hasErased || hasExcluded) {
+    for (let i = 0; i < n; i++) if ((hasErased && erased![i]) || (hasExcluded && excluded![i])) filledSmall[i] = 0;
   }
-  return filled;
+  return filledSmall;
 }
 
 // ---------------------------------------------------------------------------
@@ -637,7 +966,7 @@ export function splitMaskComponents(
   const compMinY: number[] = [];
   const compMaxX: number[] = [];
   const compMaxY: number[] = [];
-  const stack: number[] = [];
+  const stack = new Int32Array(n);
 
   // 1. 8-connected component labeling
   for (let start = 0; start < n; start++) {
@@ -645,28 +974,29 @@ export function splitMaskComponents(
     const id = compArea.length;
     let area = 0;
     let minX = w, minY = h, maxX = -1, maxY = -1;
+    let sp = 0;
     label[start] = id;
-    stack.push(start);
-    while (stack.length) {
-      const i = stack.pop()!;
+    stack[sp++] = start;
+    while (sp > 0) {
+      const i = stack[--sp]!;
       area++;
-      const x = i % w, y = (i - x) / w;
+      const y = (i / w) | 0;
+      const x = i - y * w;
       if (x < minX) minX = x;
       if (x > maxX) maxX = x;
       if (y < minY) minY = y;
       if (y > maxY) maxY = y;
-      for (let dy = -1; dy <= 1; dy++) {
-        const yy = y + dy;
-        if (yy < 0 || yy >= h) continue;
+      const y0 = y > 0 ? y - 1 : 0;
+      const y1 = y + 1 < h ? y + 1 : h - 1;
+      const x0 = x > 0 ? x - 1 : 0;
+      const x1 = x + 1 < w ? x + 1 : w - 1;
+      for (let yy = y0; yy <= y1; yy++) {
         const row = yy * w;
-        for (let dx = -1; dx <= 1; dx++) {
-          if (dx === 0 && dy === 0) continue;
-          const xx = x + dx;
-          if (xx < 0 || xx >= w) continue;
+        for (let xx = x0; xx <= x1; xx++) {
           const j = row + xx;
           if (filled[j] && label[j] === -1) {
             label[j] = id;
-            stack.push(j);
+            stack[sp++] = j;
           }
         }
       }
@@ -724,10 +1054,28 @@ export function splitMaskComponents(
     let qHead = 0, qTail = 0;
     for (let i = 0; i < n; i++) {
       const id = label[i]!;
-      if (id >= 0 && alive[id]) {
-        owner[i] = id;
-        dist[i] = 0;
-        queue[qTail++] = i;
+      if (id >= 0 && alive[id]) owner[i] = id;
+    }
+    // Only enqueue boundary pixels (deep interior pixels have all 8 neighbors owned by the same component).
+    for (let y = 0; y < h; y++) {
+      const row = y * w;
+      const hasUp = y > 0, hasDn = y + 1 < h;
+      for (let x = 0; x < w; x++) {
+        const i = row + x;
+        const oa = owner[i]!;
+        if (oa < 0) continue;
+        if (
+          (x > 0 && owner[i - 1] !== oa) ||
+          (x + 1 < w && owner[i + 1] !== oa) ||
+          (hasUp && owner[i - w] !== oa) ||
+          (hasDn && owner[i + w] !== oa) ||
+          (hasUp && x > 0 && owner[i - w - 1] !== oa) ||
+          (hasUp && x + 1 < w && owner[i - w + 1] !== oa) ||
+          (hasDn && x > 0 && owner[i + w - 1] !== oa) ||
+          (hasDn && x + 1 < w && owner[i + w + 1] !== oa)
+        ) {
+          queue[qTail++] = i;
+        }
       }
     }
 
@@ -744,15 +1092,15 @@ export function splitMaskComponents(
       const u = queue[qHead++]!;
       const oa = owner[u]!;
       const du = dist[u]!;
-      const ux = u % w, uy = (u - ux) / w;
-      for (let dy = -1; dy <= 1; dy++) {
-        const yy = uy + dy;
-        if (yy < 0 || yy >= h) continue;
+      const uy = (u / w) | 0;
+      const ux = u - uy * w;
+      const y0 = uy > 0 ? uy - 1 : 0;
+      const y1 = uy + 1 < h ? uy + 1 : h - 1;
+      const x0 = ux > 0 ? ux - 1 : 0;
+      const x1 = ux + 1 < w ? ux + 1 : w - 1;
+      for (let yy = y0; yy <= y1; yy++) {
         const row = yy * w;
-        for (let dx = -1; dx <= 1; dx++) {
-          if (dx === 0 && dy === 0) continue;
-          const xx = ux + dx;
-          if (xx < 0 || xx >= w) continue;
+        for (let xx = x0; xx <= x1; xx++) {
           const v = row + xx;
           const ob = owner[v]!;
           if (ob === -1) {
@@ -991,18 +1339,32 @@ function cropAnalysis(a: Analysis, crop: { x: number; y: number; w: number; h: n
 
 /**
  * Analyses a page and returns individual cropped drawings when multiple separate
- * drawings are present (or 0–1 items when there is at most one drawing).
+ * drawings are present (or 0–1 items when there is at most one drawing), along
+ * with the already-computed filled mask so callers don't recompute it.
  */
-export function splitAnalysis(a: Analysis, threshold = a.autoThreshold, opts?: SplitOptions): SplitDrawing[] {
+export function splitAnalysisWithMask(
+  a: Analysis,
+  threshold = a.autoThreshold,
+  opts?: SplitOptions,
+): { filled: Uint8Array; splits: SplitDrawing[] } {
   const filled = buildFilledMask(a, threshold);
   const comps = splitMaskComponents(filled, a.w, a.h, opts);
-  return comps.map((c) => ({
+  const splits = comps.map((c) => ({
     analysis: cropAnalysis(a, c.crop),
     excluded: c.excluded,
     bbox: c.bbox,
     crop: c.crop,
     area: c.area,
   }));
+  return { filled, splits };
+}
+
+/**
+ * Analyses a page and returns individual cropped drawings when multiple separate
+ * drawings are present (or 0–1 items when there is at most one drawing).
+ */
+export function splitAnalysis(a: Analysis, threshold = a.autoThreshold, opts?: SplitOptions): SplitDrawing[] {
+  return splitAnalysisWithMask(a, threshold, opts).splits;
 }
 
 // ---------------------------------------------------------------------------
@@ -1012,25 +1374,37 @@ export function splitAnalysis(a: Analysis, threshold = a.autoThreshold, opts?: S
  * size as the analysis. Erased pixels never count as drawing.
  * @param excluded optional per-pixel mask (1 = belongs to a sibling drawing
  * from a multi-drawing page). Kept separate from user eraser strokes.
+ * @param precomputedFilled optional precomputed result of buildFilledMask for the same inputs.
  */
-export function makeCutout(a: Analysis, threshold: number, erased?: Uint8Array, excluded?: Uint8Array): Cutout | null {
+export function makeCutout(
+  a: Analysis,
+  threshold: number,
+  erased?: Uint8Array,
+  excluded?: Uint8Array,
+  precomputedFilled?: Uint8Array,
+): Cutout | null {
   const { w, h, norm } = a;
   const n = w * h;
-  const filled = buildFilledMask(a, threshold, erased, excluded);
+  const filled = precomputedFilled ?? buildFilledMask(a, threshold, erased, excluded);
   const { mask: main, largest } = keepMainComponents(filled, w, h, excluded ? 0.02 : 0.08);
   if (largest < n * 0.004) return null;
 
-  // Feather: blur the hard mask and re-sharpen into a soft, rounded edge.
-  const f = new Float32Array(n);
-  for (let i = 0; i < n; i++) f[i] = main[i]!;
-  const blurred = boxBlur(boxBlur(f, w, h, 2), w, h, 1);
-  const alpha = new Float32Array(n);
+  // Feather: blur the hard mask (O(n) running sum, reusing ping-pong buffers) and re-sharpen.
+  const bufA = new Float32Array(n);
+  const bufB = new Float32Array(n);
+  for (let i = 0; i < n; i++) bufA[i] = main[i]!;
+  const blurTmp = new Float32Array(n);
+  fastBlur(bufA, w, h, 2, blurTmp, bufB);
+  const alpha = fastBlur(bufB, w, h, 1, blurTmp, bufA);
   let coverageCount = 0;
   let minX = w, minY = h, maxX = -1, maxY = -1;
-  for (let y = 0; y < h; y++)
+  for (let y = 0; y < h; y++) {
+    const row = y * w;
     for (let x = 0; x < w; x++) {
-      const i = y * w + x;
-      const t = Math.min(1, Math.max(0, (blurred[i]! - 0.3) / 0.4));
+      const i = row + x;
+      let t = (alpha[i]! - 0.3) * 2.5;
+      if (t < 0) t = 0;
+      else if (t > 1) t = 1;
       const s = t * t * (3 - 2 * t);
       alpha[i] = s;
       if (s > 0.5) coverageCount++;
@@ -1041,6 +1415,7 @@ export function makeCutout(a: Analysis, threshold: number, erased?: Uint8Array, 
         if (y > maxY) maxY = y;
       }
     }
+  }
   if (maxX < 0) return null;
   const pad = 3;
   minX = Math.max(0, minX - pad); minY = Math.max(0, minY - pad);
@@ -1052,22 +1427,32 @@ export function makeCutout(a: Analysis, threshold: number, erased?: Uint8Array, 
   full.height = ch;
   const fctx = full.getContext("2d")!;
   const out = fctx.createImageData(cw, ch);
-  for (let y = 0; y < ch; y++)
+  const outData = out.data;
+  for (let y = 0; y < ch; y++) {
+    const srcRow = (y + minY) * w + minX;
+    const dstRow = y * cw;
     for (let x = 0; x < cw; x++) {
-      const i = (y + minY) * w + (x + minX);
-      const o = (y * cw + x) * 4;
-      let rr = norm[i * 3]!, gg = norm[i * 3 + 1]!, bb = norm[i * 3 + 2]!;
-      // Deepen crayon colours a touch and boost saturation.
-      rr = Math.pow(rr, 1.15); gg = Math.pow(gg, 1.15); bb = Math.pow(bb, 1.15);
+      const i = srcRow + x;
+      const aByte = Math.round(alpha[i]! * 255);
+      if (aByte === 0) continue; // outData is already zeroed; transparent pixels don't contribute
+      const o = (dstRow + x) * 4;
+      const i3 = i * 3;
+      const r0 = norm[i3]!, g0 = norm[i3 + 1]!, b0 = norm[i3 + 2]!;
+      // Deepen crayon colours a touch (via LUT for x^1.15) and boost saturation.
+      let rr = POW_115_LUT[(r0 * POW_115_LEN + 0.5) | 0]!;
+      let gg = POW_115_LUT[(g0 * POW_115_LEN + 0.5) | 0]!;
+      let bb = POW_115_LUT[(b0 * POW_115_LEN + 0.5) | 0]!;
       const l = 0.299 * rr + 0.587 * gg + 0.114 * bb;
-      const sat = 1.3;
-      rr = l + (rr - l) * sat; gg = l + (gg - l) * sat; bb = l + (bb - l) * sat;
+      rr = l + (rr - l) * 1.3;
+      gg = l + (gg - l) * 1.3;
+      bb = l + (bb - l) * 1.3;
       // Bare paper inside the shape reads as soft warm white.
-      out.data[o] = Math.round(Math.min(1, Math.max(0, rr)) * 255);
-      out.data[o + 1] = Math.round(Math.min(1, Math.max(0, gg)) * 252);
-      out.data[o + 2] = Math.round(Math.min(1, Math.max(0, bb)) * 246);
-      out.data[o + 3] = Math.round(alpha[i]! * 255);
+      outData[o] = rr <= 0 ? 0 : rr >= 1 ? 255 : Math.round(rr * 255);
+      outData[o + 1] = gg <= 0 ? 0 : gg >= 1 ? 252 : Math.round(gg * 252);
+      outData[o + 2] = bb <= 0 ? 0 : bb >= 1 ? 246 : Math.round(bb * 246);
+      outData[o + 3] = aByte;
     }
+  }
   fctx.putImageData(out, 0, 0);
 
   const canvas = scaleCanvas(full, 512);
@@ -1077,6 +1462,7 @@ export function makeCutout(a: Analysis, threshold: number, erased?: Uint8Array, 
 
 function scaleCanvas(src: HTMLCanvasElement, max: number, background?: string): HTMLCanvasElement {
   const s = Math.min(1, max / Math.max(src.width, src.height));
+  if (s === 1 && !background) return src;
   const c = document.createElement("canvas");
   c.width = Math.max(1, Math.round(src.width * s));
   c.height = Math.max(1, Math.round(src.height * s));
@@ -1094,118 +1480,29 @@ const canvasToBlob = (c: HTMLCanvasElement, type: string, quality?: number) =>
   new Promise<Blob>((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error("encode failed"))), type, quality));
 
 /**
- * Encodes a cutout's PNG and JPEG preview, downscaling if needed to guarantee
- * both blobs fit under maxBytes (MAX_IMAGE_BYTES).
+ * Encodes a cutout's PNG and JPEG preview concurrently, downscaling if needed
+ * to guarantee both blobs fit under maxBytes (MAX_IMAGE_BYTES).
  */
 export async function encodeCutoutBlobs(
-  cut: Cutout,
+  cut: Pick<Cutout, "canvas" | "preview">,
   maxBytes: number,
 ): Promise<{ image: Blob; preview: Blob }> {
-  let image = await canvasToBlob(cut.canvas, "image/png");
-  for (const dim of [384, 288, 220]) {
-    if (image.size <= maxBytes) break;
-    image = await canvasToBlob(scaleCanvas(cut.canvas, dim), "image/png");
-  }
-  if (image.size > maxBytes) throw new Error("Drawing image is too large to upload.");
-
-  let preview = await canvasToBlob(cut.preview, "image/jpeg", 0.85);
-  if (preview.size > maxBytes) preview = await canvasToBlob(cut.preview, "image/jpeg", 0.65);
-  if (preview.size > maxBytes) preview = await canvasToBlob(scaleCanvas(cut.preview, 256, "#ffffff"), "image/jpeg", 0.7);
-  if (preview.size > maxBytes) throw new Error("Drawing preview is too large to upload.");
-
+  const encodeImage = async () => {
+    let image = await canvasToBlob(cut.canvas, "image/png");
+    for (const dim of [384, 288, 220]) {
+      if (image.size <= maxBytes) break;
+      image = await canvasToBlob(scaleCanvas(cut.canvas, dim), "image/png");
+    }
+    if (image.size > maxBytes) throw new Error("Drawing image is too large to upload.");
+    return image;
+  };
+  const encodePreview = async () => {
+    let preview = await canvasToBlob(cut.preview, "image/jpeg", 0.85);
+    if (preview.size > maxBytes) preview = await canvasToBlob(cut.preview, "image/jpeg", 0.65);
+    if (preview.size > maxBytes) preview = await canvasToBlob(scaleCanvas(cut.preview, 256, "#ffffff"), "image/jpeg", 0.7);
+    if (preview.size > maxBytes) throw new Error("Drawing preview is too large to upload.");
+    return preview;
+  };
+  const [image, preview] = await Promise.all([encodeImage(), encodePreview()]);
   return { image, preview };
-}
-
-/**
- * Cuts a clean, AI-polished drawing (bold outlines on a plain white
- * background) out of its background: flood-fills near-white pixels inward
- * from the border, so white areas *inside* the character (eyes, snowman
- * bellies) survive. Returns null if nothing sensible is left.
- */
-export function cutoutFromPolished(src: CanvasImageSource & { width: number; height: number }): Cutout | null {
-  const scale = Math.min(1, 512 / Math.max(src.width, src.height));
-  const w = Math.max(1, Math.round(src.width * scale));
-  const h = Math.max(1, Math.round(src.height * scale));
-  const c = document.createElement("canvas");
-  c.width = w;
-  c.height = h;
-  const ctx = c.getContext("2d", { willReadFrequently: true })!;
-  ctx.imageSmoothingQuality = "high";
-  ctx.drawImage(src, 0, 0, w, h);
-  const img = ctx.getImageData(0, 0, w, h);
-  const d = img.data;
-  const n = w * h;
-
-  // Background = bright and nearly colourless (JPEG noise tolerant).
-  const isPaper = (i: number) => {
-    const r = d[i * 4]!, g = d[i * 4 + 1]!, b = d[i * 4 + 2]!;
-    return Math.min(r, g, b) > 226 && Math.max(r, g, b) - Math.min(r, g, b) < 26;
-  };
-  const bg = new Uint8Array(n);
-  const stack: number[] = [];
-  const seed = (i: number) => {
-    if (!bg[i] && isPaper(i)) {
-      bg[i] = 1;
-      stack.push(i);
-    }
-  };
-  for (let x = 0; x < w; x++) { seed(x); seed((h - 1) * w + x); }
-  for (let y = 0; y < h; y++) { seed(y * w); seed(y * w + w - 1); }
-  while (stack.length) {
-    const i = stack.pop()!;
-    const x = i % w, y = (i - x) / w;
-    if (x > 0) seed(i - 1);
-    if (x < w - 1) seed(i + 1);
-    if (y > 0) seed(i - w);
-    if (y < h - 1) seed(i + w);
-  }
-
-  const obj = new Uint8Array(n);
-  for (let i = 0; i < n; i++) obj[i] = bg[i] ? 0 : 1;
-  const { mask, largest } = keepMainComponents(obj, w, h, 0.03);
-  if (largest < n * 0.02) return null;
-
-  // Soft 1px anti-aliased edge.
-  const f = new Float32Array(n);
-  for (let i = 0; i < n; i++) f[i] = mask[i]!;
-  const blurred = boxBlur(f, w, h, 1);
-  let minX = w, minY = h, maxX = -1, maxY = -1, coverageCount = 0;
-  const out = ctx.createImageData(w, h);
-  for (let y = 0; y < h; y++)
-    for (let x = 0; x < w; x++) {
-      const i = y * w + x;
-      const a = Math.min(1, Math.max(0, (blurred[i]! - 0.25) / 0.5));
-      if (a > 0.5) coverageCount++;
-      if (a > 0.02) {
-        if (x < minX) minX = x;
-        if (x > maxX) maxX = x;
-        if (y < minY) minY = y;
-        if (y > maxY) maxY = y;
-      }
-      const o = i * 4;
-      out.data[o] = d[o]!;
-      out.data[o + 1] = d[o + 1]!;
-      out.data[o + 2] = d[o + 2]!;
-      out.data[o + 3] = Math.round(a * 255);
-    }
-  if (maxX < 0) return null;
-  // A "character" filling the whole frame means the model ignored the white background.
-  if (coverageCount > n * 0.9) return null;
-  ctx.putImageData(out, 0, 0);
-
-  const pad = 3;
-  minX = Math.max(0, minX - pad); minY = Math.max(0, minY - pad);
-  maxX = Math.min(w - 1, maxX + pad); maxY = Math.min(h - 1, maxY + pad);
-  const cw = maxX - minX + 1, ch = maxY - minY + 1;
-  const full = document.createElement("canvas");
-  full.width = cw;
-  full.height = ch;
-  full.getContext("2d")!.drawImage(c, minX, minY, cw, ch, 0, 0, cw, ch);
-  return {
-    canvas: scaleCanvas(full, 512),
-    preview: scaleCanvas(full, 384, "#ffffff"),
-    aspect: cw / ch,
-    coverage: coverageCount / n,
-    crop: { x: minX, y: minY, w: cw, h: ch },
-  };
 }

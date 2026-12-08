@@ -7,23 +7,25 @@ Create a named village with your choice of theme (**Christmas** by default, plus
 ## How it works
 
 ```
- camera / photo ──► cutout.ts ──► inflate.ts ──► creatures.ts ──► 3D world (three.js scene, drawn by Filament)
-                     │                               ▲
-                     ▼                               │ WebSocket
-                POST /api/worlds/:id/creations ──► World Durable Object ──► everyone in the world
-                     │
-                     ├─► R2 (cutout PNG)
-                     └─► Workers AI (names the drawing and picks how it moves)
+ photo(s) ──► POST /look ──► POST /lift ──► lift.ts ──► puppet.ts + actor.ts ──► 3D world (three.js scene, drawn by Filament)
+              what is it?    draw it alone,   cut out      body, bones, blinking       ▲
+              who is it?     check, rig it    the figure                               │ WebSocket
+                                                 │                                     │
+                                                 └─► POST /creations ──► R2 + World Durable Object ──► everyone in the world
 ```
 
-1. **Cutout** (`src/cutout.ts`). The app models the paper's lighting with a quadratic fit to the photo's border and divides it out, so the paper turns white and crayon colours stand out. It scores every pixel's "inkiness" and picks a threshold automatically (Otsu). It then closes gaps in the outlines, fills enclosed areas so an outline-only snowman stays solid, keeps the main shapes and feathers the edge. A slider lets you adjust the result.
-   If something that isn't part of the drawing gets picked up, like a thumb, a pencil or the table edge, turn on the **Eraser** and rub it out. There are three brush sizes and Undo (or ⌘/Ctrl+Z). Rub-outs are kept when you move the slider.
-2. **Inflate** (`src/inflate.ts`). This turns the silhouette into a puffy plush-toy mesh. Height grows with the distance from the outline (an exact Euclidean distance transform), the outline is smoothed, and the drawing appears on both sides.
-3. **Bring it to life**. The Worker stores the PNG in R2 and asks a Workers AI vision model (`llama-4-scout`) what the drawing is. The model returns a cute name, a greeting, a size, which way it faces, and how it moves: `walker`, `hopper`, `flyer` (circles overhead), `vehicle` (drives the ring road) or `still`. If the vision model is unavailable, a captioning model is tried next, and after that friendly defaults are used.
-   The model also says whether the child already drew eyes. Characters that are people or animals get cartoon googly eyes only when they don't have their own. The **Googly eyes** button on the review screen turns them off for a drawing (in a batch, it sets the default and you can tap a drawing to change just that one). If the model can't tell, googly eyes are added.
-   **Magic polish** (on by default, toggle on the review and batch screens): before a drawing comes to life, an image-editing model (`flux-2-klein-9b`) redraws it as a cleaner, completed picture-book character that keeps the child's subject, pose and colours. For a single drawing the child sees theirs next to the magic version and picks **Keep mine**, **Try again** or **Use magic!**; batches are polished automatically. The browser cuts the polished picture out of its white background, then uploads it like any other drawing. If the model fails, the original drawing is used. Cost is about $0.018 per polished character (each Try again adds about $0.017).
-   You can add the **artist's first name** ("Who drew it?"). It shows under the drawing's name tag and in the ♥ list, the drawing may thank the child by name, and the name is remembered on that device for next time. Everyone with the world's link can see it, so first names only.
-4. **Shared villages**. Each village code (`/w/maple-street-a4k9`) is one SQLite-backed Durable Object storing its drawings, name, theme, and optional password hash. New drawings, settings updates, and other visitors' penguins are pushed live over hibernatable WebSockets. Use **Invite** to scan a QR code on a phone: draw on the phone and the drawing pops up on the laptop. Use the gear icon to rename the village, change its theme, or manage its password.
+There is nothing to adjust: take a photo (or drop in up to 60) and the drawing steps out of its paper a little later.
+
+1. **Look** (`lookAtPhoto` in `worker/magic.ts`). A Workers AI vision model (`inkling-2-small`, backup `llama-4-scout`) finds the drawing in the photo, ignoring tape, walls and neighbouring sheets. It describes every part and colour, lists what is hidden, and picks a name, greeting, size and how it moves: `walker`, `hopper`, `flyer` (circles overhead), `vehicle` (drives the ring road) or `still`. Other characters on the same sheet come along as friends.
+2. **Lift** (`liftDrawing` in `worker/magic.ts`). An image-editing model (`flux-2-klein-9b`, backup `flux-2-dev`) lifts the child's own drawing off the paper onto flat gray, without tape or shadows, and finishes covered parts in the same style. The vision model then compares it with the photo and scores how faithful it is. Below 7 out of 10 it says what is wrong and the picture is drawn again. The same check marks the eyes, mouth, arms, legs, wings, tail and loose bits: the **rig**.
+3. **Cut out** (`src/lift.ts`). The browser removes the gray. If the lift is too different from the drawing, or the models are down, it cuts the original photo out instead (`src/cutout.ts`). Wild scribbles always keep the child's real strokes.
+4. **Puppet** (`src/puppet.ts`, `src/actor.ts`). The figure is puffed into a soft body with bones from the rig, so it walks, waves, blinks with its own drawn eyes and moves its own mouth. Googly eyes are only added when a living thing has none. Drawings made before rigs existed, or by the native apps, still use `src/inflate.ts` and `src/cartoon.ts`.
+   You can add the **artist's first name** ("Who drew it?"). It shows in the ♥ list, the drawing may thank the child by name, and the name is remembered on that device for next time. Everyone with the world's link can see it, so first names only.
+5. **Shared villages**. Each village code (`/w/maple-street-a4k9`) is one SQLite-backed Durable Object storing its drawings, name, theme, and optional password hash. New drawings, settings updates, and other visitors' penguins are pushed live over hibernatable WebSockets. Use **Invite** to scan a QR code on a phone: draw on the phone and the drawing pops up on the laptop. Use the gear icon to rename the village, change its theme, or manage its password.
+
+AI work has daily caps per visitor, per village and overall (`worker/limits.ts`). Past them, `/look` and `/lift` answer 429 and the app says the magic is resting until tomorrow.
+
+The native apps still use the older `POST /polish` flow.
 
 ### Sharing
 
@@ -44,7 +46,7 @@ Everything is declared in [`alchemy.run.ts`](./alchemy.run.ts):
 - `Cloudflare.Website.Vite`: serves the Vite-built client as static assets and runs [`worker/index.ts`](./worker/index.ts) for `/api/*`.
 - `Cloudflare.R2.Bucket("Drawings")`: stores the drawing cutouts.
 - `Cloudflare.DurableObject("World")`: [`worker/world.ts`](./worker/world.ts) holds each world's creations and live presence.
-- `Cloudflare.Workers.AI()`: names and classifies drawings.
+- `Cloudflare.Workers.AI()`: looks at photos, lifts drawings off the paper and names them.
 
 ## Run it
 
@@ -53,9 +55,9 @@ pnpm install
 pnpm dev            # alchemy dev → http://localhost:1337
 ```
 
-Local dev runs workerd, the Durable Object and R2 on your machine. Workers AI always runs on Cloudflare, so until you connect a Cloudflare account, drawings get friendly default names instead of AI-chosen ones.
+Local dev runs workerd, the Durable Object and R2 on your machine. Workers AI always runs on Cloudflare, so until you connect a Cloudflare account, drawings are cut straight out of the photo and get friendly default names.
 
-Phones only allow camera access over HTTPS, so test on a phone with the deployed URL, or use **Choose a photo**.
+Phones only allow camera access over HTTPS, so test on a phone with the deployed URL, or use **Pick photo**.
 
 ## Rendering (Filament)
 

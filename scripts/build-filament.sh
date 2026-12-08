@@ -58,11 +58,13 @@ build_target() { # <web|ios|android>
   mkdir -p "$out"
   [ "$target" = web ] && cp "$TOOLS/web/filament.js" "$TOOLS/web/filament.wasm" "$out/"
 
+  local pids=()
   compile() { # <source.mat> <output name> [extra matc args...]
     local src="$1" name="$2"
     shift 2
     echo "  [$target] matc $(basename "$src") -> $name.filamat"
-    "$MATC" "${api[@]}" -p mobile "$@" -o "$out/$name.filamat" "$src"
+    "$MATC" "${api[@]}" -p mobile -S "$@" -o "$out/$name.filamat" "$src" &
+    pids+=($!)
   }
 
   compile "$SRC/sv_clay.mat" sv_clay
@@ -76,6 +78,7 @@ build_target() { # <web|ios|android>
   compile "$SRC/sv_post_bloom.mat" sv_post_bloom
   compile "$SRC/sv_post_final.mat" sv_post_final
   compile "$SRC/sv_post_fxaa.mat" sv_post_fxaa
+  for pid in "${pids[@]}"; do wait "$pid"; done
   echo "Done -> $out"
 }
 

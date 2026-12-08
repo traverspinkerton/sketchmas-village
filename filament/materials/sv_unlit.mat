@@ -16,20 +16,32 @@ material {
         { type : float, name : outlineMode },
         { type : float, name : useFog },
         { type : float3, name : fogColor }
-    ]
+    ],
+    variables : [
+        viewDepth
+    ],
+    variantFilter : [ shadowReceiver, skinning, vsm, fog, ssr, stereo, motionVectors ]
 }
 
 vertex {
     void materialVertex(inout MaterialVertexInputs material) {
-        if (int(materialParams.outlineMode + 0.5) == 1) {
+        int om = int(materialParams.outlineMode + 0.5);
+        float depth = 0.0;
+        if (om == 1) {
             vec3 n = normalize(getCustom2().xyz) * 0.017;
             material.worldPosition.xyz += mulMat3x3Float3(getWorldFromModelMatrix(), n).xyz;
-        } else if (int(materialParams.outlineMode + 0.5) == 2) {
+            if (materialParams.useFog > 0.5) {
+                depth = -mulMat4x4Float3(getViewFromWorldMatrix(), material.worldPosition.xyz).z;
+            }
+        } else if (om == 2) {
             vec3 wn = normalize(getWorldFromModelNormalMatrix() * getCustom2().xyz);
-            float depth = -mulMat4x4Float3(getViewFromWorldMatrix(), material.worldPosition.xyz).z;
+            depth = -mulMat4x4Float3(getViewFromWorldMatrix(), material.worldPosition.xyz).z;
             float inkW = clamp(0.026 + 0.0042 * depth, 0.026, 0.11);
             material.worldPosition.xyz += wn * inkW;
+        } else if (materialParams.useFog > 0.5) {
+            depth = -mulMat4x4Float3(getViewFromWorldMatrix(), material.worldPosition.xyz).z;
         }
+        material.viewDepth = vec4(depth, 0.0, 0.0, 0.0);
     }
 }
 
@@ -42,8 +54,7 @@ fragment {
         }
         if (materialParams.useFog > 0.5) {
             vec4 g2 = getMaterialGlobal2();
-            float viewDepth = -mulMat4x4Float3(getViewFromWorldMatrix(), getWorldPosition()).z;
-            c.rgb = mix(c.rgb, materialParams.fogColor, smoothstep(g2.y, g2.z, viewDepth));
+            c.rgb = mix(c.rgb, materialParams.fogColor, smoothstep(g2.y, g2.z, variable_viewDepth.x));
         }
         material.baseColor = vec4(c.rgb * c.a, c.a);
     }

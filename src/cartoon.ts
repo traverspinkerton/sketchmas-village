@@ -92,7 +92,7 @@ interface SharedCartoonResources {
   wingMats: THREE.MeshToonMaterial[];
 }
 
-function paintGeoPart(
+export function paintGeoPart(
   geo: THREE.BufferGeometry,
   hex: string,
   px = 0,
@@ -102,11 +102,7 @@ function paintGeoPart(
   sy = 1,
   sz = 1,
 ): THREE.BufferGeometry {
-  let g = geo;
-  if (geo.index) {
-    g = geo.toNonIndexed();
-    geo.dispose();
-  }
+  const g = geo;
   const m = new THREE.Matrix4().compose(
     new THREE.Vector3(px, py, pz),
     new THREE.Quaternion(),
@@ -127,7 +123,7 @@ function paintGeoPart(
   return g;
 }
 
-function mergePainted(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
+export function mergePainted(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
   const merged = mergeGeometries(parts, false)!;
   for (const p of parts) p.dispose();
   merged.computeBoundingSphere();
@@ -221,7 +217,7 @@ function makeBodyOutlineMaterial(): THREE.MeshBasicMaterial {
   return mat;
 }
 
-function getShared(): SharedCartoonResources {
+export function getShared(): SharedCartoonResources {
   if (shared) return shared;
   const toonGradient = makeSoftToonGradient();
   const outlineMat = makeOutlineMaterial();
@@ -412,7 +408,7 @@ export function createCartoonBodyMaterial(tex: THREE.Texture): THREE.MeshToonMat
 
 export interface EyeUnit {
   group: THREE.Group;
-  pupilPivot: THREE.Group;
+  pupilPivot: THREE.Object3D;
   /** Eye anchor in normalized rig coordinates (for look-at calculations). */
   anchor: THREE.Vector3;
   outward: THREE.Vector3;
@@ -474,11 +470,13 @@ export interface CartoonRig {
   nextBlinkAt: number;
   blinkT: number;
   doubleBlink: boolean;
+  wasBlinking: boolean;
+  feetAtRest: boolean;
   lookX: number;
   lookY: number;
 }
 
-function makeEyeUnit(
+export function makeEyeUnit(
   res: SharedCartoonResources,
   pos: THREE.Vector3,
   rotY: number,
@@ -491,15 +489,13 @@ function makeEyeUnit(
   group.scale.setScalar(radius);
 
   const base = new THREE.Mesh(res.eyeBaseGeo, res.vertexBasicMat);
-  const pupilPivot = new THREE.Group();
   const pupil = new THREE.Mesh(res.eyePupilGeo, res.vertexBasicMat);
-  pupilPivot.add(pupil);
-  group.add(base, pupilPivot);
+  group.add(base, pupil);
 
   const c = Math.cos(rotY), s = Math.sin(rotY);
   return {
     group,
-    pupilPivot,
+    pupilPivot: pupil,
     anchor: new THREE.Vector3(pos.x, pos.y + bodyLift, pos.z),
     outward: new THREE.Vector3(s, 0, c),
     right: new THREE.Vector3(c, 0, -s),
@@ -778,6 +774,8 @@ export function buildCartoonRig(
     nextBlinkAt: performance.now() + 1800 + Math.random() * 3500,
     blinkT: 0,
     doubleBlink: false,
+    wasBlinking: false,
+    feetAtRest: true,
     lookX: 0,
     lookY: 0,
   };
@@ -828,7 +826,6 @@ export function setCartoonFullDetail(crig: CartoonRig) {
 // ---------------------------------------------------------------------------
 // Per-frame cartoon animation (zero heap allocations)
 
-const _invMat = new THREE.Matrix4();
 const _localPlayer = new THREE.Vector3();
 const _toPlayer = new THREE.Vector3();
 
@@ -845,6 +842,11 @@ export function animateCartoonRig(
   distToPlayerSq: number,
   creatureSize: number,
   wheelSpeed: number,
+  rootX = 0,
+  rootY = 0,
+  rootZ = 0,
+  rootYaw = 0,
+  pivotY = 0,
 ) {
   // 1. Blinking + pupil tracking toward nearby player (skipped when eyes are LOD-hidden).
   if (crig.faceVisible && crig.eyes.length > 0) {
@@ -860,15 +862,23 @@ export function animateCartoonRig(
       crig.nextBlinkAt = now + 2400 + Math.random() * 3800;
     }
 
-    const blinkClose = crig.blinkT > 0 ? Math.sin(crig.blinkT * Math.PI) : 0;
+    const blinking = crig.blinkT > 0;
+    const updateBlinkScale = blinking || crig.wasBlinking;
+    crig.wasBlinking = blinking;
+    const blinkClose = blinking ? Math.sin(crig.blinkT * Math.PI) : 0;
     const eyeScaleY = 1 - blinkClose * 0.92;
 
-    // Transform player eye-level into creature rig local space when nearby (11m -> 121 sq).
+    // Transform player eye-level into creature rig local space when nearby (11m -> 121 sq)
+    // using analytical inverse of root translation + yaw + rig scale (avoids updateWorldMatrix + Matrix4.invert).
     let trackActive = false;
     if (distToPlayerSq < 121) {
-      crig.rig.updateWorldMatrix(true, false);
-      _invMat.copy(crig.rig.matrixWorld).invert();
-      _localPlayer.set(playerWorldPos.x, playerWorldPos.y + 1.15, playerWorldPos.z).applyMatrix4(_invMat);
+      const invS = 1 / Math.max(0.01, creatureSize);
+      const dx = playerWorldPos.x - rootX;
+      const dy = playerWorldPos.y + 1.15 - (rootY + pivotY);
+      const dz = playerWorldPos.z - rootZ;
+      const cosY = Math.cos(rootYaw);
+      const sinY = Math.sin(rootYaw);
+      _localPlayer.set((dx * cosY - dz * sinY) * invS, dy * invS, (dx * sinY + dz * cosY) * invS);
       trackActive = true;
     }
 
@@ -878,8 +888,10 @@ export function animateCartoonRig(
     const idleY = Math.sin(t * 0.45 + phase * 1.7) * 0.05;
 
     for (const eye of crig.eyes) {
-      const r = eye.group.scale.x;
-      eye.group.scale.set(r, r * eyeScaleY, r);
+      if (updateBlinkScale) {
+        const r = eye.group.scale.x;
+        eye.group.scale.y = r * eyeScaleY;
+      }
 
       let targetX = idleX;
       let targetY = idleY;
@@ -907,15 +919,18 @@ export function animateCartoonRig(
 
   // 2. Little nub feet walk/hop animation.
   if (crig.feet.length > 0) {
-    const walkCycle = t * 9.5 + phase;
-    for (const f of crig.feet) {
-      if (hopping) {
-        // Tuck feet gently downward/back during airborne arc.
-        const air = Math.sin(hopFrac * Math.PI);
+    if (hopping) {
+      crig.feetAtRest = false;
+      const air = Math.sin(hopFrac * Math.PI);
+      for (const f of crig.feet) {
         f.group.position.set(f.baseX, f.baseY - air * 0.025, f.baseZ);
         if (f.strideAxis === "z") f.group.rotation.set(air * 0.35, 0, 0);
         else f.group.rotation.set(0, 0, -air * 0.35);
-      } else if (moving > 0.01) {
+      }
+    } else if (moving > 0.01) {
+      crig.feetAtRest = false;
+      const walkCycle = t * 9.5 + phase;
+      for (const f of crig.feet) {
         const s = Math.sin(walkCycle + f.phaseOffset);
         const lift = Math.max(0, Math.cos(walkCycle + f.phaseOffset)) * 0.055 * moving;
         const stride = s * 0.085 * moving * f.strideSign;
@@ -926,7 +941,10 @@ export function animateCartoonRig(
           f.group.position.set(f.baseX + stride, f.baseY + lift, f.baseZ);
           f.group.rotation.set(0, 0, s * 0.32 * moving * f.strideSign);
         }
-      } else {
+      }
+    } else if (!crig.feetAtRest) {
+      crig.feetAtRest = true;
+      for (const f of crig.feet) {
         f.group.position.set(f.baseX, f.baseY, f.baseZ);
         f.group.rotation.set(0, 0, 0);
       }

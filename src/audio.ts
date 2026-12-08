@@ -16,9 +16,15 @@ function ac(): AudioContext {
       document.addEventListener("visibilitychange", () => {
         if (!ctx) return;
         if (document.hidden) {
+          if (musicTimer !== null) {
+            clearInterval(musicTimer);
+            musicTimer = null;
+          }
           if (ctx.state === "running") void ctx.suspend();
-        } else if (musicTimer !== null && ctx.state === "suspended") {
-          void ctx.resume();
+        } else if (musicSchedule) {
+          if (ctx.state === "suspended") void ctx.resume();
+          musicSchedule();
+          if (musicTimer === null) musicTimer = window.setInterval(musicSchedule, 400);
         }
       });
     }
@@ -126,6 +132,7 @@ const TUNES: Record<string, Array<[number, number]>> = {
 };
 
 let musicTimer: number | null = null;
+let musicSchedule: (() => void) | null = null;
 
 export function startMusic(tune: string) {
   stopMusic();
@@ -145,11 +152,15 @@ export function startMusic(tune: string) {
       if (i % notes.length === 0) next += beat * 4;
     }
   };
-  schedule();
-  musicTimer = window.setInterval(schedule, 400);
+  musicSchedule = schedule;
+  if (!document.hidden) {
+    schedule();
+    musicTimer = window.setInterval(schedule, 400);
+  }
 }
 
 export function stopMusic() {
+  musicSchedule = null;
   if (musicTimer !== null) clearInterval(musicTimer);
   musicTimer = null;
 }
@@ -235,6 +246,40 @@ export function cheer() {
     src.connect(hp).connect(g).connect(master!);
     src.onended = () => g.disconnect();
     src.start(now + 0.2);
+  } catch {}
+}
+
+/** Happy little made-up language: big creatures rumble, tiny ones squeak. */
+export function babble(size: number, seed: number) {
+  if (document.hidden) return;
+  try {
+    const a = ac();
+    const base = Math.max(150, Math.min(620, 560 / Math.pow(Math.max(0.6, size), 0.75))) * (0.9 + (seed % 1) * 0.25);
+    let at = a.currentTime + 0.05;
+    const syllables = 4 + Math.floor((seed * 7) % 3);
+    for (let i = 0; i < syllables; i++) {
+      const len = 0.085 + ((seed * (i + 3) * 1.7) % 1) * 0.07;
+      const pitch = base * (1 + (((seed * (i + 1) * 3.1) % 1) - 0.45) * 0.5) * (i === syllables - 1 ? 1.2 : 1);
+      const o = a.createOscillator();
+      const mouth = a.createBiquadFilter();
+      const g = a.createGain();
+      o.type = "sawtooth";
+      o.frequency.setValueAtTime(pitch, at);
+      o.frequency.linearRampToValueAtTime(pitch * 1.12, at + len);
+      mouth.type = "bandpass";
+      mouth.Q.value = 2.2;
+      mouth.frequency.setValueAtTime(pitch * 2, at);
+      mouth.frequency.linearRampToValueAtTime(pitch * 3.6, at + len * 0.5);
+      mouth.frequency.linearRampToValueAtTime(pitch * 1.8, at + len);
+      g.gain.setValueAtTime(0.0001, at);
+      g.gain.linearRampToValueAtTime(0.11, at + len * 0.25);
+      g.gain.exponentialRampToValueAtTime(0.001, at + len);
+      o.connect(mouth).connect(g).connect(master!);
+      o.onended = () => g.disconnect();
+      o.start(at);
+      o.stop(at + len + 0.02);
+      at += len + 0.035;
+    }
   } catch {}
 }
 

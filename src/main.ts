@@ -5,6 +5,7 @@ import { resolveTheme } from "./theme.ts";
 import { buildWorld, groundHeight, POND, WORLD_RADIUS } from "./world.ts";
 import { createStyleController } from "./graphics.ts";
 import { createFilamentGraphics } from "./filament/bridge.ts";
+import { loadFilament } from "./filament/loader.ts";
 import { Controls, makeCharacter, Player, waddle, angleLerp, raycastGround, type CharacterModel } from "./player.ts";
 import {
   CHARACTERS,
@@ -16,7 +17,9 @@ import {
   SCARF_SWATCHES,
 } from "./characters.ts";
 import { Creatures, loadImage } from "./creatures.ts";
-import { Capture } from "./capture.ts";
+import type { Capture } from "./capture.ts";
+import type { Newcomer } from "./magic.ts";
+import { allocateSpawnSpots } from "./spawn.ts";
 import {
   AuthError,
   clearWorldToken,
@@ -26,9 +29,8 @@ import {
   listCreations,
   Live,
   uploadCreation,
-  polishDrawing,
 } from "./net.ts";
-import { boing, pop, sparkle, startMusic, stopMusic, tap } from "./audio.ts";
+import { babble, boing, pop, sparkle, startMusic, stopMusic, tap } from "./audio.ts";
 import {
   DEFAULT_CHARACTER_ID,
   DEFAULT_THEME_SETTINGS,
@@ -49,13 +51,11 @@ import {
   setupUnlockModal,
   wirePasswordToggles,
 } from "./village-ui.ts";
-import { cutoutFromPolished, encodeCutoutBlobs, type Cutout } from "./cutout.ts";
-import { allocateSpawnSpots } from "./batch.ts";
-import type { Details } from "./capture.ts";
 import { Sharing } from "./share.ts"; // [share]
 import { prettyVillageName } from "./shareTypes.ts"; // [share]
 // [kids]
 import "./kids.css";
+import "./magic.css";
 import "./mobile.css"; // [mobile] after kids.css so the responsive fixes win
 import "./polish.css"; // last: app-wide finishing layer (motion, type, emoji spacing)
 import { installEmojiSpacing } from "./emoji-spacing.ts";
@@ -131,8 +131,15 @@ function createSceneBase(theme: ReturnType<typeof resolveTheme>) {
     },
   };
 
+  let lastResizeW = -1;
+  let lastResizeH = -1;
+  let lastResizeDpr = -1;
   function resize() {
     const w = window.innerWidth, h = window.innerHeight;
+    if (w === lastResizeW && h === lastResizeH && pixelRatio === lastResizeDpr) return;
+    lastResizeW = w;
+    lastResizeH = h;
+    lastResizeDpr = pixelRatio;
     canvas.width = Math.max(1, Math.floor(w * pixelRatio));
     canvas.height = Math.max(1, Math.floor(h * pixelRatio));
     graphics.resize(w, h, pixelRatio);
@@ -299,6 +306,8 @@ function bootHome() {
 
 /** Active village route (/w/<code>). */
 async function bootVillage(world: string) {
+  // Start downloading Filament JS/WASM + .filamat materials immediately in parallel with getWorldInfo().
+  void loadFilament().catch(() => {});
   wirePasswordToggles();
   try {
     localStorage.setItem("world", world);
@@ -362,10 +371,18 @@ async function bootVillage(world: string) {
   const friendFinder = new FriendFinder((id) => visitCreation(id));
   function syncFriendFinder(preferId?: string) {
     const token = getWorldToken(world);
-    const chosen =
+    let chosen =
       (preferId ? creationsById.get(preferId) : undefined) ??
-      (friendFinder.targetId ? creationsById.get(friendFinder.targetId) : undefined) ??
-      [...creationsById.values()].sort((a, b) => b.createdAt - a.createdAt)[0];
+      (friendFinder.targetId ? creationsById.get(friendFinder.targetId) : undefined);
+    if (!chosen) {
+      let newestAt = -Infinity;
+      for (const c of creationsById.values()) {
+        if (c.createdAt > newestAt) {
+          newestAt = c.createdAt;
+          chosen = c;
+        }
+      }
+    }
     friendFinder.setTarget(chosen ? { id: chosen.id, name: chosen.name, imgSrc: imageUrl(world, chosen.id, token) } : null);
   }
   // [/kids]
@@ -377,104 +394,116 @@ async function bootVillage(world: string) {
     scene,
     world,
     env.colliders,
-    () => {
-      // [kids] Friendly chime when the penguin walks up to a friend
-      pop();
+    (c) => {
+      // [kids] Friendly chime when the penguin walks up to a friend; living drawings chatter back
+      if (c.rig && (c.behavior !== "still" || c.rig.mouth)) babble(c.size, ((c.createdAt / 7919) % 1) + 0.13);
+      else pop();
     },
     quality.tier,
   );
   quality.onChange((tier) => creatures.setQualityTier(tier)); // [mobile]
 
   const creationsById = new Map<string, Creation>();
-  function addCreation(c: Creation, celebrate: boolean, image?: HTMLCanvasElement) {
+  let friendsDirty = true;
+  function addCreation(c: Creation, celebrate: boolean, own?: { image: HTMLCanvasElement; paper: HTMLCanvasElement }, deferUi = false) {
     if (creationsById.has(c.id)) return;
     creationsById.set(c.id, c);
-    void creatures.add(c, { celebrate, image, faceToward: celebrate ? player.pos : undefined });
+    void creatures.add(c, { celebrate, image: own?.image, paper: own?.paper, faceToward: celebrate ? player.pos : undefined });
     if (celebrate) {
-      sparkle();
-      celebration.trigger(c.name, { artist: c.artist }); // [kids]
+      // Your own drawing climbs out of its paper first (see Creatures.startArrival).
+      window.setTimeout(() => {
+        sparkle();
+        celebration.trigger(c.name, { artist: c.artist }); // [kids]
+      }, own ? 1450 : 0);
     }
-    syncFriendFinder(celebrate ? c.id : undefined); // [kids]
-    renderFriends();
+    if (!deferUi) {
+      syncFriendFinder(celebrate ? c.id : undefined); // [kids]
+      markFriendsDirty();
+    }
   }
   function removeCreation(id: string) {
     creationsById.delete(id);
     creatures.remove(id);
     syncFriendFinder(); // [kids]
-    renderFriends();
+    markFriendsDirty();
   }
 
-  /** Clear spawn spot(s) in front of you; batches fan out in an arc. */
-  function spawnSpots(count = 1): Array<{ x: number; z: number }> {
-    return allocateSpawnSpots(
-      { playerX: player.pos.x, playerZ: player.pos.z, yaw: controls.yaw, worldRadius: WORLD_RADIUS, pond: POND, colliders: env.colliders },
-      count,
-    );
-  }
+  // ---------------------------------------------------------------------------
+  // New drawings
 
-  /**
-   * Has the server's image model redraw the drawing as a cleaner, completed
-   * character, then cuts it out. Any failure (slow model, odd result) falls
-   * back to the child's original cutout by returning null.
-   */
-  async function magicPolish(cut: Cutout, hint: string): Promise<Cutout | null> {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 30_000);
+  /** Uploads in flight, so the village's own "new drawing" message doesn't beat the big entrance. */
+  let saving: Promise<unknown> = Promise.resolve();
+  const ownIds = new Set<string>();
+  /** Newcomers take turns: everyone gets their moment. */
+  let entrance: Promise<unknown> = Promise.resolve();
+  const ENTRANCE_MS = 3600;
+
+  /** Saves a finished drawing, then lets it step out of its paper in front of you. */
+  async function welcome(n: Newcomer): Promise<void> {
+    const { encodeCutoutBlobs } = await import("./cutout.ts");
+    const { image, preview } = await encodeCutoutBlobs(n.cutout, MAX_IMAGE_BYTES);
+    const turn = entrance;
+    let done: () => void = () => {};
+    entrance = new Promise<void>((r) => (done = r));
+    await turn;
     try {
-      const preview = await new Promise<Blob>((res, rej) =>
-        cut.preview.toBlob((b) => (b ? res(b) : rej(new Error("encode failed"))), "image/jpeg", 0.9),
-      );
-      const result = await polishDrawing(world, { preview, hint, holiday: theme.holiday, aspect: cut.aspect }, { signal: ctrl.signal });
-      if (!result.image) return null;
-      const polished = cutoutFromPolished(await loadImage(result.image));
-      return polished;
+      // Friends from the same page pop up next to the star, without stealing the show.
+      const beside = n.friend && player.showcase ? player.showcase.target : null;
+      const spot = allocateSpawnSpots(
+        { playerX: beside?.x ?? player.pos.x, playerZ: beside?.z ?? player.pos.z, yaw: beside ? controls.yaw - Math.PI / 2 : controls.yaw, reach: beside ? 0.45 : 1, worldRadius: WORLD_RADIUS, pond: POND, colliders: [...env.colliders, ...creatures.footprints()] },
+        1,
+      )[0]!;
+      const upload = uploadCreation(world, {
+        image, preview, hint: "", artist: n.artist, holiday: theme.holiday, x: spot.x, z: spot.z,
+        aspect: n.cutout.aspect, identity: n.identity, rig: n.rig,
+      });
+      saving = Promise.allSettled([saving, upload.then((c) => ownIds.add(c.id))]);
+      const creation = await upload;
+      captureInstance?.reveal();
+      addCreation(creation, true, { image: n.cutout.canvas, paper: n.paper });
+      if (beside && player.showcase) {
+        player.showcase.until = performance.now() + 5000;
+      } else {
+        // Turn to look at the newcomer.
+        const toward = Math.atan2(creation.x - player.pos.x, creation.z - player.pos.z);
+        player.heading = toward;
+        controls.yaw = toward + Math.PI + 0.55; // over the shoulder, so you see both of you
+        controls.pitch = 0.16;
+        player.showcase = {
+          target: new THREE.Vector3(creation.x, groundHeight(creation.x, creation.z), creation.z),
+          height: creation.size,
+          until: performance.now() + 7000,
+        };
+      }
+      window.setTimeout(done, beside ? 1800 : ENTRANCE_MS);
     } catch (err) {
-      console.warn("Magic polish skipped", err);
-      return null;
-    } finally {
-      clearTimeout(timer);
+      done();
+      throw err;
     }
   }
 
-  async function submitDrawing(
-    cut: Cutout,
-    details: Details,
-    options?: { spot?: { x: number; z: number }; quiet?: boolean },
-  ): Promise<Creation> {
-    const spot = options?.spot ?? spawnSpots(1)[0]!;
-    const hint = details.hint;
-    if (details.polish) {
-      // The namer then looks at the polished picture, which is also what comes to life.
-      cut = (await magicPolish(cut, hint)) ?? cut;
-    }
-    const { image, preview } = await encodeCutoutBlobs(cut, MAX_IMAGE_BYTES);
-    const creation = await uploadCreation(world, { image, preview, hint, artist: details.artist, holiday: theme.holiday, x: spot.x, z: spot.z, aspect: cut.aspect, eyes: details.googlyEyes ? "auto" : "off" });
-    addCreation(creation, true, cut.canvas);
-    if (!options?.quiet) {
-      // Turn to look at the newcomer.
-      const toward = Math.atan2(creation.x - player.pos.x, creation.z - player.pos.z);
-      player.heading = toward;
-      controls.yaw = toward + Math.PI + 0.75; // over the shoulder, so you see both of you
-      controls.pitch = 0.22;
-      player.showcase = { target: new THREE.Vector3(creation.x, groundHeight(creation.x, creation.z), creation.z), height: creation.size, until: performance.now() + 4500 };
-      // [kids] celebration.trigger() already shows the joyful "Yay! Meet <name>!" banner (avoid overlapping toast).
-      void article;
-    }
-    return creation;
+  // The camera, cutout and magic code is only downloaded when someone taps Draw!
+  let capturePromise: Promise<Capture> | null = null;
+  let captureInstance: Capture | null = null;
+  function ensureCapture(): Promise<Capture> {
+    capturePromise ??= Promise.all([import("./capture.ts"), import("./magic.ts")]).then(([{ Capture }, { MagicQueue }]) => {
+      const queue = new MagicQueue(world, () => theme.holiday, () => captureInstance?.refresh(), welcome);
+      captureInstance = new Capture(queue, (html, ms) => toast(html, ms));
+      enhanceMobileCamera(captureInstance); // [mobile]
+      return captureInstance;
+    });
+    return capturePromise;
   }
 
-  const capture = new Capture({
-    onSubmit: submitDrawing,
-    polish: magicPolish,
-    allocateSpots: (count) => spawnSpots(count),
-    getWorldCount: () => creationsById.size,
-    onToast: (html, ms) => toast(html, ms),
-  });
-  enhanceMobileCamera(capture); // [mobile]
+  // Ready in the background, so dropping a photo onto the page works right away.
+  window.setTimeout(() => void ensureCapture(), 5000);
+
+  const isCaptureOpen = () => Boolean(captureInstance?.isOpen);
+
   $("add").onclick = () => {
     pop();
     closePanels();
-    capture.open();
+    void ensureCapture().then((capture) => capture.open());
   };
 
   // ---------------------------------------------------------------------------
@@ -545,11 +574,14 @@ async function bootVillage(world: string) {
             sendPosition(performance.now(), true);
             break;
           case "creation":
-            addCreation(m.creation, true);
-            if (!capture.isOpen) {
-              const from = m.creation.artist ? `, drawn by <b>${esc(m.creation.artist)}</b>` : "";
-              toast(`<b>${esc(m.creation.name)}</b> just arrived${from}!`);
-            }
+            void saving.then(() => {
+              if (ownIds.has(m.creation.id) || creationsById.has(m.creation.id)) return;
+              addCreation(m.creation, true);
+              if (!isCaptureOpen()) {
+                const from = m.creation.artist ? `, drawn by <b>${esc(m.creation.artist)}</b>` : "";
+                toast(`<b>${esc(m.creation.name)}</b> just arrived${from}!`);
+              }
+            });
             break;
           case "removed":
             removeCreation(m.id);
@@ -600,7 +632,9 @@ async function bootVillage(world: string) {
   async function loadCreations(): Promise<boolean> {
     try {
       const list = await listCreations(world);
-      list.forEach((c) => addCreation(c, false));
+      for (let i = 0; i < list.length; i++) addCreation(list[i]!, false, undefined, true);
+      syncFriendFinder();
+      markFriendsDirty();
       return true;
     } catch (err) {
       if (err instanceof AuthError) {
@@ -643,7 +677,13 @@ async function bootVillage(world: string) {
       player.character !== lastSent.character ||
       player.scarf !== lastSent.color;
     if (!changed) return;
-    lastSent = { x: player.pos.x, z: player.pos.z, ry: player.heading, moving, character: player.character, color: player.scarf, at: now };
+    lastSent.x = player.pos.x;
+    lastSent.z = player.pos.z;
+    lastSent.ry = player.heading;
+    lastSent.moving = moving;
+    lastSent.character = player.character;
+    lastSent.color = player.scarf;
+    lastSent.at = now;
     live.send({
       t: "move",
       x: +player.pos.x.toFixed(2),
@@ -725,7 +765,7 @@ async function bootVillage(world: string) {
   document.querySelectorAll<HTMLElement>("[data-close]").forEach((b) => (b.onclick = () => { tap(); togglePanel(b.dataset.close!, false); }));
   // Escape or a tap on the village closes whichever panel is open (sheets and the gate handle their own Escape).
   window.addEventListener("keydown", (e) => {
-    if (e.key !== "Escape" || capture.isOpen || gate.isOpen) return;
+    if (e.key !== "Escape" || isCaptureOpen() || gate.isOpen) return;
     if (closePanels()) tap();
   });
   canvas.addEventListener("pointerdown", () => {
@@ -847,6 +887,7 @@ async function bootVillage(world: string) {
 
   $("btn-friends").onclick = () => {
     tap();
+    if (friendsDirty && !$("friends").classList.contains("open")) renderFriends();
     togglePanel("friends");
   };
   $("btn-invite").onclick = () => {
@@ -918,7 +959,7 @@ async function bootVillage(world: string) {
     isLocked: () => worldInfo.locked,
     palette: { skyTop: theme.sky.top, skyBottom: theme.sky.horizon, ground: theme.ground },
     creations: () => [...creationsById.values()],
-    liveModel: (id) => creatures.get(id)?.pivot ?? null,
+    liveModel: (id) => creatures.getFullDetail(id)?.pivot ?? null,
     snapshot: () => graphics.capture(),
     imageSrc: (id) => imageUrl(world, id), // the key provider (net.ts) adds ?key= for locked villages
     fetch: async (input, init) => {
@@ -980,7 +1021,16 @@ async function bootVillage(world: string) {
     toast(`🧭 Saying hello to <b>${esc(c.name)}</b>!`);
   }
 
+  function markFriendsDirty() {
+    friendsDirty = true;
+    const count = creationsById.size;
+    $("count").textContent = String(count);
+    $("friends-empty").hidden = count > 0;
+    if ($("friends").classList.contains("open")) renderFriends();
+  }
+
   function renderFriends() {
+    friendsDirty = false;
     const list = $("friends-list");
     const items = [...creationsById.values()].sort((a, b) => b.createdAt - a.createdAt);
     $("count").textContent = String(items.length);
@@ -994,7 +1044,7 @@ async function bootVillage(world: string) {
         mainBtn.type = "button";
         mainBtn.className = "friend-main-btn";
         mainBtn.setAttribute("aria-label", `Take me to ${c.name}`);
-        mainBtn.innerHTML = `<span class="friend-thumb-wrap"><img alt="" src="${imageUrl(world, c.id, token)}"></span><span class="who"><b>${esc(c.name)}</b><small>${esc(c.kind)}${c.artist ? ` · by ${esc(c.artist)}` : ""}</small></span><span class="friend-go-pill">🧭 Go see!</span>`;
+        mainBtn.innerHTML = `<span class="friend-thumb-wrap"><img alt="" loading="lazy" decoding="async" src="${imageUrl(world, c.id, token)}"></span><span class="who"><b>${esc(c.name)}</b><small>${esc(c.kind)}${c.artist ? ` · by ${esc(c.artist)}` : ""}</small></span><span class="friend-go-pill">🧭 Go see!</span>`;
         mainBtn.onclick = () => {
           tap();
           visitCreation(c.id);
@@ -1106,9 +1156,9 @@ async function bootVillage(world: string) {
   const settingsEl = $("settings");
   runLoop(
     (dt, t, now) => {
-      const blocked = capture.isOpen || !welcomeEl.classList.contains("gone") || settingsEl.classList.contains("open") || sharing.landingOpen || gate.isOpen; // [kids]
+      const blocked = isCaptureOpen() || !welcomeEl.classList.contains("gone") || settingsEl.classList.contains("open") || sharing.landingOpen || gate.isOpen; // [kids]
       if (!blocked) {
-        player.update(dt, t, controls, env.colliders, camera, true);
+        player.update(dt, t, controls, env.colliders, camera, true, now);
         if (!hintGone && player.speed > 1) {
           hintGone = true;
           setTimeout(() => hint.classList.add("gone"), 2500);
@@ -1116,7 +1166,7 @@ async function bootVillage(world: string) {
       } else {
         // Gentle orbit behind overlays.
         controls.yaw += dt * 0.08;
-        player.update(dt, t, controls, env.colliders, camera, false);
+        player.update(dt, t, controls, env.colliders, camera, false, now);
       }
       // [kids] Penguin wave/dance overlay & Find-your-friends arrow update
       dance.apply(player.penguin, t, dt);
@@ -1127,22 +1177,24 @@ async function bootVillage(world: string) {
         friendFinder.update(player.pos, controls.yaw, targetPos);
       }
       // [/kids]
-      for (const v of visitors.values()) {
+      if (visitors.size > 0) {
         const k = 1 - Math.exp(-dt * 8);
-        const tx = v.target.x, tz = v.target.z;
-        v.pos.x += (tx - v.pos.x) * k;
-        v.pos.z += (tz - v.pos.z) * k;
-        v.pos.y = groundHeight(v.pos.x, v.pos.z);
-        v.heading = angleLerp(v.heading, v.target.ry, k);
-        v.penguin.root.position.copy(v.pos);
-        v.penguin.root.rotation.y = v.heading;
-        waddle(v.penguin, t, v.target.moving ? 1 : 0, false);
+        for (const v of visitors.values()) {
+          const tx = v.target.x, tz = v.target.z;
+          v.pos.x += (tx - v.pos.x) * k;
+          v.pos.z += (tz - v.pos.z) * k;
+          v.pos.y = groundHeight(v.pos.x, v.pos.z);
+          v.heading = angleLerp(v.heading, v.target.ry, k);
+          v.penguin.root.position.copy(v.pos);
+          v.penguin.root.rotation.y = v.heading;
+          waddle(v.penguin, t, v.target.moving ? 1 : 0, false);
+        }
       }
-      creatures.update(dt, t, player.pos, camera);
+      creatures.update(dt, t, player.pos, camera, now, player.showcase?.target ?? player.pos);
       env.update(t, dt, player.pos);
       sendPosition(now);
     },
-    () => creatures.list.size > 0,
+    () => creatures.visibleLabelCount > 0,
   );
 
   // Debug/automation hook.
@@ -1155,7 +1207,9 @@ async function bootVillage(world: string) {
     creatures,
     player,
     controls,
-    capture,
+    get capture() {
+      return captureInstance;
+    },
     camera,
     graphics,
     scene,

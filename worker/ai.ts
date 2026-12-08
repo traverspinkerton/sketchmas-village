@@ -15,9 +15,9 @@ export interface Identity {
 const VISION_MODEL = "@cf/meta/llama-4-scout-17b-16e-instruct";
 const CAPTION_MODEL = "@cf/llava-hf/llava-1.5-7b-hf";
 
-const SIZES: Record<string, number> = { tiny: 0.9, small: 1.3, medium: 1.8, large: 2.6, huge: 3.4 };
+export const SIZES: Record<string, number> = { tiny: 0.9, small: 1.3, medium: 1.8, large: 2.6, huge: 3.4 };
 
-const FESTIVE_NAMES = [
+export const FESTIVE_NAMES = [
   "Jingles", "Sprinkles", "Tinsel", "Pudding", "Snowdrop", "Cocoa", "Gumdrop", "Twinkle",
   "Nutmeg", "Holly", "Pepper", "Mistletoe", "Clementine", "Biscuit", "Marshmallow", "Pip",
 ];
@@ -42,14 +42,14 @@ export function guessBehavior(text: string): Behavior {
   return "walker";
 }
 
-const pick = <T,>(xs: readonly T[]) => xs[Math.floor(Math.random() * xs.length)]!;
+export const pick = <T,>(xs: readonly T[]) => xs[Math.floor(Math.random() * xs.length)]!;
 
-function clean(s: unknown, max: number): string {
+export function clean(s: unknown, max: number): string {
   if (typeof s !== "string") return "";
   return s.replace(/[\u0000-\u001f<>]/g, "").replace(/\s+/g, " ").trim().slice(0, max);
 }
 
-const greetingFor = (artist: string) =>
+export const greetingFor = (artist: string) =>
   artist && Math.random() < 0.7
     ? pick([`Thank you for drawing me, ${artist}!`, `Hi ${artist}! I love my new home!`, `${artist} made me! Isn't that magical?`])
     : pick(GREETINGS);
@@ -83,7 +83,7 @@ function normalize(raw: Record<string, unknown>, hint: string, artist: string, s
   return { kind, name, behavior, facing, size, greeting, hasEyes, source };
 }
 
-function parseJsonLoose(text: string): Record<string, unknown> | null {
+export function parseJsonLoose(text: string): Record<string, unknown> | null {
   const match = text.match(/\{[\s\S]*\}/);
   if (!match) return null;
   try {
@@ -93,7 +93,7 @@ function parseJsonLoose(text: string): Record<string, unknown> | null {
   }
 }
 
-function toBase64(bytes: Uint8Array): string {
+export function toBase64(bytes: Uint8Array): string {
   let binary = "";
   for (let i = 0; i < bytes.length; i += 0x8000) {
     binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
@@ -229,14 +229,14 @@ function polishSize(aspect: number): { width: number; height: number } {
 }
 
 /**
- * Returns the polished drawing as JPEG bytes on white, or null if the model
- * failed. Never throws.
+ * Returns the polished drawing as a base64-encoded JPEG string on white, or null
+ * if the model failed. Never throws.
  */
 export async function polishDrawing(
   ai: Ai,
   jpeg: Uint8Array,
   opts: { kind: string; holiday: string; aspect: number; seed?: number },
-): Promise<Uint8Array | null> {
+): Promise<string | null> {
   try {
     const { width, height } = polishSize(opts.aspect);
     const form = new FormData();
@@ -249,11 +249,7 @@ export async function polishDrawing(
     const result = (await ai.run(POLISH_MODEL as keyof AiModels, {
       multipart: { body: req.body, contentType: req.headers.get("content-type") ?? "multipart/form-data" },
     } as never)) as { image?: string };
-    if (!result?.image) return null;
-    const bin = atob(result.image);
-    const out = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-    return out;
+    return result?.image ?? null;
   } catch (err) {
     console.warn("polish model failed", String(err));
     return null;

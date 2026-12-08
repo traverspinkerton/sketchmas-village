@@ -34,8 +34,9 @@ function edt1d(f: Float64Array, n: number, d: Float64Array, v: Int32Array, z: Fl
 
 /** Exact Euclidean distance from each inside pixel to the nearest outside pixel. */
 function distanceTransform(inside: Uint8Array, W: number, H: number): Float32Array {
-  const grid = new Float64Array(W * H);
-  for (let i = 0; i < W * H; i++) grid[i] = inside[i] ? INF : 0;
+  const nPixels = W * H;
+  const grid = new Float64Array(nPixels);
+  for (let i = 0; i < nPixels; i++) grid[i] = inside[i] ? INF : 0;
   const n = Math.max(W, H);
   const f = new Float64Array(n), d = new Float64Array(n), v = new Int32Array(n), z = new Float64Array(n + 1);
   for (let x = 0; x < W; x++) {
@@ -43,13 +44,13 @@ function distanceTransform(inside: Uint8Array, W: number, H: number): Float32Arr
     edt1d(f, H, d, v, z);
     for (let y = 0; y < H; y++) grid[y * W + x] = d[y]!;
   }
+  const out = new Float32Array(nPixels);
   for (let y = 0; y < H; y++) {
-    for (let x = 0; x < W; x++) f[x] = grid[y * W + x]!;
+    const row = y * W;
+    for (let x = 0; x < W; x++) f[x] = grid[row + x]!;
     edt1d(f, W, d, v, z);
-    for (let x = 0; x < W; x++) grid[y * W + x] = d[x]!;
+    for (let x = 0; x < W; x++) out[row + x] = Math.sqrt(d[x]!);
   }
-  const out = new Float32Array(W * H);
-  for (let i = 0; i < W * H; i++) out[i] = Math.sqrt(grid[i]!);
   return out;
 }
 
@@ -151,34 +152,48 @@ export function inflate(
     const cx = Math.floor(W / 2), cy = Math.floor(H / 2);
     for (let dy = -2; dy <= 2; dy++) {
       for (let dx = -2; dx <= 2; dx++) {
-        inside[(cy + dy) * W + (cx + dx)] = 1;
+        const idx = (cy + dy) * W + (cx + dx);
+        if (!inside[idx]) {
+          inside[idx] = 1;
+          insideCount++;
+        }
       }
     }
   }
 
   const dist = distanceTransform(inside, W, H);
   const boundary = new Uint8Array(W * H);
+  const boundaryIdx = new Int32Array(insideCount);
+  const interiorIdx = new Int32Array(insideCount);
+  let bCount = 0;
+  let intCount = 0;
+  let dmax = 1;
   for (let y = 1; y < H - 1; y++) {
+    const row = y * W;
     for (let x = 1; x < W - 1; x++) {
-      const i = y * W + x;
-      if (inside[i] && (!inside[i - 1] || !inside[i + 1] || !inside[i - W] || !inside[i + W])) {
+      const i = row + x;
+      if (!inside[i]) continue;
+      const d1 = dist[i]! - 1;
+      if (d1 > dmax) dmax = d1;
+      if (!inside[i - 1] || !inside[i + 1] || !inside[i - W] || !inside[i + W]) {
         boundary[i] = 1;
+        boundaryIdx[bCount++] = i;
+      } else {
+        interiorIdx[intCount++] = i;
       }
     }
   }
-
-  let dmax = 1;
-  for (let i = 0; i < W * H; i++) if (inside[i]) dmax = Math.max(dmax, dist[i]! - 1);
 
   // Pillowy, chubby plush profile: blends a spherical dome sqrt(2t - t^2)
   // (vertical tangent at the rim so edges feel rounded, not flat-sided) with
   // a gentle power curve so thick areas bulge softly like a stuffed toy.
   const maxDim = Math.max(gw, gh);
   const targetPeak = clamp(puff * dmax, maxDim * 0.085, maxDim * 0.21);
+  const invDmax = 1 / Math.max(1, dmax);
   let height = new Float32Array(W * H);
-  for (let i = 0; i < W * H; i++) {
-    if (!inside[i] || boundary[i]) continue;
-    const t = clamp((dist[i]! - 1) / Math.max(1, dmax), 0, 1);
+  for (let k = 0; k < intCount; k++) {
+    const i = interiorIdx[k]!;
+    const t = clamp((dist[i]! - 1) * invDmax, 0, 1);
     const dome = Math.sqrt(Math.max(0, 2 * t - t * t));
     const soft = Math.pow(t, 0.55);
     const profile = dome * 0.65 + soft * 0.35;
@@ -186,19 +201,15 @@ export function inflate(
   }
 
   // Relax interior heights for a silky-smooth plush cushion surface (outline pinned at 0).
-  // Ping-pong two buffers instead of allocating a new Float32Array each iteration.
-  let heightBufB = new Float32Array(height);
+  // Non-interior cells stay 0 permanently in both ping-pong buffers, so no full-grid copy is needed.
+  let heightBufB = new Float32Array(W * H);
   for (let it = 0; it < 10; it++) {
-    heightBufB.set(height);
-    for (let y = 1; y < H - 1; y++) {
-      for (let x = 1; x < W - 1; x++) {
-        const i = y * W + x;
-        if (!inside[i] || boundary[i]) continue;
-        const avg =
-          (height[i - 1]! + height[i + 1]! + height[i - W]! + height[i + W]!) * 0.2 +
-          (height[i - W - 1]! + height[i - W + 1]! + height[i + W - 1]! + height[i + W + 1]!) * 0.05;
-        heightBufB[i] = height[i]! * 0.35 + avg * 0.65;
-      }
+    for (let k = 0; k < intCount; k++) {
+      const i = interiorIdx[k]!;
+      const avg =
+        (height[i - 1]! + height[i + 1]! + height[i - W]! + height[i + W]!) * 0.2 +
+        (height[i - W - 1]! + height[i - W + 1]! + height[i + W - 1]! + height[i + W + 1]!) * 0.05;
+      heightBufB[i] = height[i]! * 0.35 + avg * 0.65;
     }
     const tmp = height;
     height = heightBufB;
@@ -209,34 +220,36 @@ export function inflate(
   // (smooths jagged steps without shrinking the silhouette).
   const px = new Float32Array(W * H), py = new Float32Array(W * H);
   for (let y = 0; y < H; y++) {
+    const row = y * W;
     for (let x = 0; x < W; x++) {
-      px[y * W + x] = x;
-      py[y * W + x] = y;
+      px[row + x] = x;
+      py[row + x] = y;
     }
   }
-  const nxBuf = new Float32Array(W * H), nyBuf = new Float32Array(W * H);
+  const bxTmp = new Float32Array(bCount);
+  const byTmp = new Float32Array(bCount);
   const smoothBoundary = (weight: number) => {
-    nxBuf.set(px);
-    nyBuf.set(py);
-    for (let y = 1; y < H - 1; y++) {
-      for (let x = 1; x < W - 1; x++) {
-        const i = y * W + x;
-        if (!boundary[i]) continue;
-        let sx = 0, sy = 0, c = 0;
-        for (let dy = -1; dy <= 1; dy++) {
-          for (let dx = -1; dx <= 1; dx++) {
-            const j = i + dy * W + dx;
-            if (boundary[j]) { sx += px[j]!; sy += py[j]!; c++; }
-          }
-        }
-        if (c > 0) {
-          nxBuf[i] = px[i]! + (sx / c - px[i]!) * weight;
-          nyBuf[i] = py[i]! + (sy / c - py[i]!) * weight;
-        }
-      }
+    for (let k = 0; k < bCount; k++) {
+      const i = boundaryIdx[k]!;
+      let sx = 0, sy = 0, c = 0;
+      const r0 = i - W, r2 = i + W;
+      if (boundary[r0 - 1]) { sx += px[r0 - 1]!; sy += py[r0 - 1]!; c++; }
+      if (boundary[r0])     { sx += px[r0]!;     sy += py[r0]!;     c++; }
+      if (boundary[r0 + 1]) { sx += px[r0 + 1]!; sy += py[r0 + 1]!; c++; }
+      if (boundary[i - 1])  { sx += px[i - 1]!;  sy += py[i - 1]!;  c++; }
+      sx += px[i]!; sy += py[i]!; c++; // boundary[i] is always 1
+      if (boundary[i + 1])  { sx += px[i + 1]!;  sy += py[i + 1]!;  c++; }
+      if (boundary[r2 - 1]) { sx += px[r2 - 1]!; sy += py[r2 - 1]!; c++; }
+      if (boundary[r2])     { sx += px[r2]!;     sy += py[r2]!;     c++; }
+      if (boundary[r2 + 1]) { sx += px[r2 + 1]!; sy += py[r2 + 1]!; c++; }
+      bxTmp[k] = px[i]! + (sx / c - px[i]!) * weight;
+      byTmp[k] = py[i]! + (sy / c - py[i]!) * weight;
     }
-    px.set(nxBuf);
-    py.set(nyBuf);
+    for (let k = 0; k < bCount; k++) {
+      const i = boundaryIdx[k]!;
+      px[i] = bxTmp[k]!;
+      py[i] = byTmp[k]!;
+    }
   };
   for (let it = 0; it < 5; it++) {
     smoothBoundary(0.5);
@@ -244,101 +257,139 @@ export function inflate(
   }
   // Lightly relax the ring of interior vertices adjacent to the boundary so edge quads stay clean.
   {
-    nxBuf.set(px);
-    nyBuf.set(py);
-    for (let y = 1; y < H - 1; y++) {
-      for (let x = 1; x < W - 1; x++) {
-        const i = y * W + x;
-        if (!inside[i] || boundary[i]) continue;
-        if (boundary[i - 1] || boundary[i + 1] || boundary[i - W] || boundary[i + W]) {
-          nxBuf[i] = (px[i]! * 2 + px[i - 1]! + px[i + 1]! + px[i - W]! + px[i + W]!) / 6;
-          nyBuf[i] = (py[i]! * 2 + py[i - 1]! + py[i + 1]! + py[i - W]! + py[i + W]!) / 6;
-        }
+    const adjIdx = new Int32Array(intCount);
+    const axTmp = new Float32Array(intCount);
+    const ayTmp = new Float32Array(intCount);
+    let adjCount = 0;
+    const inv6 = 1 / 6;
+    for (let k = 0; k < intCount; k++) {
+      const i = interiorIdx[k]!;
+      if (boundary[i - 1] || boundary[i + 1] || boundary[i - W] || boundary[i + W]) {
+        adjIdx[adjCount] = i;
+        axTmp[adjCount] = (px[i]! * 2 + px[i - 1]! + px[i + 1]! + px[i - W]! + px[i + W]!) * inv6;
+        ayTmp[adjCount] = (py[i]! * 2 + py[i - 1]! + py[i + 1]! + py[i - W]! + py[i + W]!) * inv6;
+        adjCount++;
       }
     }
-    px.set(nxBuf);
-    py.set(nyBuf);
+    for (let k = 0; k < adjCount; k++) {
+      const i = adjIdx[k]!;
+      px[i] = axTmp[k]!;
+      py[i] = ayTmp[k]!;
+    }
   }
 
+  const frontCount = insideCount;
+  const totalVerts = frontCount * 2;
   const index = new Int32Array(W * H).fill(-1);
-  const isBoundaryVertex: boolean[] = [];
-  const positions: number[] = [];
-  const uvs: number[] = [];
+  const boundaryVerts = new Int32Array(bCount);
+  let bvCount = 0;
+  const positions = new Float32Array(totalVerts * 3);
+  const uvs = new Float32Array(totalVerts * 2);
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, maxZ = 0;
   let count = 0;
+  const invGw = 1 / gw, invGh = 1 / gh;
   for (let i = 0; i < W * H; i++) {
     if (!inside[i]) continue;
-    index[i] = count++;
-    isBoundaryVertex.push(boundary[i] === 1);
-    const u = clamp((px[i]! - PAD + 0.5) / gw, 0, 1);
-    const v = clamp((py[i]! - PAD + 0.5) / gh, 0, 1);
-    positions.push((px[i]! - PAD + 0.5), gh - (py[i]! - PAD + 0.5), height[i]!);
-    uvs.push(u, 1 - v);
-  }
-  // Back side duplicates every vertex with mirrored depth.
-  const frontCount = count;
-  for (let k = 0; k < frontCount; k++) {
-    positions.push(positions[k * 3]!, positions[k * 3 + 1]!, -positions[k * 3 + 2]!);
-    uvs.push(uvs[k * 2]!, uvs[k * 2 + 1]!);
-  }
-
-  const indices: number[] = [];
-  const tri = (a: number, b: number, c: number) => {
-    indices.push(a, b, c);
-    indices.push(c + frontCount, b + frontCount, a + frontCount);
-  };
-  for (let y = 0; y < H - 1; y++) {
-    for (let x = 0; x < W - 1; x++) {
-      const a = index[y * W + x]!, b = index[y * W + x + 1]!;
-      const c = index[(y + 1) * W + x]!, d = index[(y + 1) * W + x + 1]!;
-      const n = +(a >= 0) + +(b >= 0) + +(c >= 0) + +(d >= 0);
-      if (n === 4) { tri(a, c, b); tri(b, c, d); }
-      else if (n === 3) {
-        if (a < 0) tri(b, c, d);
-        else if (b < 0) tri(a, c, d);
-        else if (c < 0) tri(a, d, b);
-        else tri(a, c, b);
-      }
-    }
+    const vIdx = count++;
+    index[i] = vIdx;
+    if (boundary[i] === 1) boundaryVerts[bvCount++] = vIdx;
+    const vx = px[i]! - PAD + 0.5;
+    const vyRaw = py[i]! - PAD + 0.5;
+    const vy = gh - vyRaw;
+    const vz = height[i]!;
+    const u = clamp(vx * invGw, 0, 1);
+    const v = 1 - clamp(vyRaw * invGh, 0, 1);
+    const p3 = vIdx * 3;
+    const p2 = vIdx * 2;
+    positions[p3] = vx;
+    positions[p3 + 1] = vy;
+    positions[p3 + 2] = vz;
+    uvs[p2] = u;
+    uvs[p2 + 1] = v;
+    if (vx < minX) minX = vx;
+    if (vx > maxX) maxX = vx;
+    if (vy < minY) minY = vy;
+    if (vy > maxY) maxY = vy;
+    if (vz > maxZ) maxZ = vz;
   }
 
-  // Normalize: height 1, feet at y=0, centred on x.
-  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, maxZ = 0;
-  for (let k = 0; k < positions.length; k += 3) {
-    minX = Math.min(minX, positions[k]!); maxX = Math.max(maxX, positions[k]!);
-    minY = Math.min(minY, positions[k + 1]!); maxY = Math.max(maxY, positions[k + 1]!);
-    maxZ = Math.max(maxZ, Math.abs(positions[k + 2]!));
-  }
+  // Normalize front & mirrored back vertices in one pass (height 1, feet at y=0, centred on x).
   const scale = 1 / Math.max(1e-6, maxY - minY);
-  const cx = (minX + maxX) / 2;
-  for (let k = 0; k < positions.length; k += 3) {
-    positions[k] = (positions[k]! - cx) * scale;
-    positions[k + 1] = (positions[k + 1]! - minY) * scale;
-    positions[k + 2] = positions[k + 2]! * scale;
+  const cx = (minX + maxX) * 0.5;
+  const backPosOff = frontCount * 3;
+  const backUvOff = frontCount * 2;
+  for (let k = 0; k < frontCount; k++) {
+    const f3 = k * 3;
+    const nx = (positions[f3]! - cx) * scale;
+    const ny = (positions[f3 + 1]! - minY) * scale;
+    const nz = positions[f3 + 2]! * scale;
+    positions[f3] = nx;
+    positions[f3 + 1] = ny;
+    positions[f3 + 2] = nz;
+    const b3 = backPosOff + f3;
+    positions[b3] = nx;
+    positions[b3 + 1] = ny;
+    positions[b3 + 2] = -nz;
+    const f2 = k * 2;
+    uvs[backUvOff + f2] = uvs[f2]!;
+    uvs[backUvOff + f2 + 1] = uvs[f2 + 1]!;
   }
   const normMaxZ = maxZ * scale;
   const aspect = (maxX - minX) * scale;
 
+  // Max 2 quads * 6 indices = 12 indices per cell; exact count <= (W-1)*(H-1)*12
+  const maxIdx = (W - 1) * (H - 1) * 12;
+  const idxBuf = totalVerts > 65535 ? new Uint32Array(maxIdx) : new Uint16Array(maxIdx);
+  let ic = 0;
+  for (let y = 0; y < H - 1; y++) {
+    const r0 = y * W;
+    const r1 = r0 + W;
+    for (let x = 0; x < W - 1; x++) {
+      const a = index[r0 + x]!, b = index[r0 + x + 1]!;
+      const c = index[r1 + x]!, d = index[r1 + x + 1]!;
+      const n = (a >= 0 ? 1 : 0) + (b >= 0 ? 1 : 0) + (c >= 0 ? 1 : 0) + (d >= 0 ? 1 : 0);
+      if (n === 4) {
+        idxBuf[ic++] = a; idxBuf[ic++] = c; idxBuf[ic++] = b;
+        idxBuf[ic++] = b + frontCount; idxBuf[ic++] = c + frontCount; idxBuf[ic++] = a + frontCount;
+        idxBuf[ic++] = b; idxBuf[ic++] = c; idxBuf[ic++] = d;
+        idxBuf[ic++] = d + frontCount; idxBuf[ic++] = c + frontCount; idxBuf[ic++] = b + frontCount;
+      } else if (n === 3) {
+        let t0: number, t1: number, t2: number;
+        if (a < 0) { t0 = b; t1 = c; t2 = d; }
+        else if (b < 0) { t0 = a; t1 = c; t2 = d; }
+        else if (c < 0) { t0 = a; t1 = d; t2 = b; }
+        else { t0 = a; t1 = c; t2 = b; }
+        idxBuf[ic++] = t0; idxBuf[ic++] = t1; idxBuf[ic++] = t2;
+        idxBuf[ic++] = t2 + frontCount; idxBuf[ic++] = t1 + frontCount; idxBuf[ic++] = t0 + frontCount;
+      }
+    }
+  }
+  const indices = idxBuf.subarray(0, ic);
+
   const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
-  geometry.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
-  geometry.setIndex(indices);
+  geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+  geometry.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
+  geometry.setIndex(new THREE.BufferAttribute(indices, 1));
   geometry.computeVertexNormals();
 
   // Weld seam normals between front & back boundary vertices so the rim wraps
   // smoothly like a plush pillow AND inverted-hull ink outlines expand cleanly
   // with zero seam crack.
   const normAttr = geometry.attributes.normal as THREE.BufferAttribute;
-  for (let k = 0; k < frontCount; k++) {
-    if (!isBoundaryVertex[k]) continue;
-    const kb = k + frontCount;
-    let nx = normAttr.getX(k) + normAttr.getX(kb);
-    let ny = normAttr.getY(k) + normAttr.getY(kb);
+  const nArr = normAttr.array as Float32Array;
+  for (let m = 0; m < bvCount; m++) {
+    const k = boundaryVerts[m]!;
+    const f3 = k * 3;
+    const b3 = (k + frontCount) * 3;
+    let nx = nArr[f3]! + nArr[b3]!;
+    let ny = nArr[f3 + 1]! + nArr[b3 + 1]!;
     const len = Math.hypot(nx, ny);
     if (len > 1e-4) {
-      nx /= len;
-      ny /= len;
-      normAttr.setXYZ(k, nx, ny, 0);
-      normAttr.setXYZ(kb, nx, ny, 0);
+      const invL = 1 / len;
+      nx *= invL;
+      ny *= invL;
+      nArr[f3] = nx; nArr[f3 + 1] = ny; nArr[f3 + 2] = 0;
+      nArr[b3] = nx; nArr[b3 + 1] = ny; nArr[b3 + 2] = 0;
     }
   }
   normAttr.needsUpdate = true;
@@ -456,36 +507,39 @@ function extractAnatomy(inp: AnatomyInput): BodyAnatomy {
   const frontLeftZ = Math.max(normMaxZ * 0.3, sampleSurfaceZ(frontHeadX - eyeSep, frontHeadY));
   const frontRightZ = Math.max(normMaxZ * 0.3, sampleSurfaceZ(frontHeadX + eyeSep, frontHeadY));
 
-  // --- Side-facing head search (facing "left" = -1, facing "right" = +1) ---
-  const findSideEye = (dir: -1 | 1): Point3 & { radius: number } => {
-    let bestScore = -1;
-    let bx = dir * aspect * 0.2, by = 0.68, bSpan = aspect * 0.5;
-    for (let y = 1; y < H - 1; y++) {
-      const ny = gridToNormY(y);
-      if (ny < 0.42 || ny > 0.89) continue;
-      const yPref = Math.exp(-Math.pow((ny - 0.69) / 0.21, 2));
-      for (let x = 1; x < W - 1; x++) {
-        const i = y * W + x;
-        if (!inside[i]) continue;
-        const thickness = dist[i]! / Math.max(1, dmax);
-        if (thickness < 0.22) continue;
-        const nx = gridToNormX(x);
-        const sideNorm = clamp(((nx / Math.max(0.1, aspect * 0.5)) * dir + 1) * 0.5, 0, 1);
-        // Prefer head area near the facing edge without crowding right onto the tip of the nose.
-        const sidePref = 0.2 + 0.8 * Math.pow(sideNorm, 1.35);
-        const score = (0.3 + 0.7 * thickness) * yPref * sidePref;
-        if (score > bestScore) {
-          bestScore = score;
-          bx = nx;
-          by = ny;
-          bSpan = rowSpanW[i]!;
-        }
+  // --- Side-facing head search (both left & right in one pass) ---
+  let bestScoreL = -1, bxL = -aspect * 0.2, byL = 0.68, bSpanL = aspect * 0.5;
+  let bestScoreR = -1, bxR = aspect * 0.2, byR = 0.68, bSpanR = aspect * 0.5;
+  const invHalfAspect = 1 / Math.max(0.1, aspect * 0.5);
+  const invDmaxA = 1 / Math.max(1, dmax);
+  for (let y = 1; y < H - 1; y++) {
+    const ny = gridToNormY(y);
+    if (ny < 0.42 || ny > 0.89) continue;
+    const yPref = Math.exp(-Math.pow((ny - 0.69) / 0.21, 2));
+    const row = y * W;
+    for (let x = 1; x < W - 1; x++) {
+      const i = row + x;
+      if (!inside[i]) continue;
+      const thickness = dist[i]! * invDmaxA;
+      if (thickness < 0.22) continue;
+      const nx = gridToNormX(x);
+      const base = (0.3 + 0.7 * thickness) * yPref;
+      const normX = nx * invHalfAspect;
+      const sideNormL = clamp((-normX + 1) * 0.5, 0, 1);
+      const scoreL = base * (0.2 + 0.8 * Math.pow(sideNormL, 1.35));
+      if (scoreL > bestScoreL) {
+        bestScoreL = scoreL; bxL = nx; byL = ny; bSpanL = rowSpanW[i]!;
+      }
+      const sideNormR = clamp((normX + 1) * 0.5, 0, 1);
+      const scoreR = base * (0.2 + 0.8 * Math.pow(sideNormR, 1.35));
+      if (scoreR > bestScoreR) {
+        bestScoreR = scoreR; bxR = nx; byR = ny; bSpanR = rowSpanW[i]!;
       }
     }
-    // Nudge slightly forward toward the facing edge while staying comfortably inflated.
+  }
+  const finalizeSideEye = (dir: -1 | 1, bx: number, by: number, bSpan: number): Point3 & { radius: number } => {
     const nudge = dir * clamp(bSpan * 0.08, 0.015, 0.055);
-    const nudgedZ = sampleSurfaceZ(bx + nudge, by);
-    if (nudgedZ > normMaxZ * 0.35) bx += nudge;
+    if (sampleSurfaceZ(bx + nudge, by) > normMaxZ * 0.35) bx += nudge;
     const bz = Math.max(normMaxZ * 0.32, sampleSurfaceZ(bx, by));
     const r = clamp(Math.min(bSpan, 0.55) * 0.145, 0.045, 0.074);
     return { x: bx, y: by, z: bz, radius: r };
@@ -496,17 +550,21 @@ function extractAnatomy(inp: AnatomyInput): BodyAnatomy {
   let midMinX = Infinity, midMaxX = -Infinity, midZ = 0;
   for (let y = 1; y < H - 1; y++) {
     const ny = gridToNormY(y);
+    const inBot = ny >= 0.02 && ny <= 0.20;
+    const inMid = ny >= 0.44 && ny <= 0.64;
+    if (!inBot && !inMid) continue;
+    const row = y * W;
     for (let x = 1; x < W - 1; x++) {
-      const i = y * W + x;
+      const i = row + x;
       if (!inside[i]) continue;
       const nx = gridToNormX(x);
       const nz = height[i]! * scale;
-      if (ny >= 0.02 && ny <= 0.20) {
+      if (inBot) {
         if (nx < botMinX) botMinX = nx;
         if (nx > botMaxX) botMaxX = nx;
         if (nz > botZ) botZ = nz;
       }
-      if (ny >= 0.44 && ny <= 0.64) {
+      if (inMid) {
         if (nx < midMinX) midMinX = nx;
         if (nx > midMaxX) midMaxX = nx;
         if (nz > midZ) midZ = nz;
@@ -547,8 +605,8 @@ function extractAnatomy(inp: AnatomyInput): BodyAnatomy {
       radius: eyeRadius,
     },
     sideEye: {
-      left: findSideEye(-1),
-      right: findSideEye(1),
+      left: finalizeSideEye(-1, bxL, byL, bSpanL),
+      right: finalizeSideEye(1, bxR, byR, bSpanR),
     },
     bottom: {
       minX: botMinX,
@@ -602,50 +660,72 @@ export function cutoutTexture(
     if (d[i * 4 + 3]! >= 128) state[i] = 2;
   }
 
-  // Seed initial frontier with unknown pixels touching any known pixel.
-  let frontier: number[] = [];
+  // Seed initial frontier with unknown pixels touching any known pixel (ping-pong Int32Arrays).
+  let frontier = new Int32Array(total);
+  let nextFrontier = new Int32Array(total);
+  let fLen = 0;
   for (let y = 0; y < h; y++) {
     const row = y * w;
+    const hasUp = y > 0, hasDn = y + 1 < h;
     for (let x = 0; x < w; x++) {
       const i = row + x;
       if (state[i] !== 2) continue;
-      for (let dy = -1; dy <= 1; dy++) {
-        const yy = y + dy;
-        if (yy < 0 || yy >= h) continue;
-        const nRow = yy * w;
-        for (let dx = -1; dx <= 1; dx++) {
-          const xx = x + dx;
-          if (xx < 0 || xx >= w) continue;
-          const j = nRow + xx;
-          if (state[j] === 0) {
-            state[j] = 1;
-            frontier.push(j);
-          }
-        }
+      if (x > 0 && state[i - 1] === 0) { state[i - 1] = 1; frontier[fLen++] = i - 1; }
+      if (x + 1 < w && state[i + 1] === 0) { state[i + 1] = 1; frontier[fLen++] = i + 1; }
+      if (hasUp) {
+        const up = i - w;
+        if (state[up] === 0) { state[up] = 1; frontier[fLen++] = up; }
+        if (x > 0 && state[up - 1] === 0) { state[up - 1] = 1; frontier[fLen++] = up - 1; }
+        if (x + 1 < w && state[up + 1] === 0) { state[up + 1] = 1; frontier[fLen++] = up + 1; }
+      }
+      if (hasDn) {
+        const dn = i + w;
+        if (state[dn] === 0) { state[dn] = 1; frontier[fLen++] = dn; }
+        if (x > 0 && state[dn - 1] === 0) { state[dn - 1] = 1; frontier[fLen++] = dn - 1; }
+        if (x + 1 < w && state[dn + 1] === 0) { state[dn + 1] = 1; frontier[fLen++] = dn + 1; }
       }
     }
   }
 
-  for (let pass = 0; pass < bleedPasses && frontier.length > 0; pass++) {
-    const filled = frontier;
-    const nextFrontier: number[] = [];
-    // Compute colours for this ring strictly from already-known (state === 2) pixels.
-    for (let idx = 0; idx < filled.length; idx++) {
-      const i = filled[idx]!;
-      const x = i % w;
-      const y = (i - x) / w;
+  for (let pass = 0; pass < bleedPasses && fLen > 0; pass++) {
+    const collectNext = pass + 1 < bleedPasses;
+    let nfLen = 0;
+    // Fuse colour averaging (from state===2) and next-frontier discovery (state===0 -> 1) in one 8-neighbor scan.
+    for (let idx = 0; idx < fLen; idx++) {
+      const i = frontier[idx]!;
+      const y = (i / w) | 0;
+      const x = i - y * w;
       let r = 0, g = 0, b = 0, c = 0;
-      for (let dy = -1; dy <= 1; dy++) {
-        const yy = y + dy;
-        if (yy < 0 || yy >= h) continue;
-        const nRow = yy * w;
-        for (let dx = -1; dx <= 1; dx++) {
-          const xx = x + dx;
-          if (xx < 0 || xx >= w) continue;
-          const j = nRow + xx;
-          if (state[j] !== 2) continue;
-          const p = j * 4;
-          r += d[p]!; g += d[p + 1]!; b += d[p + 2]!; c++;
+      if (x > 0 && x + 1 < w && y > 0 && y + 1 < h) {
+        // Fast unrolled interior path
+        const n0 = i - w - 1, n1 = i - w, n2 = i - w + 1;
+        const n3 = i - 1,                 n4 = i + 1;
+        const n5 = i + w - 1, n6 = i + w, n7 = i + w + 1;
+        let s: number;
+        s = state[n0]!; if (s === 2) { const p = n0 * 4; r += d[p]!; g += d[p + 1]!; b += d[p + 2]!; c++; } else if (collectNext && s === 0) { state[n0] = 1; nextFrontier[nfLen++] = n0; }
+        s = state[n1]!; if (s === 2) { const p = n1 * 4; r += d[p]!; g += d[p + 1]!; b += d[p + 2]!; c++; } else if (collectNext && s === 0) { state[n1] = 1; nextFrontier[nfLen++] = n1; }
+        s = state[n2]!; if (s === 2) { const p = n2 * 4; r += d[p]!; g += d[p + 1]!; b += d[p + 2]!; c++; } else if (collectNext && s === 0) { state[n2] = 1; nextFrontier[nfLen++] = n2; }
+        s = state[n3]!; if (s === 2) { const p = n3 * 4; r += d[p]!; g += d[p + 1]!; b += d[p + 2]!; c++; } else if (collectNext && s === 0) { state[n3] = 1; nextFrontier[nfLen++] = n3; }
+        s = state[n4]!; if (s === 2) { const p = n4 * 4; r += d[p]!; g += d[p + 1]!; b += d[p + 2]!; c++; } else if (collectNext && s === 0) { state[n4] = 1; nextFrontier[nfLen++] = n4; }
+        s = state[n5]!; if (s === 2) { const p = n5 * 4; r += d[p]!; g += d[p + 1]!; b += d[p + 2]!; c++; } else if (collectNext && s === 0) { state[n5] = 1; nextFrontier[nfLen++] = n5; }
+        s = state[n6]!; if (s === 2) { const p = n6 * 4; r += d[p]!; g += d[p + 1]!; b += d[p + 2]!; c++; } else if (collectNext && s === 0) { state[n6] = 1; nextFrontier[nfLen++] = n6; }
+        s = state[n7]!; if (s === 2) { const p = n7 * 4; r += d[p]!; g += d[p + 1]!; b += d[p + 2]!; c++; } else if (collectNext && s === 0) { state[n7] = 1; nextFrontier[nfLen++] = n7; }
+      } else {
+        const y0 = y > 0 ? y - 1 : 0, y1 = y + 1 < h ? y + 1 : h - 1;
+        const x0 = x > 0 ? x - 1 : 0, x1 = x + 1 < w ? x + 1 : w - 1;
+        for (let yy = y0; yy <= y1; yy++) {
+          const nRow = yy * w;
+          for (let xx = x0; xx <= x1; xx++) {
+            const j = nRow + xx;
+            const s = state[j]!;
+            if (s === 2) {
+              const p = j * 4;
+              r += d[p]!; g += d[p + 1]!; b += d[p + 2]!; c++;
+            } else if (collectNext && s === 0) {
+              state[j] = 1;
+              nextFrontier[nfLen++] = j;
+            }
+          }
         }
       }
       if (c > 0) {
@@ -655,46 +735,33 @@ export function cutoutTexture(
         d[p + 2] = (b / c) | 0;
       }
     }
-    // Commit this ring to state === 2 and collect the next ring.
-    for (let idx = 0; idx < filled.length; idx++) {
-      const i = filled[idx]!;
-      state[i] = 2;
-      if (pass + 1 >= bleedPasses) continue;
-      const x = i % w;
-      const y = (i - x) / w;
-      for (let dy = -1; dy <= 1; dy++) {
-        const yy = y + dy;
-        if (yy < 0 || yy >= h) continue;
-        const nRow = yy * w;
-        for (let dx = -1; dx <= 1; dx++) {
-          const xx = x + dx;
-          if (xx < 0 || xx >= w) continue;
-          const j = nRow + xx;
-          if (state[j] === 0) {
-            state[j] = 1;
-            nextFrontier.push(j);
-          }
-        }
-      }
-    }
+    // Commit this ring to state === 2.
+    for (let idx = 0; idx < fLen; idx++) state[frontier[idx]!] = 2;
+    const tmp = frontier;
     frontier = nextFrontier;
+    nextFrontier = tmp;
+    fLen = nfLen;
   }
 
-  // Ink pop: grey pencil/pen strokes become confident dark lines, while
-  // coloured crayon areas (high chroma) are left alone.
-  for (let i = 0; i < total; i++) {
-    const p = i * 4;
-    const r = d[p]! / 255, g = d[p + 1]! / 255, b = d[p + 2]! / 255;
+  // Ink pop + opaque alpha fill fused into one pass in 0..255 space (skip black unbled pixels).
+  const L_THRESH = 0.62 * 255; // 158.1
+  const INV_L_THRESH = 1 / L_THRESH;
+  const CHROMA_SCALE = 3.2 / 255;
+  for (let p = 0, end = total * 4; p < end; p += 4) {
+    d[p + 3] = 255;
+    const r = d[p]!, g = d[p + 1]!, b = d[p + 2]!;
+    if ((r | g | b) === 0) continue;
     const l = 0.299 * r + 0.587 * g + 0.114 * b;
-    if (l >= 0.62) continue;
-    const chroma = Math.max(r, g, b) - Math.min(r, g, b);
-    const grey = Math.max(0, 1 - chroma * 3.2);
-    const k = 1 - grey * 0.5 * (1 - l / 0.62);
-    d[p] = r * k * 255;
-    d[p + 1] = g * k * 255;
-    d[p + 2] = b * k * 255;
+    if (l >= L_THRESH) continue;
+    const mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
+    const mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+    const grey = 1 - (mx - mn) * CHROMA_SCALE;
+    if (grey <= 0) continue;
+    const k = 1 - grey * 0.5 * (1 - l * INV_L_THRESH);
+    d[p] = r * k;
+    d[p + 1] = g * k;
+    d[p + 2] = b * k;
   }
-  for (let i = 0; i < total; i++) d[i * 4 + 3] = 255;
   ctx.putImageData(img, 0, 0);
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;

@@ -95,7 +95,8 @@ export function makeSubject(drawing: Img, live?: THREE.Object3D | null): Subject
     owned.push(geometry, tex, mat);
   }
 
-  // Feet at y=0, centred on x/z.
+  // Feet at y=0, centred on x/z. The clone still remembers where it stood in the village.
+  model.updateMatrixWorld(true);
   const box = new THREE.Box3().setFromObject(model);
   const size = box.getSize(new THREE.Vector3());
   const center = box.getCenter(new THREE.Vector3());
@@ -142,10 +143,18 @@ export function renderSubject(subject: Subject, size: number, pose: Pose = {}): 
 // ---------------------------------------------------------------------------
 // 2D drawing helpers
 
-async function fontsReady() {
-  try {
-    await Promise.all([document.fonts.load(`700 64px ${FONT}`), document.fonts.load(`500 28px ${FONT}`), document.fonts.load(`600 28px ${FONT}`)]);
-  } catch {}
+let fontsPromise: Promise<void> | null = null;
+function fontsReady(): Promise<void> {
+  if (!fontsPromise) {
+    fontsPromise = Promise.all([
+      document.fonts.load(`700 64px ${FONT}`),
+      document.fonts.load(`500 28px ${FONT}`),
+      document.fonts.load(`600 28px ${FONT}`),
+    ])
+      .then(() => undefined)
+      .catch(() => undefined);
+  }
+  return fontsPromise;
 }
 
 function rr(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
@@ -171,18 +180,19 @@ function ellipsize(ctx: CanvasRenderingContext2D, text: string, maxW: number): s
   return t + "…";
 }
 
+let starPath: Path2D | null = null;
 function star(ctx: CanvasRenderingContext2D, x: number, y: number, size: number, fill = GOLD, stroke = "#ffffff") {
   // Same five-point star as the app's logo (40×40 viewBox).
-  const p = new Path2D("M20 3l4.6 10.2L35 14.6l-7.9 7.2 2.3 11L20 27.3 10.6 32.8l2.3-11L5 14.6l10.4-1.4z");
+  starPath ??= new Path2D("M20 3l4.6 10.2L35 14.6l-7.9 7.2 2.3 11L20 27.3 10.6 32.8l2.3-11L5 14.6l10.4-1.4z");
   ctx.save();
   ctx.translate(x, y);
   ctx.scale(size / 40, size / 40);
   ctx.fillStyle = fill;
-  ctx.fill(p);
+  ctx.fill(starPath);
   ctx.lineWidth = 2.5;
   ctx.lineJoin = "round";
   ctx.strokeStyle = stroke;
-  ctx.stroke(p);
+  ctx.stroke(starPath);
   ctx.restore();
 }
 
@@ -521,9 +531,39 @@ export async function recordCharacterClip(o: CharacterCardInput, seconds = 4, on
   canvas.height = S;
   const ctx = canvas.getContext("2d")!;
 
+  // Pre-render static background & foreground layers once instead of redrawing shadows/dots/text every frame.
+  const bgCanvas = document.createElement("canvas");
+  bgCanvas.width = S;
+  bgCanvas.height = S;
+  const bgCtx = bgCanvas.getContext("2d")!;
+  paperBackground(bgCtx, S, S);
+  bubble(bgCtx, S / 2, 360, 250, o.palette);
+
+  const fgCanvas = document.createElement("canvas");
+  fgCanvas.width = S;
+  fgCanvas.height = S;
+  const fgCtx = fgCanvas.getContext("2d")!;
+  paper(fgCtx, o.drawing, 118, 130, 160, 180, -0.1);
+  twinkle(fgCtx, 640, 200, 10, "#ffffff");
+  fgCtx.fillStyle = "rgba(255,250,244,0.95)";
+  rr(fgCtx, 40, 600, S - 80, 92, 26);
+  fgCtx.fill();
+  fgCtx.textAlign = "center";
+  const line = `Meet ${o.name}!`;
+  fitFont(fgCtx, line, 700, 40, S - 140, 20);
+  fgCtx.fillStyle = BERRY;
+  fgCtx.fillText(line, S / 2, 642);
+  fitFont(fgCtx, `Draw your own at ${o.host}`, 500, 22, S - 140, 12);
+  fgCtx.fillStyle = INK_SOFT;
+  fgCtx.fillText(`Draw your own at ${o.host}`, S / 2, 676);
+  fgCtx.textAlign = "left";
+  fgCtx.font = `700 26px ${FONT}`;
+  star(fgCtx, 470, 22, 34, GOLD, BERRY);
+  fgCtx.fillStyle = INK;
+  fgCtx.fillText(BRAND, 510, 50);
+
   const draw = (t: number) => {
-    paperBackground(ctx, S, S);
-    bubble(ctx, S / 2, 360, 250, o.palette);
+    ctx.drawImage(bgCanvas, 0, 0);
     // Two hops, then a happy spin.
     const k = t / seconds;
     const hopPhase = (t * 1.6) % 1;
@@ -534,26 +574,8 @@ export async function recordCharacterClip(o: CharacterCardInput, seconds = 4, on
     const yaw = -0.4 + Math.sin(t * 2.2) * 0.25 * (1 - spinK) + ease * Math.PI * 2;
     const r = renderSubject(o.subject, 720, { yaw, hop, squash, tilt: Math.sin(t * 5) * 0.05 * (1 - spinK) });
     ctx.drawImage(r, S / 2 - 310, 360 - 330, 620, 620);
-    paper(ctx, o.drawing, 118, 130, 160, 180, -0.1);
+    ctx.drawImage(fgCanvas, 0, 0);
     twinkle(ctx, 600, 110 + Math.sin(t * 3) * 6, 18);
-    twinkle(ctx, 640, 200, 10, "#ffffff");
-    // Footer.
-    ctx.fillStyle = "rgba(255,250,244,0.95)";
-    rr(ctx, 40, 600, S - 80, 92, 26);
-    ctx.fill();
-    ctx.textAlign = "center";
-    const line = `Meet ${o.name}!`;
-    fitFont(ctx, line, 700, 40, S - 140, 20);
-    ctx.fillStyle = BERRY;
-    ctx.fillText(line, S / 2, 642);
-    fitFont(ctx, `Draw your own at ${o.host}`, 500, 22, S - 140, 12);
-    ctx.fillStyle = INK_SOFT;
-    ctx.fillText(`Draw your own at ${o.host}`, S / 2, 676);
-    ctx.textAlign = "left";
-    ctx.font = `700 26px ${FONT}`;
-    star(ctx, 470, 22, 34, GOLD, BERRY);
-    ctx.fillStyle = INK;
-    ctx.fillText(BRAND, 510, 50);
   };
 
   draw(0);
@@ -564,12 +586,21 @@ export async function recordCharacterClip(o: CharacterCardInput, seconds = 4, on
   const done = new Promise<void>((res) => (rec.onstop = () => res()));
   rec.start(250);
   const t0 = performance.now();
+  let lastFrameAt = t0;
   await new Promise<void>((res) => {
-    const tick = () => {
-      const t = (performance.now() - t0) / 1000;
-      draw(Math.min(t, seconds));
-      onProgress?.(Math.min(1, t / seconds));
-      if (t >= seconds) return res();
+    const tick = (now: number) => {
+      const t = (now - t0) / 1000;
+      if (t >= seconds) {
+        draw(seconds);
+        onProgress?.(1);
+        return res();
+      }
+      // Match the 30fps capture stream instead of rendering 60–120fps on high-refresh displays.
+      if (now - lastFrameAt >= 31) {
+        lastFrameAt = now;
+        draw(t);
+        onProgress?.(Math.min(1, t / seconds));
+      }
       requestAnimationFrame(tick);
     };
     requestAnimationFrame(tick);

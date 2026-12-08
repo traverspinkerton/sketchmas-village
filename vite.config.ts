@@ -32,8 +32,29 @@ function nativeAssetExport(): Plugin {
   };
 }
 
+/**
+ * The live village renders with Filament (never Three.js' WebGLRenderer); only
+ * lazy-loaded `src/sharecard.ts` uses `THREE.WebGLRenderer`. Pointing all other
+ * `three` imports at `three.core.js` keeps `WebGLRenderer` and all Three.js
+ * GLSL shader chunks (~350 KB) out of the initial bundle while sharing the
+ * exact same Three.js class instances with `sharecard.ts`.
+ */
+function threeCoreSplit(): Plugin {
+  const corePath = resolve(import.meta.dirname, "node_modules/three/build/three.core.js");
+  return {
+    name: "sv-three-core-split",
+    enforce: "pre",
+    resolveId(source, importer) {
+      if (source !== "three" || !importer) return null;
+      // The full build by path: the dev server's pre-bundled "three" would be the core one, without WebGLRenderer.
+      if (importer.replace(/\\/g, "/").endsWith("/src/sharecard.ts")) return corePath.replace("three.core.js", "three.module.js");
+      return corePath;
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [nativeAssetExport()],
+  plugins: [threeCoreSplit(), nativeAssetExport()],
   build: {
     target: "es2022",
     chunkSizeWarningLimit: 1200,
@@ -43,7 +64,7 @@ export default defineConfig({
           groups: [
             {
               name: "three",
-              test: /node_modules[\\/]three[\\/]/,
+              test: /node_modules[\\/]three[\\/](build[\\/]three\.core\.js|examples[\\/])/,
               priority: 20,
             },
           ],

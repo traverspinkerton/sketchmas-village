@@ -31,15 +31,19 @@ let loading: Promise<FilamentNS> | null = null;
 export function loadFilament(): Promise<FilamentNS> {
   if (loading) return loading;
   loading = new Promise((resolve, reject) => {
+    const fail = (err: Error) => {
+      loading = null;
+      reject(err);
+    };
     const script = document.createElement("script");
     script.src = "/filament/filament.js";
     script.async = true;
-    script.onerror = () => reject(new Error("Could not load /filament/filament.js (run scripts/build-filament.sh)."));
+    script.onerror = () => fail(new Error("Could not load /filament/filament.js (run scripts/build-filament.sh)."));
     script.onload = () => {
       const w = window as unknown as { Filament: FilamentNS };
       const F = w.Filament;
       if (!F || typeof F.init !== "function") {
-        reject(new Error("Filament runtime did not initialise."));
+        fail(new Error("Filament runtime did not initialise."));
         return;
       }
       // Emscripten looks for filament.wasm next to the script.

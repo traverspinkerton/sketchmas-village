@@ -296,10 +296,8 @@ export class Player {
 
   // Reusable per-frame scratch state (zero allocations in update)
   private _look = new THREE.Vector3();
-  private _dir = new THREE.Vector3();
   private _desired = new THREE.Vector3();
   private _showcaseTarget = new THREE.Vector3();
-  private _hits: THREE.Intersection[] = [];
   private _lastRayX = NaN;
   private _lastRayY = NaN;
   private _lastRayZ = NaN;
@@ -366,10 +364,17 @@ export class Player {
 
   /** Something worth looking at for a moment (e.g. a drawing that just arrived). */
   showcase: { target: THREE.Vector3; height: number; until: number } | null = null;
-  private ray = new THREE.Raycaster();
   occluders: THREE.Object3D[] = [];
 
-  update(dt: number, t: number, controls: Controls, colliders: Collider[], camera: THREE.PerspectiveCamera, allowInput = true) {
+  update(
+    dt: number,
+    t: number,
+    controls: Controls,
+    colliders: Collider[],
+    camera: THREE.PerspectiveCamera,
+    allowInput = true,
+    now = performance.now(),
+  ) {
     let ix = 0, iy = 0, run = false;
     if (allowInput) {
       const intent = controls.intent();
@@ -465,11 +470,12 @@ export class Player {
     // Third-person orbit camera.
     const look = this._look.set(this.pos.x, this.pos.y + 1.1, this.pos.z);
     let d = controls.distance;
-    if (this.showcase && performance.now() < this.showcase.until && this.speed < 0.5) {
+    if (this.showcase && now < this.showcase.until && this.speed < 0.5) {
       const s = this.showcase;
-      this._showcaseTarget.set(s.target.x, s.target.y + s.height * 0.5, s.target.z);
-      look.lerp(this._showcaseTarget, 0.6);
-      d += 1.5;
+      // Their big moment: come in close, with you peeking in from the side.
+      this._showcaseTarget.set(s.target.x, s.target.y + s.height * 0.55, s.target.z);
+      look.lerp(this._showcaseTarget, 0.9);
+      d = 2.1 + s.height * 1.65;
     } else {
       this.showcase = null;
     }
@@ -477,7 +483,8 @@ export class Player {
     const cosP = Math.cos(controls.pitch), sinP = Math.sin(controls.pitch);
     const dirX = sinY * cosP, dirY = sinP, dirZ = cosY * cosP;
 
-    // Pull the camera in if something solid is in the way; skip raycast when stationary.
+    // Pull the camera in if a solid structure/tree is in the way; analytical ray-vs-cylinder
+    // replaces expensive triangle raycasts against merged/instanced village meshes.
     const moved =
       Math.abs(look.x - this._lastRayX) > 0.01 ||
       Math.abs(look.y - this._lastRayY) > 0.01 ||
@@ -486,14 +493,33 @@ export class Player {
       Math.abs(controls.pitch - this._lastRayPitch) > 0.002 ||
       Math.abs(d - this._lastRayDist) > 0.01;
     if (moved) {
-      this._dir.set(dirX, dirY, dirZ);
-      this.ray.set(look, this._dir);
-      this.ray.far = d;
-      this.ray.camera = camera;
-      this._hits.length = 0;
-      this.ray.intersectObjects(this.occluders, false, this._hits);
-      const hit = this._hits[0];
-      this._cachedOccDist = hit ? Math.max(1.6, hit.distance - 0.4) : d;
+      let bestT = d;
+      const a = dirX * dirX + dirZ * dirZ;
+      if (a > 1e-8) {
+        const invA = 1 / a;
+        const ox0 = look.x, oy0 = look.y, oz0 = look.z;
+        for (let i = 0; i < colliders.length; i++) {
+          const c = colliders[i]!;
+          const ch = c.h;
+          if (!ch) continue;
+          const ox = ox0 - c.x;
+          const oz = oz0 - c.z;
+          const r = c.r;
+          const b = ox * dirX + oz * dirZ;
+          // Cylinder center is behind ray origin and outside radius
+          const cc = ox * ox + oz * oz - r * r;
+          if (b >= 0 && cc > 0) continue;
+          const disc = b * b - a * cc;
+          if (disc < 0) continue;
+          const tHit = (-b - Math.sqrt(disc)) * invA;
+          if (tHit > 0.05 && tHit < bestT) {
+            const hy = oy0 + dirY * tHit;
+            const cy = c.y ?? 0;
+            if (hy >= cy && hy <= cy + ch) bestT = tHit;
+          }
+        }
+      }
+      this._cachedOccDist = bestT < d ? Math.max(1.6, bestT - 0.4) : d;
       this._lastRayX = look.x;
       this._lastRayY = look.y;
       this._lastRayZ = look.z;

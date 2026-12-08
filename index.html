@@ -15,9 +15,12 @@
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png" />
+    <link rel="preload" href="/filament/filament.js" as="script" />
+    <link rel="preload" href="/filament/filament.wasm" as="fetch" crossorigin="anonymous" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@400;500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'" />
+    <noscript><link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@400;500;600;700&display=swap" rel="stylesheet" /></noscript>
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
@@ -225,182 +228,52 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.8" stroke-linecap="round"/></svg>
         </button>
 
-        <div id="capture-error" class="capture-error" role="alert" hidden>
-          <span id="capture-error-text"></span>
-          <button id="capture-error-retry" type="button" class="capture-error-retry" hidden>🔄 Try again</button>
-        </div>
-
         <div class="step step-camera">
           <h3>📷 Show your drawing!</h3>
           <div class="finder-wrap">
             <canvas id="finder"></canvas>
             <p id="camera-msg" class="camera-msg">Waking up the camera…</p>
           </div>
-          <div id="camera-tray" class="camera-tray" hidden>
-            <div id="camera-tray-thumbs" class="camera-tray-thumbs"></div>
-            <button id="camera-review" class="big-btn small">Review (<span id="camera-tray-count">0</span>)</button>
-          </div>
           <div class="row camera-primary-row">
-            <label class="ghost-btn" aria-label="Pick a photo of your drawing">
+            <label class="ghost-btn" aria-label="Pick photos of your drawings">
               <input id="upload" type="file" accept="image/*" multiple hidden />
               🖼️ Pick photo
             </label>
             <button id="snap" class="snap" aria-label="Take picture"><span></span></button>
             <button id="flip" class="ghost-btn" title="Switch camera" aria-label="Flip camera">🔄 Flip</button>
           </div>
-          <div class="camera-grownup-row">
-            <div class="camera-mode-row">
-              <button id="multi-snap-toggle" class="tool small-tool" aria-pressed="false" title="Grown-ups: Snap several drawings in a row before reviewing">
-                📸 Grown-ups: Keep snapping
-              </button>
-            </div>
-            <p class="tip">Grown-ups: fill the box with paper, or drop several photos right onto this page.</p>
-          </div>
-        </div>
-
-        <div class="step step-review">
-          <h3 id="review-title">✨ Look at your drawing!</h3>
-          <div id="review-split-bar" class="split-bar" hidden>
-            <span id="review-split-text"></span>
-            <button id="review-split-btn" class="ghost-btn compact-btn" type="button">Split drawings</button>
-          </div>
-          <div id="cutout-wrap" class="cutout-wrap">
-            <canvas id="cutout-view"></canvas>
-            <div id="brush" class="brush" aria-hidden="true"></div>
-          </div>
-          <p id="review-msg" class="review-msg"></p>
-          <div class="eyes-choice">
-            <button id="eyes-toggle" class="eyes-toggle" type="button" aria-pressed="true">👀 Googly eyes: <b>On</b></button>
-            <span class="eyes-note">Only added if your drawing doesn’t have eyes yet.</span>
-          </div>
-          <div class="eyes-choice">
-            <button id="polish-toggle" class="eyes-toggle" type="button" aria-pressed="true">🪄 Magic polish: <b>On</b></button>
-            <span class="eyes-note">Tidies up lines and finishes your character. Turn off to keep it exactly as drawn.</span>
-          </div>
-
-          <div id="review-single-actions" class="row review-kid-actions">
-            <button id="retake" class="ghost-btn" aria-label="Try another photo">📷 Retake</button>
-            <button id="bring" class="big-btn" aria-label="Bring your drawing to life">✨ Bring it to life!</button>
-          </div>
-          <div id="review-edit-actions" class="row review-kid-actions" hidden>
-            <button id="edit-cancel" class="ghost-btn" type="button">Back</button>
-            <button id="edit-save" class="big-btn" type="button">✓ Save cutout</button>
-          </div>
-
-          <details id="review-grownups" class="grownup-box">
-            <summary>🧑‍🤝‍🧑 Grown-ups: Name, eraser &amp; adjust</summary>
-            <div class="grownup-box-body">
-              <div class="fields">
-                <label class="field">
-                  <span>What is it?</span>
-                  <input id="what" class="hint-input" maxlength="40" placeholder="e.g. my dog Biscuit" autocomplete="off" />
-                </label>
-                <label class="field">
-                  <span>Who drew it?</span>
-                  <input id="artist" class="hint-input" maxlength="24" placeholder="Artist’s first name" autocomplete="off" />
-                </label>
-              </div>
-              <div class="tools" role="toolbar" aria-label="Fix up the cutout">
-                <button id="erase-toggle" class="tool" aria-pressed="false" title="Rub out bits that aren’t part of the drawing">
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.2 3.6a2 2 0 0 1 2.8 0l2.4 2.4a2 2 0 0 1 0 2.8L11.6 17.6H20v2H7.8l-4.2-4.2a2 2 0 0 1 0-2.8zm-5.3 5.3l-4.9 4.9 3.8 3.8h.4l4.6-4.6z" fill="currentColor"/></svg>
-                  Eraser
-                </button>
-                <div id="brush-sizes" class="sizes" role="group" aria-label="Eraser size">
-                  <button class="size" data-size="7" aria-label="Small eraser"><i style="width:8px;height:8px"></i></button>
-                  <button class="size" data-size="15" aria-label="Medium eraser" aria-pressed="true"><i style="width:14px;height:14px"></i></button>
-                  <button class="size" data-size="28" aria-label="Big eraser"><i style="width:22px;height:22px"></i></button>
-                </div>
-                <button id="undo" class="tool" disabled title="Undo the last rub-out" aria-label="Undo">
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5L3 10l6 5v-3.5h6a3.5 3.5 0 0 1 0 7H11v2.5h4a6 6 0 0 0 0-12H9z" fill="currentColor"/></svg>
-                  <span class="tool-label">Undo</span>
-                </button>
-              </div>
-              <label class="slider">
-                <span>less</span>
-                <input id="sensitivity" type="range" min="0.55" max="0.9" step="0.005" aria-label="Cutout sensitivity" />
-                <span>more</span>
-              </label>
-              <div class="row" style="margin-top:0">
-                <label class="ghost-btn">
-                  <input id="upload2" type="file" accept="image/*" multiple hidden />
-                  🖼️ Another photo
-                </label>
-              </div>
-            </div>
-          </details>
-        </div>
-
-        <div class="step step-batch">
-          <h3 id="batch-title">Your drawings</h3>
-          <div id="batch-splits" class="batch-splits" hidden></div>
-          <p id="batch-notice" class="batch-banner info" hidden></p>
-          <p id="batch-cap-warn" class="batch-banner warn" hidden></p>
-          <div id="batch-progress" class="batch-progress" hidden>
-            <div class="batch-progress-head">
-              <span id="batch-progress-text">Bringing drawings to life…</span>
-              <span id="batch-progress-count">0 / 0</span>
-            </div>
-            <div class="batch-progress-track"><div id="batch-progress-fill" class="batch-progress-fill"></div></div>
-          </div>
-          <div id="batch-grid" class="batch-grid" role="list"></div>
-          <div id="batch-shared" class="batch-shared">
-            <label class="field">
-              <span>Who drew these? (applies to all)</span>
-              <input id="batch-artist" class="hint-input" maxlength="24" placeholder="Artist’s first name" autocomplete="off" />
+          <div class="camera-extra">
+            <label class="artist-field">
+              <span>Who drew it?</span>
+              <input id="artist" class="hint-input" maxlength="24" placeholder="First name (optional)" autocomplete="off" />
             </label>
-            <div class="eyes-choice">
-              <button id="batch-eyes-toggle" class="eyes-toggle" type="button" aria-pressed="true">👀 Googly eyes: <b>On</b></button>
-              <span class="eyes-note">For all drawings without eyes. Tap a drawing to change just that one.</span>
-            </div>
-            <div class="eyes-choice">
-              <button id="batch-polish-toggle" class="eyes-toggle" type="button" aria-pressed="true">🪄 Magic polish: <b>On</b></button>
-              <span class="eyes-note">Tidies up and finishes every drawing. Turn off to keep them exactly as drawn.</span>
-            </div>
-          </div>
-          <div id="batch-actions" class="row batch-actions">
-            <button id="batch-camera" class="ghost-btn" type="button">Camera</button>
-            <label id="batch-add-photos-label" class="ghost-btn">
-              <input id="upload-batch" type="file" accept="image/*" multiple hidden />
-              Add photos
-            </label>
-            <button id="batch-clear" class="ghost-btn" type="button" hidden>Clear</button>
-            <button id="batch-walk" class="ghost-btn" type="button" hidden>Keep walking</button>
-            <button id="bring-all" class="big-btn" type="button">Bring them all to life</button>
+            <p class="tip">Tape, shadows and messy tables are fine. Just get the whole drawing in.</p>
           </div>
         </div>
 
-        <div class="step step-polish">
-          <h3>🪄 Ta-da! Which one comes to life?</h3>
-          <div class="polish-compare">
-            <figure class="polish-card">
-              <canvas id="polish-mine" width="300" height="300" aria-label="Your drawing"></canvas>
-              <figcaption>✏️ Your drawing</figcaption>
-            </figure>
-            <figure class="polish-card is-magic">
-              <canvas id="polish-magic" width="300" height="300" aria-label="Magic version"></canvas>
-              <figcaption>🪄 Magic version</figcaption>
-            </figure>
+        <div class="step step-magic">
+          <div id="magic-stage" class="magic-stage">
+            <div id="magic-paper" class="magic-paper">
+              <canvas id="magic-photo" aria-label="Your drawing"></canvas>
+              <div id="magic-spot" class="magic-spot" aria-hidden="true"></div>
+              <div class="magic-sweep" aria-hidden="true"></div>
+            </div>
           </div>
-          <div class="row polish-actions">
-            <button id="polish-keep" class="ghost-btn" type="button">✏️ Keep mine</button>
-            <button id="polish-redo" class="ghost-btn" type="button">🔄 Try again</button>
-            <button id="polish-use" class="big-btn" type="button">✨ Use magic!</button>
+          <h3 id="magic-title" aria-live="polite">Ooh, let me see…</h3>
+          <p id="magic-line" class="magic-line"></p>
+          <div id="magic-strip" class="magic-strip" hidden></div>
+          <div class="row">
+            <button id="magic-again" class="big-btn" type="button" hidden>📷 Try another photo</button>
+            <button id="magic-retry" class="ghost-btn" type="button" hidden>🔄 Try again</button>
+            <button id="magic-play" class="ghost-btn" type="button">Keep playing while I work</button>
           </div>
-        </div>
-
-        <div class="step step-busy">
-          <div class="magic" aria-hidden="true">
-            <svg viewBox="0 0 64 64"><g stroke="#8fb5ff" stroke-width="4" stroke-linecap="round"><path d="M32 6v52M9.5 19l45 26M9.5 45l45-26"/><path d="M26 10l6 6 6-6M26 54l6-6 6 6" fill="none"/></g></svg>
-          </div>
-          <h3 id="busy-title">Sprinkling village magic…</h3>
-          <p id="busy-tip" class="tip">Your drawing is getting puffed up and a name is being picked.</p>
         </div>
       </div>
     </section>
 
-    <button id="batch-pill" class="batch-pill" hidden aria-live="polite" title="View drawing upload progress">
+    <button id="batch-pill" class="batch-pill" hidden aria-live="polite" title="See how your drawings are doing">
       <span class="batch-pill-dot" aria-hidden="true"></span>
-      <span id="batch-pill-text">Adding drawings…</span>
+      <span id="batch-pill-text">Waking up your drawing…</span>
       <span class="batch-pill-bar"><i id="batch-pill-fill"></i></span>
     </button>
 

@@ -587,6 +587,9 @@ export interface Collider {
   x: number;
   z: number;
   r: number;
+  /** Optional base Y & occluder height for analytical camera-occlusion ray checks. */
+  y?: number;
+  h?: number;
 }
 
 export interface WorldHandle {
@@ -1043,7 +1046,7 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
   // --- Centrepiece tree ----------------------------------------------------
   const center = new THREE.Group();
   scene.add(center);
-  colliders.push({ x: 0, z: 0, r: 3.6 });
+  colliders.push({ x: 0, z: 0, r: 3.6, y: groundHeight(0, 0), h: 11 });
   const fairyLights: { pos: number[]; col: number[]; phase: number[] } = { pos: [], col: [], phase: [] };
   if (theme.pines) {
     const parts: THREE.BufferGeometry[] = [paint(at(new THREE.CylinderGeometry(0.5, 0.7, 2, 8), 0, 1, 0), "#6d4326")];
@@ -1230,7 +1233,7 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
         }
       }
     }
-    colliders.push({ x, z, r: 3 });
+    colliders.push({ x, z, r: 3, y, h: 5.5 });
   });
 
   const housesMesh = new THREE.Mesh(merged(houseBodyParts), worldClayMat);
@@ -1339,10 +1342,20 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
   const outerTreeParts = theme.pines ? innerTreeParts : roundTreeParts(true);
   const innerPlacements: Array<{ x: number; z: number; s: number; ry: number; color: string }> = [];
   const outerPlacements: Array<{ x: number; z: number; s: number; ry: number; color: string }> = [];
-  const blocked = (x: number, z: number, pad: number) =>
-    colliders.some((c) => Math.hypot(c.x - x, c.z - z) < c.r + pad) ||
-    Math.hypot(x - POND.x, z - POND.z) < POND.r + 2 ||
-    Math.abs(Math.hypot(x, z) - RING_RADIUS) < 3;
+  const pondBlockedR2 = (POND.r + 2) * (POND.r + 2);
+  const blocked = (x: number, z: number, pad: number) => {
+    const pdx = x - POND.x, pdz = z - POND.z;
+    if (pdx * pdx + pdz * pdz < pondBlockedR2) return true;
+    const rr = Math.hypot(x, z);
+    if (Math.abs(rr - RING_RADIUS) < 3) return true;
+    for (let i = 0; i < colliders.length; i++) {
+      const c = colliders[i]!;
+      const dx = c.x - x, dz = c.z - z;
+      const min = c.r + pad;
+      if (dx * dx + dz * dz < min * min) return true;
+    }
+    return false;
+  };
   let placed = 0;
   for (let tries = 0; tries < 2000 && placed < 140; tries++) {
     const a = rand() * Math.PI * 2;
@@ -1354,7 +1367,7 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
     const item = { x, z, s, ry: rand() * Math.PI, color };
     if (r <= 48) {
       innerPlacements.push(item);
-      if (r < WORLD_RADIUS + 2) colliders.push({ x, z, r: 0.9 * s });
+      if (r < WORLD_RADIUS + 2) colliders.push({ x, z, r: 0.9 * s, y: groundHeight(x, z), h: 6.5 * s });
     } else {
       outerPlacements.push(item);
     }
@@ -1569,7 +1582,7 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
       _s3.set(1, 1, 1);
       _m4.compose(_v3, _q, _s3);
       caneInst.setMatrixAt(i, _m4);
-      colliders.push({ x, z, r: 0.3 });
+      colliders.push({ x, z, r: 0.3, y: 0, h: 2.2 });
     }
     caneInst.instanceMatrix.needsUpdate = true;
     caneInst.computeBoundingSphere();
@@ -1778,19 +1791,29 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
       sc.bottom = -radius;
       sc.updateProjectionMatrix();
     },
-    update(t, dt, focus) {
-      uTimeUniform.value = t;
-      uFocusUniform.value.copy(focus);
-      if (sun.castShadow) {
-        const texel = (sc.right - sc.left) / Math.max(1, sun.shadow.mapSize.x);
-        const sx = Math.round(focus.x / texel) * texel;
-        const sz = Math.round(focus.z / texel) * texel;
-        sun.position.set(sx + 18, focus.y + 30, sz + 14);
-        sun.target.position.set(sx, focus.y, sz);
-        sun.target.updateMatrixWorld();
-      }
-      sky.position.copy(focus);
-      for (let i = 0; i < animators.length; i++) animators[i]!(t, dt, focus);
-    },
+    update: (() => {
+      let lastSx = NaN, lastSy = NaN, lastSz = NaN;
+      let lastFx = NaN, lastFy = NaN, lastFz = NaN;
+      return (t: number, dt: number, focus: THREE.Vector3) => {
+        uTimeUniform.value = t;
+        uFocusUniform.value.copy(focus);
+        if (sun.castShadow) {
+          const texel = (sc.right - sc.left) / Math.max(1, sun.shadow.mapSize.x);
+          const sx = Math.round(focus.x / texel) * texel;
+          const sz = Math.round(focus.z / texel) * texel;
+          if (sx !== lastSx || focus.y !== lastSy || sz !== lastSz) {
+            lastSx = sx; lastSy = focus.y; lastSz = sz;
+            sun.position.set(sx + 18, focus.y + 30, sz + 14);
+            sun.target.position.set(sx, focus.y, sz);
+            sun.target.updateMatrixWorld();
+          }
+        }
+        if (focus.x !== lastFx || focus.y !== lastFy || focus.z !== lastFz) {
+          lastFx = focus.x; lastFy = focus.y; lastFz = focus.z;
+          sky.position.copy(focus);
+        }
+        for (let i = 0; i < animators.length; i++) animators[i]!(t, dt, focus);
+      };
+    })(),
   };
 }

@@ -1,24 +1,27 @@
 import {
   setImageKeyProvider,
+  type Behavior,
   type ClientMessage,
   type Creation,
+  type Facing,
+  type Rig,
   type ServerMessage,
   type ThemeSettings,
   type WorldInfo,
 } from "./shared.ts";
 
 const TOKEN_PREFIX = "village-token:";
-const memoryTokens = new Map<string, string>();
+const memoryTokens = new Map<string, string | null>();
 
 export function getWorldToken(world: string): string | null {
+  if (memoryTokens.has(world)) return memoryTokens.get(world) ?? null;
   try {
     const stored = localStorage.getItem(`${TOKEN_PREFIX}${world}`);
-    if (stored) {
-      memoryTokens.set(world, stored);
-      return stored;
-    }
-  } catch {}
-  return memoryTokens.get(world) ?? null;
+    memoryTokens.set(world, stored);
+    return stored;
+  } catch {
+    return null;
+  }
 }
 
 export function setWorldToken(world: string, token: string | null): void {
@@ -33,7 +36,7 @@ export function setWorldToken(world: string, token: string | null): void {
 }
 
 export function clearWorldToken(world: string): void {
-  memoryTokens.delete(world);
+  memoryTokens.set(world, null);
   try {
     localStorage.removeItem(`${TOKEN_PREFIX}${world}`);
   } catch {}
@@ -81,9 +84,15 @@ async function readError(res: Response, fallback: string): Promise<ApiError> {
 }
 
 export async function getWorldInfo(world: string): Promise<WorldInfo> {
-  const res = await fetch(`/api/worlds/${encodeURIComponent(world)}`);
-  if (!res.ok) throw await readError(res, `Failed to load village (${res.status})`);
-  return (await res.json()) as WorldInfo;
+  const ctrl = new AbortController();
+  const timer = window.setTimeout(() => ctrl.abort(), 15000);
+  try {
+    const res = await fetch(`/api/worlds/${encodeURIComponent(world)}`, { signal: ctrl.signal });
+    if (!res.ok) throw await readError(res, `Failed to load village (${res.status})`);
+    return (await res.json()) as WorldInfo;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function createWorld(
@@ -136,7 +145,7 @@ export async function listCreations(world: string, key?: string | null): Promise
 
 export async function uploadCreation(
   world: string,
-  body: { image: Blob; preview: Blob; hint: string; artist: string; holiday: string; x: number; z: number; aspect: number; eyes?: "auto" | "off" },
+  body: { image: Blob; preview: Blob; hint: string; artist: string; holiday: string; x: number; z: number; aspect: number; identity?: object | null; rig?: Rig | null },
   key?: string | null,
 ): Promise<Creation> {
   const form = new FormData();
@@ -148,7 +157,8 @@ export async function uploadCreation(
   form.set("x", String(body.x));
   form.set("z", String(body.z));
   form.set("aspect", String(body.aspect));
-  form.set("eyes", body.eyes ?? "auto");
+  if (body.identity) form.set("identity", JSON.stringify(body.identity));
+  if (body.rig) form.set("rig", JSON.stringify(body.rig));
   const res = await fetch(`/api/worlds/${encodeURIComponent(world)}/creations`, {
     method: "POST",
     headers: authHeaders(world, key),
@@ -158,31 +168,59 @@ export async function uploadCreation(
   return ((await res.json()) as { creation: Creation }).creation;
 }
 
-/**
- * Asks the server to "magic polish" a drawing: an image model redraws it as a
- * cleaner, completed picture-book character on white. `image` is null when
- * the model is unavailable.
- */
-export async function polishDrawing(
-  world: string,
-  body: { preview: Blob; hint: string; holiday: string; aspect: number },
-  opts?: { key?: string | null; signal?: AbortSignal },
-): Promise<{ image: string | null; kind: string }> {
-  const form = new FormData();
-  form.set("preview", body.preview, "preview.jpg");
-  form.set("hint", body.hint);
-  form.set("holiday", body.holiday);
-  form.set("aspect", String(body.aspect));
-  // A fresh seed every call, so "Try again" draws a different version.
-  form.set("seed", String(Math.floor(Math.random() * 2 ** 31)));
-  const res = await fetch(`/api/worlds/${encodeURIComponent(world)}/polish`, {
+/** Someone (or something) the server spotted in a photo of a drawing. */
+export interface Subject {
+  kind: string;
+  role: "star" | "friend";
+  /** x0, y0, x1, y1 in 0-1000 of the photo. */
+  box: [number, number, number, number];
+  look: string;
+  hidden: string;
+  name: string;
+  greeting: string;
+  behavior: Behavior;
+  size: number;
+  alive: boolean;
+  /** Wild scribbles keep their real strokes instead of being lifted. */
+  scribble: boolean;
+}
+
+export interface Lifted {
+  image: string;
+  faithful: number | null;
+  facing: Facing;
+  rig: Rig | null;
+}
+
+async function askMagic<T>(world: string, path: "look" | "lift", form: FormData, ms: number): Promise<T> {
+  const res = await fetch(`/api/worlds/${encodeURIComponent(world)}/${path}`, {
     method: "POST",
-    headers: authHeaders(world, opts?.key),
+    headers: authHeaders(world),
     body: form,
-    signal: opts?.signal,
+    signal: AbortSignal.timeout(ms),
   });
-  if (!res.ok) throw await readError(res, "Polish failed");
-  return (await res.json()) as { image: string | null; kind: string };
+  if (!res.ok) throw await readError(res, "The magic fizzled");
+  return (await res.json()) as T;
+}
+
+/** Who is in this photo? Empty when there is no drawing; null when the models are unavailable. */
+export async function lookAtPhoto(world: string, body: { photo: Blob; holiday: string; artist: string }): Promise<Subject[] | null> {
+  const form = new FormData();
+  form.set("photo", body.photo, "photo.jpg");
+  form.set("holiday", body.holiday);
+  form.set("artist", body.artist);
+  return (await askMagic<{ subjects: Subject[] | null }>(world, "look", form, 60_000)).subjects;
+}
+
+/** Lifts one subject off the paper. Null when the models are unavailable. */
+export async function liftDrawing(world: string, body: { crop: Blob; aspect: number; subject: Subject }): Promise<Lifted | null> {
+  const form = new FormData();
+  form.set("crop", body.crop, "crop.jpg");
+  form.set("aspect", String(body.aspect));
+  form.set("kind", body.subject.kind);
+  form.set("look", body.subject.look);
+  form.set("hidden", body.subject.hidden);
+  return (await askMagic<{ lifted: Lifted | null }>(world, "lift", form, 120_000)).lifted;
 }
 
 export async function deleteCreation(world: string, id: string, key?: string | null): Promise<void> {
@@ -199,8 +237,16 @@ export class Live {
   private retry = 500;
   private closed = false;
   private retryTimer: number | null = null;
+  private waitingVisible = false;
   private key: string | null;
   private onAuthError?: () => void;
+  private onVisibility = () => {
+    if (!document.hidden && this.waitingVisible && !this.closed) {
+      this.waitingVisible = false;
+      this.retry = 500;
+      this.connect();
+    }
+  };
 
   constructor(
     private world: string,
@@ -209,11 +255,18 @@ export class Live {
   ) {
     this.key = opts?.key !== undefined ? opts.key : getWorldToken(world);
     this.onAuthError = opts?.onAuthError;
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", this.onVisibility);
+    }
     this.connect();
   }
 
   private connect() {
     if (this.closed) return;
+    if (typeof document !== "undefined" && document.hidden) {
+      this.waitingVisible = true;
+      return;
+    }
     const proto = location.protocol === "https:" ? "wss" : "ws";
     const token = this.key ?? getWorldToken(this.world);
     const qs = token ? `?key=${encodeURIComponent(token)}` : "";
@@ -232,6 +285,10 @@ export class Live {
         this.onAuthError?.();
         return;
       }
+      if (typeof document !== "undefined" && document.hidden) {
+        this.waitingVisible = true;
+        return;
+      }
       this.retryTimer = window.setTimeout(() => this.connect(), this.retry);
       this.retry = Math.min(10000, this.retry * 2);
     };
@@ -239,6 +296,7 @@ export class Live {
 
   setKey(key: string | null) {
     this.key = key;
+    this.waitingVisible = false;
     if (this.retryTimer !== null) {
       clearTimeout(this.retryTimer);
       this.retryTimer = null;
@@ -257,6 +315,10 @@ export class Live {
 
   close() {
     this.closed = true;
+    this.waitingVisible = false;
+    if (typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", this.onVisibility);
+    }
     if (this.retryTimer !== null) {
       clearTimeout(this.retryTimer);
       this.retryTimer = null;

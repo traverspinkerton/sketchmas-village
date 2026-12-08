@@ -6,6 +6,31 @@ export type Behavior = (typeof BEHAVIORS)[number];
 export const FACINGS = ["left", "right", "front"] as const;
 export type Facing = (typeof FACINGS)[number];
 
+/** A point on the cutout image, 0-1000 of its width and height from the top left. */
+export type RigPoint = [number, number];
+export interface RigBone {
+  from: RigPoint;
+  to: RigPoint;
+}
+export interface RigSpot {
+  c: RigPoint;
+  w: number;
+  h: number;
+}
+/** Where the moving parts of a drawing are, so it can walk, wave, blink and talk. */
+export interface Rig {
+  eyes: RigSpot[];
+  mouth: (RigSpot & { open: boolean }) | null;
+  /** Where the head joins the body. */
+  neck: RigPoint | null;
+  arms: RigBone[];
+  legs: RigBone[];
+  wings: RigBone[];
+  tails: RigBone[];
+  /** Ears, ponytails, hat tips and other dangly bits. */
+  floppy: RigBone[];
+}
+
 export interface Creation {
   id: string;
   /** Cute given name, e.g. "Twinkle". */
@@ -32,6 +57,60 @@ export interface Creation {
    * drew eyes or chose "no googly eyes". Missing on older drawings, which means yes.
    */
   googlyEyes?: boolean;
+  /** Present on drawings that came to life with their own moving parts. */
+  rig?: Rig;
+}
+
+const rigNumber = (v: unknown, max = 1000) => {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.round(Math.max(0, Math.min(max, n))) : null;
+};
+
+function rigPoint(raw: unknown): RigPoint | null {
+  if (!Array.isArray(raw) || raw.length < 2) return null;
+  const x = rigNumber(raw[0]);
+  const y = rigNumber(raw[1]);
+  return x === null || y === null ? null : [x, y];
+}
+
+function rigSpot(raw: unknown): RigSpot | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  const c = rigPoint(r.c);
+  const w = rigNumber(r.w);
+  const h = rigNumber(r.h);
+  return c && w && h ? { c, w, h } : null;
+}
+
+function rigBones(raw: unknown, max: number): RigBone[] {
+  if (!Array.isArray(raw)) return [];
+  const out: RigBone[] = [];
+  for (const item of raw) {
+    const from = rigPoint((item as Record<string, unknown> | null)?.from);
+    const to = rigPoint((item as Record<string, unknown> | null)?.to);
+    if (from && to && Math.hypot(to[0] - from[0], to[1] - from[1]) > 12) out.push({ from, to });
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+export const emptyRig = (): Rig => ({ eyes: [], mouth: null, neck: null, arms: [], legs: [], wings: [], tails: [], floppy: [] });
+
+/** Keeps only well-formed, bounded rig data. Never throws. */
+export function sanitizeRig(raw: unknown): Rig | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  const mouth = rigSpot(r.mouth);
+  return {
+    eyes: (Array.isArray(r.eyes) ? r.eyes : []).slice(0, 6).map(rigSpot).filter((e) => e !== null),
+    mouth: mouth ? { ...mouth, open: (r.mouth as Record<string, unknown>).open === true } : null,
+    neck: rigPoint(r.neck),
+    arms: rigBones(r.arms, 6),
+    legs: rigBones(r.legs, 8),
+    wings: rigBones(r.wings, 4),
+    tails: rigBones(r.tails, 3),
+    floppy: rigBones(r.floppy, 8),
+  };
 }
 
 export const CHARACTER_IDS = ["penguin", "bunny", "bear", "fox", "cat", "frog"] as const;

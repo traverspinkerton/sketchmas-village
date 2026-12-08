@@ -217,6 +217,23 @@ interface ConfettiPiece {
 
 const CONFETTI_COLORS = ["#e63946", "#ffd54a", "#2f7d5b", "#4cc9f0", "#ff8fab", "#c77dff", "#ff9f1c"];
 
+const UNIT_STAR_PATH: Path2D | null = (() => {
+  if (typeof Path2D === "undefined") return null;
+  const p = new Path2D();
+  const spikes = 5, outer = 0.65, inner = 0.3;
+  let rot = -Math.PI / 2;
+  const step = Math.PI / spikes;
+  p.moveTo(0, -outer);
+  for (let i = 0; i < spikes; i++) {
+    p.lineTo(Math.cos(rot) * outer, Math.sin(rot) * outer);
+    rot += step;
+    p.lineTo(Math.cos(rot) * inner, Math.sin(rot) * inner);
+    rot += step;
+  }
+  p.closePath();
+  return p;
+})();
+
 export class Celebration {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
@@ -225,11 +242,15 @@ export class Celebration {
   private raf = 0;
   private lastT = 0;
   private bannerTimer = 0;
+  private w = 0;
+  private h = 0;
 
   constructor() {
     const canvas = document.createElement("canvas");
     canvas.id = "confetti-canvas";
     canvas.className = "confetti-canvas";
+    canvas.width = 0;
+    canvas.height = 0;
     canvas.setAttribute("aria-hidden", "true");
 
     const banner = document.createElement("div");
@@ -258,12 +279,14 @@ export class Celebration {
   }
 
   private spawnBurst(): void {
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
     const w = window.innerWidth;
     const h = window.innerHeight;
-    this.canvas.width = Math.round(w * dpr);
-    this.canvas.height = Math.round(h * dpr);
-    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.w = w;
+    this.h = h;
+    // Confetti is fast-moving particles: DPR 1 cuts backing store & fill cost 4x on retina.
+    this.canvas.width = w;
+    this.canvas.height = h;
+    this.ctx.setTransform(1, 0, 0, 1, 0, 0);
 
     const shapes: Array<ConfettiPiece["shape"]> = ["rect", "circle", "star"];
     for (let i = 0; i < 84; i++) {
@@ -293,10 +316,17 @@ export class Celebration {
   }
 
   private tick = (now: number) => {
+    if (document.hidden) {
+      this.pieces.length = 0;
+      this.canvas.width = 0;
+      this.canvas.height = 0;
+      this.raf = 0;
+      return;
+    }
     const dt = Math.min(0.05, (now - this.lastT) / 1000);
     this.lastT = now;
-    const w = window.innerWidth;
-    const h = window.innerHeight;
+    const w = this.w;
+    const h = this.h;
     const ctx = this.ctx;
     ctx.clearRect(0, 0, w, h);
 
@@ -324,8 +354,13 @@ export class Celebration {
         ctx.arc(0, 0, p.size * 0.45, 0, Math.PI * 2);
         ctx.fill();
       } else if (p.shape === "star") {
-        drawStar(ctx, 5, p.size * 0.65, p.size * 0.3);
-        ctx.fill();
+        if (UNIT_STAR_PATH) {
+          ctx.scale(p.size, p.size);
+          ctx.fill(UNIT_STAR_PATH);
+        } else {
+          drawStar(ctx, 5, p.size * 0.65, p.size * 0.3);
+          ctx.fill();
+        }
       } else {
         ctx.fillRect(-p.size * 0.5, -p.size * 0.32, p.size, p.size * 0.64);
       }
@@ -335,7 +370,9 @@ export class Celebration {
     if (this.pieces.length > 0) {
       this.raf = requestAnimationFrame(this.tick);
     } else {
-      ctx.clearRect(0, 0, w, h);
+      // Release backing buffer memory when idle.
+      this.canvas.width = 0;
+      this.canvas.height = 0;
       this.raf = 0;
     }
   };
@@ -405,6 +442,8 @@ export class FriendFinder {
   private label: HTMLElement;
   private arrow: HTMLElement;
   private target: FriendTarget | null = null;
+  private lastNear: boolean | null = null;
+  private lastAngleBucket = NaN;
 
   constructor(onTap: (id: string) => void) {
     const btn = document.createElement("button");
@@ -456,18 +495,24 @@ export class FriendFinder {
     if (!this.target || !targetPos) return;
     const dx = targetPos.x - playerPos.x;
     const dz = targetPos.z - playerPos.z;
-    const dist = Math.hypot(dx, dz);
-    this.btn.classList.toggle("is-near", dist < 5.5);
-    if (dist < 0.2) return;
+    const distSq = dx * dx + dz * dz;
+    const near = distSq < 5.5 * 5.5;
+    if (near !== this.lastNear) {
+      this.lastNear = near;
+      this.btn.classList.toggle("is-near", near);
+    }
+    if (distSq < 0.04) return;
     // Camera forward in XZ is (-sin(yaw), -cos(yaw)); right is (cos(yaw), -sin(yaw)).
-    const fwdX = -Math.sin(cameraYaw);
-    const fwdZ = -Math.cos(cameraYaw);
-    const rightX = Math.cos(cameraYaw);
-    const rightZ = -Math.sin(cameraYaw);
-    const forwardDot = dx * fwdX + dz * fwdZ;
-    const rightDot = dx * rightX + dz * rightZ;
+    const sinY = Math.sin(cameraYaw);
+    const cosY = Math.cos(cameraYaw);
+    const forwardDot = -dx * sinY - dz * cosY;
+    const rightDot = dx * cosY - dz * sinY;
     const screenAngleRad = Math.atan2(rightDot, forwardDot);
-    this.arrow.style.transform = `rotate(${screenAngleRad.toFixed(3)}rad)`;
+    const bucket = Math.round(screenAngleRad * 200);
+    if (bucket !== this.lastAngleBucket) {
+      this.lastAngleBucket = bucket;
+      this.arrow.style.transform = `rotate(${(bucket / 200).toFixed(3)}rad)`;
+    }
   }
 }
 

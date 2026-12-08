@@ -89,11 +89,7 @@ function paintPart(
   sy = 1,
   sz = 1,
 ): THREE.BufferGeometry {
-  let g = geo;
-  if (geo.index) {
-    g = geo.toNonIndexed();
-    geo.dispose();
-  }
+  const g = geo;
   _pv3.set(px, py, pz);
   _pe.set(rx, ry, rz);
   _pq.setFromEuler(_pe);
@@ -598,6 +594,7 @@ export interface CharacterModel {
   body: THREE.Group;
   flippers: THREE.Mesh[];
   feet: THREE.Mesh[];
+  idlePose?: boolean;
 }
 
 /** Builds one of the controllable 3D characters with a scarf and seasonal hat. */
@@ -637,6 +634,20 @@ export function makePenguin(theme: Theme, scarf: string): CharacterModel {
 
 /** Animates a character's walk/waddle/hop given how fast it's moving. */
 export function waddle(p: CharacterModel, t: number, moving: number, airborne: boolean) {
+  if (moving === 0 && !airborne) {
+    if (p.idlePose) return;
+    p.body.rotation.z = 0;
+    p.body.position.y = 0;
+    p.flippers[0]!.rotation.z = -0.30;
+    p.flippers[1]!.rotation.z = 0.30;
+    p.flippers[0]!.rotation.x = 0;
+    p.flippers[1]!.rotation.x = 0;
+    p.feet[0]!.position.z = 0.12;
+    p.feet[1]!.position.z = 0.12;
+    p.idlePose = true;
+    return;
+  }
+  p.idlePose = false;
   const phase = t * 11;
   const s = Math.sin(phase);
   const bouncy = p.character === "bunny" || p.character === "frog";

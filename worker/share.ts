@@ -15,7 +15,7 @@
  * A drawing is public only while its card exists. Deleting or evicting the drawing deletes the card.
  */
 import type { Env } from "../alchemy.run.ts";
-import { WORLD_ID_RE, type Creation, type WorldInfo } from "../src/shared.ts";
+import { WORLD_ID_RE, type WorldInfo } from "../src/shared.ts";
 import {
   BRAND,
   CREATION_ID_RE,
@@ -112,12 +112,12 @@ export async function uploadShareCard(request: Request, env: Env, world: string)
   if (!size) return error(400, "card must be a PNG.");
   if (size.w !== SHARE_CARD_W || size.h !== SHARE_CARD_H) return error(400, `card must be ${SHARE_CARD_W}×${SHARE_CARD_H}.`);
 
-  const meta = await worldInfo(env, world);
-  const village = displayName(world, meta);
   const creationId = String(form.get("creationId") ?? "");
   const httpMetadata = { contentType: "image/png", cacheControl: "public, max-age=300" };
 
   if (!creationId) {
+    const meta = await worldInfo(env, world);
+    const village = displayName(world, meta);
     if (!(await canPubliclyShare(env, world, meta))) {
       return error(403, "This village is private, so it has no public village card. You can still share single drawings.");
     }
@@ -126,10 +126,14 @@ export async function uploadShareCard(request: Request, env: Env, world: string)
   }
 
   if (!CREATION_ID_RE.test(creationId)) return error(400, "Invalid creationId.");
-  const creation = (await env.WORLD.getByName(world).list()).find((c: Creation) => c.id === creationId);
+  const stub = env.WORLD.getByName(world);
+  const [meta, creation, prev] = await Promise.all([
+    stub.getInfo(world),
+    stub.getCreation(creationId),
+    env.DRAWINGS.head(cardKey(world, creationId)),
+  ]);
+  const village = displayName(world, meta);
   if (!creation) return error(404, "No such drawing.");
-
-  const prev = await env.DRAWINGS.head(cardKey(world, creationId));
   if (prev && Date.now() - prev.uploaded.getTime() < 3000) return error(429, "Just shared! Give it a moment.");
 
   const showArtist = form.get("showArtist") === "1";
@@ -167,7 +171,10 @@ async function sharedInfo(env: Env, world: string, id: string): Promise<SharedCh
   }
 }
 
-function servePng(object: R2ObjectBody, cache: string): Response {
+function servePng(object: R2Object | R2ObjectBody, cache: string): Response {
+  if (!("body" in object)) {
+    return new Response(null, { status: 304, headers: { "cache-control": cache, etag: object.httpEtag } });
+  }
   return new Response(object.body, {
     headers: { "content-type": "image/png", "cache-control": cache, etag: object.httpEtag, "x-content-type-options": "nosniff" },
   });
@@ -237,9 +244,8 @@ async function pageMeta(env: Env, url: URL): Promise<PageMeta> {
   if (w && WORLD_ID_RE.test(w[1]!)) {
     const world = w[1]!;
     // Locked (or unknown) villages get the generic preview: no name, no card.
-    const info = await worldInfo(env, world);
+    const [info, card] = await Promise.all([worldInfo(env, world), env.DRAWINGS.head(villageKey(world))]);
     if (!(await canPubliclyShare(env, world, info))) return { ...generic, url: abs(`/w/${world}`) };
-    const card = await env.DRAWINGS.head(villageKey(world));
     const name = displayName(world, info); // current name, even if renamed since the card was made
     return {
       title: `${name} · ${BRAND}`,
@@ -253,10 +259,12 @@ async function pageMeta(env: Env, url: URL): Promise<PageMeta> {
 }
 
 async function servePage(request: Request, env: ShareEnv, url: URL): Promise<Response> {
-  const asset = await env.ASSETS.fetch(new Request(new URL("/", url.origin), { headers: { accept: request.headers.get("accept") ?? "text/html" } }));
+  const [asset, meta] = await Promise.all([
+    env.ASSETS.fetch(new Request(new URL("/", url.origin), { headers: { accept: request.headers.get("accept") ?? "text/html" } })),
+    pageMeta(env, url),
+  ]);
   const type = asset.headers.get("content-type") ?? "";
   if (!asset.ok || !type.includes("text/html")) return asset;
-  const meta = await pageMeta(env, url);
   const headers = new Headers(asset.headers);
   headers.set("cache-control", "no-cache");
   headers.delete("content-length");
@@ -289,8 +297,15 @@ export async function handleShare(request: Request, env: Env, url: URL): Promise
   const world = m[1]!;
 
   if (m[2] === "village.png") {
-    if (m[3] || !(await canPubliclyShare(env, world))) return error(404, "Not found");
-    const obj = await env.DRAWINGS.get(villageKey(world));
+    if (m[3]) return error(404, "Not found");
+    const [allowed, obj] = await Promise.all([
+      canPubliclyShare(env, world),
+      env.DRAWINGS.get(villageKey(world), { onlyIf: request.headers }),
+    ]);
+    if (!allowed) {
+      if (obj && "body" in obj) void obj.body.cancel();
+      return error(404, "Not found");
+    }
     return obj ? servePng(obj, "public, max-age=300") : error(404, "No village card.");
   }
 
@@ -300,11 +315,17 @@ export async function handleShare(request: Request, env: Env, url: URL): Promise
     return info ? json(info, 200, "public, max-age=30") : error(404, "This drawing hasn't been shared.");
   }
   if (m[3] === "/card.png") {
-    const card = await env.DRAWINGS.get(cardKey(world, id));
+    const card = await env.DRAWINGS.get(cardKey(world, id), { onlyIf: request.headers });
     return card ? servePng(card, "public, max-age=300") : error(404, "This drawing hasn't been shared.");
   }
   // The original cutout is public only because this exact drawing was shared.
-  if (!(await env.DRAWINGS.head(cardKey(world, id)))) return error(404, "This drawing hasn't been shared.");
-  const drawing = await env.DRAWINGS.get(`${world}/${id}.png`);
+  const [hasCard, drawing] = await Promise.all([
+    env.DRAWINGS.head(cardKey(world, id)),
+    env.DRAWINGS.get(`${world}/${id}.png`, { onlyIf: request.headers }),
+  ]);
+  if (!hasCard) {
+    if (drawing && "body" in drawing) void drawing.body.cancel();
+    return error(404, "This drawing hasn't been shared.");
+  }
   return drawing ? servePng(drawing, "public, max-age=300") : error(404, "No such drawing.");
 }

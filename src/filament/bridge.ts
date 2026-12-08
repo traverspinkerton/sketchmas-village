@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import type { LiveGeometry } from "../puppet.ts";
 import type { Theme } from "../theme.ts";
 import {
   graphicsUniforms,
@@ -39,6 +40,13 @@ interface GeoBuffers {
   vertexCount: number;
   indexCount: number;
   indexType32: boolean;
+  refCount: number;
+  hasTangents: boolean;
+  cacheKey?: string;
+  /** Last pose uploaded for a moving puppet (see puppet.ts). */
+  liveVersion?: number;
+  min: [number, number, number];
+  max: [number, number, number];
 }
 
 interface MatRec {
@@ -54,7 +62,17 @@ interface ObjRec {
   entity: F;
   inst: F;
   geo: GeoBuffers;
-  geoSig: string;
+  geoId: number;
+  geoFlat: boolean;
+  idxVer: number;
+  drawCount: number;
+  posVer: number;
+  normVer: number;
+  colVer: number;
+  uvVer: number;
+  instCount: number;
+  instMatVer: number;
+  instColVer: number;
   matRec: MatRec;
   material: THREE.Material;
   inScene: boolean;
@@ -148,10 +166,28 @@ export interface GeoData {
 
 function readAttr(attr: THREE.BufferAttribute | THREE.InterleavedBufferAttribute, itemSize: number, fill = 0): Float32Array {
   const n = attr.count;
-  const out = new Float32Array(n * itemSize).fill(fill);
   const src = attr.itemSize;
+  const isInterleaved = (attr as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute === true;
+  if (!isInterleaved && attr.array instanceof Float32Array) {
+    const arr = attr.array;
+    if (src === itemSize) {
+      return new Float32Array(arr.subarray(0, n * itemSize));
+    }
+    const out = new Float32Array(n * itemSize);
+    if (fill !== 0) out.fill(fill);
+    const copy = src < itemSize ? src : itemSize;
+    for (let i = 0; i < n; i++) {
+      const si = i * src;
+      const di = i * itemSize;
+      for (let k = 0; k < copy; k++) out[di + k] = arr[si + k]!;
+    }
+    return out;
+  }
+  const out = new Float32Array(n * itemSize);
+  if (fill !== 0) out.fill(fill);
+  const copy = src < itemSize ? src : itemSize;
   for (let i = 0; i < n; i++) {
-    for (let k = 0; k < Math.min(itemSize, src); k++) {
+    for (let k = 0; k < copy; k++) {
       out[i * itemSize + k] = attr.getComponent(i, k);
     }
   }
@@ -168,25 +204,29 @@ function faceNormals(positions: Float32Array): Float32Array {
     let nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
     const l = Math.hypot(nx, ny, nz) || 1;
     nx /= l; ny /= l; nz /= l;
-    for (let v = 0; v < 3; v++) {
-      out[a + v * 3] = nx;
-      out[a + v * 3 + 1] = ny;
-      out[a + v * 3 + 2] = nz;
-    }
+    out[a] = nx; out[a + 1] = ny; out[a + 2] = nz;
+    out[b] = nx; out[b + 1] = ny; out[b + 2] = nz;
+    out[c] = nx; out[c + 1] = ny; out[c + 2] = nz;
   }
   return out;
 }
 
 const _m = new THREE.Matrix4();
 const _nm = new THREE.Matrix3();
-const _v = new THREE.Vector3();
 const _c = new THREE.Color();
+const _mat16: number[] = new Array<number>(16).fill(0);
+const _g0: number[] = [0, 0, 0, 0];
+
+function copyMat16(src: ArrayLike<number>): number[] {
+  for (let i = 0; i < 16; i++) _mat16[i] = src[i]!;
+  return _mat16;
+}
 
 /**
  * Converts a mesh (optionally an InstancedMesh, whose instances are baked into
  * one buffer so the whole batch stays a single Filament draw).
  */
-function meshGeoData(mesh: THREE.Mesh, flat: boolean, useVertexColors: boolean): GeoData {
+function meshGeoData(mesh: THREE.Mesh, flat: boolean, useVertexColors: boolean, populateSwayOrigin = true): GeoData {
   let g = mesh.geometry as THREE.BufferGeometry;
   if (flat && g.index) g = g.toNonIndexed();
   const posAttr = g.getAttribute("position");
@@ -205,12 +245,53 @@ function meshGeoData(mesh: THREE.Mesh, flat: boolean, useVertexColors: boolean):
   const baseCol = colAttr ? readAttr(colAttr, 4, 1) : null;
   const uvAttr = g.getAttribute("uv");
   const baseUv = uvAttr ? readAttr(uvAttr, 2) : null;
-  const baseIdx = g.index ? Array.from(g.index.array as ArrayLike<number>) : null;
+  const baseIdx = g.index ? (g.index.array as ArrayLike<number>) : null;
   const idxPer = baseIdx ? baseIdx.length : vCount;
 
   const im = (mesh as THREE.InstancedMesh).isInstancedMesh ? (mesh as THREE.InstancedMesh) : null;
   const instances = im ? im.count : 1;
   const total = vCount * instances;
+  const min: [number, number, number] = [Infinity, Infinity, Infinity];
+  const max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
+
+  if (!im) {
+    // Fast path for non-instanced meshes: reuse basePos/baseNorm directly without extra copies.
+    const c0 = new Float32Array(vCount * 4);
+    const c1 = new Float32Array(vCount * 4);
+    const c2 = new Float32Array(vCount * 4);
+    let minX = Infinity, minY = Infinity, minZ = Infinity;
+    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    const ow = mesh.matrixWorld.elements;
+    const originX = ow[12]!, originZ = ow[14]!;
+    for (let i = 0; i < vCount; i++) {
+      const s3 = i * 3, d4 = i * 4;
+      const px = basePos[s3]!, py = basePos[s3 + 1]!, pz = basePos[s3 + 2]!;
+      c0[d4] = px; c0[d4 + 1] = py; c0[d4 + 2] = pz; c0[d4 + 3] = 1;
+      c2[d4] = baseNorm[s3]!; c2[d4 + 1] = baseNorm[s3 + 1]!; c2[d4 + 2] = baseNorm[s3 + 2]!;
+      if (populateSwayOrigin) {
+        c1[d4] = originX; c1[d4 + 1] = originZ; c1[d4 + 3] = 1;
+      }
+      if (px < minX) minX = px;
+      if (py < minY) minY = py;
+      if (pz < minZ) minZ = pz;
+      if (px > maxX) maxX = px;
+      if (py > maxY) maxY = py;
+      if (pz > maxZ) maxZ = pz;
+    }
+    min[0] = minX; min[1] = minY; min[2] = minZ;
+    max[0] = maxX; max[1] = maxY; max[2] = maxZ;
+    const colors = baseCol ?? new Float32Array(vCount * 4).fill(1);
+    const uvs = baseUv ?? new Float32Array(vCount * 2);
+    const indices = vCount > 65535 ? new Uint32Array(idxPer) : new Uint16Array(idxPer);
+    if (baseIdx) {
+      indices.set(baseIdx);
+    } else {
+      for (let i = 0; i < idxPer; i++) indices[i] = i;
+    }
+    if (g !== mesh.geometry) g.dispose();
+    return { positions: basePos, normals: baseNorm, colors, uvs, c0, c1, c2, indices, min, max };
+  }
+
   const positions = new Float32Array(total * 3);
   const normals = new Float32Array(total * 3);
   const colors = new Float32Array(total * 4).fill(1);
@@ -219,49 +300,52 @@ function meshGeoData(mesh: THREE.Mesh, flat: boolean, useVertexColors: boolean):
   const c1 = new Float32Array(total * 4);
   const c2 = new Float32Array(total * 4);
   const indices = total > 65535 ? new Uint32Array(idxPer * instances) : new Uint16Array(idxPer * instances);
-  const min: [number, number, number] = [Infinity, Infinity, Infinity];
-  const max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
+  const ow = mesh.matrixWorld.elements;
+  const owx = ow[12]!, owz = ow[14]!;
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
 
   for (let k = 0; k < instances; k++) {
-    let tx = 0, tz = 0, yaw = 0, scale = 1;
+    im.getMatrixAt(k, _m);
+    _nm.getNormalMatrix(_m);
+    const e = _m.elements;
+    const ne = _nm.elements;
+    const e0 = e[0]!, e1 = e[1]!, e2 = e[2]!, e4 = e[4]!, e5 = e[5]!, e6 = e[6]!;
+    const e8 = e[8]!, e9 = e[9]!, e10 = e[10]!, e12 = e[12]!, e13 = e[13]!, e14 = e[14]!;
+    const n0 = ne[0]!, n1 = ne[1]!, n2 = ne[2]!, n3 = ne[3]!, n4 = ne[4]!, n5 = ne[5]!, n6 = ne[6]!, n7 = ne[7]!, n8 = ne[8]!;
+    const originX = e12 + owx;
+    const originZ = e14 + owz;
+    const yaw = Math.atan2(e8, e0);
+    const scale = Math.hypot(e0, e1, e2);
     let ir = 1, ig = 1, ib = 1;
-    if (im) {
-      im.getMatrixAt(k, _m);
-      _nm.getNormalMatrix(_m);
-      const e = _m.elements;
-      tx = e[12]!;
-      tz = e[14]!;
-      yaw = Math.atan2(e[8]!, e[0]!);
-      scale = Math.hypot(e[0]!, e[1]!, e[2]!);
-      if (im.instanceColor) {
-        im.getColorAt(k, _c);
-        ir = _c.r; ig = _c.g; ib = _c.b;
-      }
+    if (im.instanceColor) {
+      im.getColorAt(k, _c);
+      ir = _c.r; ig = _c.g; ib = _c.b;
     }
-    // Sway origin includes the object's own placement (world.ts uses modelMatrix + instanceMatrix).
-    const ow = mesh.matrixWorld.elements;
-    const originX = tx + ow[12]!, originZ = tz + ow[14]!;
     const vBase = k * vCount;
     for (let i = 0; i < vCount; i++) {
       const s3 = i * 3, d3 = (vBase + i) * 3, d4 = (vBase + i) * 4, d2 = (vBase + i) * 2;
-      let px = basePos[s3]!, py = basePos[s3 + 1]!, pz = basePos[s3 + 2]!;
-      let nx = baseNorm[s3]!, ny = baseNorm[s3 + 1]!, nz = baseNorm[s3 + 2]!;
-      c0[d4] = px; c0[d4 + 1] = py; c0[d4 + 2] = pz; c0[d4 + 3] = 1;
-      if (im) {
-        _v.set(px, py, pz).applyMatrix4(_m);
-        px = _v.x; py = _v.y; pz = _v.z;
-        _v.set(nx, ny, nz).applyMatrix3(_nm).normalize();
-        nx = _v.x; ny = _v.y; nz = _v.z;
-      }
+      const lx = basePos[s3]!, ly = basePos[s3 + 1]!, lz = basePos[s3 + 2]!;
+      const bnx = baseNorm[s3]!, bny = baseNorm[s3 + 1]!, bnz = baseNorm[s3 + 2]!;
+      c0[d4] = lx; c0[d4 + 1] = ly; c0[d4 + 2] = lz; c0[d4 + 3] = 1;
+      const px = e0 * lx + e4 * ly + e8 * lz + e12;
+      const py = e1 * lx + e5 * ly + e9 * lz + e13;
+      const pz = e2 * lx + e6 * ly + e10 * lz + e14;
+      let nx = n0 * bnx + n3 * bny + n6 * bnz;
+      let ny = n1 * bnx + n4 * bny + n7 * bnz;
+      let nz = n2 * bnx + n5 * bny + n8 * bnz;
+      const nl = Math.hypot(nx, ny, nz);
+      if (nl > 0) { const inv = 1 / nl; nx *= inv; ny *= inv; nz *= inv; }
       positions[d3] = px; positions[d3 + 1] = py; positions[d3 + 2] = pz;
       normals[d3] = nx; normals[d3 + 1] = ny; normals[d3 + 2] = nz;
       c2[d4] = nx; c2[d4 + 1] = ny; c2[d4 + 2] = nz;
       c1[d4] = originX; c1[d4 + 1] = originZ; c1[d4 + 2] = yaw; c1[d4 + 3] = scale;
       if (baseCol) {
-        colors[d4] = baseCol[i * 4]! * ir;
-        colors[d4 + 1] = baseCol[i * 4 + 1]! * ig;
-        colors[d4 + 2] = baseCol[i * 4 + 2]! * ib;
-        colors[d4 + 3] = baseCol[i * 4 + 3]!;
+        const sc = i * 4;
+        colors[d4] = baseCol[sc]! * ir;
+        colors[d4 + 1] = baseCol[sc + 1]! * ig;
+        colors[d4 + 2] = baseCol[sc + 2]! * ib;
+        colors[d4 + 3] = baseCol[sc + 3]!;
       } else {
         colors[d4] = ir; colors[d4 + 1] = ig; colors[d4 + 2] = ib; colors[d4 + 3] = 1;
       }
@@ -269,12 +353,12 @@ function meshGeoData(mesh: THREE.Mesh, flat: boolean, useVertexColors: boolean):
         uvs[d2] = baseUv[i * 2]!;
         uvs[d2 + 1] = baseUv[i * 2 + 1]!;
       }
-      if (px < min[0]) min[0] = px;
-      if (py < min[1]) min[1] = py;
-      if (pz < min[2]) min[2] = pz;
-      if (px > max[0]) max[0] = px;
-      if (py > max[1]) max[1] = py;
-      if (pz > max[2]) max[2] = pz;
+      if (px < minX) minX = px;
+      if (py < minY) minY = py;
+      if (pz < minZ) minZ = pz;
+      if (px > maxX) maxX = px;
+      if (py > maxY) maxY = py;
+      if (pz > maxZ) maxZ = pz;
     }
     const iBase = k * idxPer;
     if (baseIdx) {
@@ -283,6 +367,8 @@ function meshGeoData(mesh: THREE.Mesh, flat: boolean, useVertexColors: boolean):
       for (let i = 0; i < idxPer; i++) indices[iBase + i] = vBase + i;
     }
   }
+  min[0] = minX; min[1] = minY; min[2] = minZ;
+  max[0] = maxX; max[1] = maxY; max[2] = maxZ;
   if (g !== mesh.geometry) g.dispose();
   return { positions, normals, colors, uvs, c0, c1, c2, indices, min, max };
 }
@@ -348,7 +434,7 @@ function glowBillboardGeoData(geo: THREE.BufferGeometry): GeoData {
     c0[i * 4 + 3] = off[i * 2 + 1]!;
   }
   const idx = geo.index!;
-  const indices = new Uint16Array(Array.from(idx.array as ArrayLike<number>));
+  const indices = new Uint16Array(idx.array as ArrayLike<number>);
   return {
     positions: pos,
     normals: null,
@@ -477,7 +563,7 @@ export function createFilamentGraphics(opts: FilamentGraphicsOptions): FilamentG
       stats.drawn = bridge.drawnCount;
       ms += stats.frameMs;
       frames++;
-      if (now - badgeAt > 500) {
+      if (showStats && now - badgeAt > 500) {
         badge.set(`Filament · ${three.style} · ${three.tier} · ${stats.drawn} objects · ${(ms / frames).toFixed(1)} ms CPU/frame`);
         badgeAt = now;
         ms = 0;
@@ -519,7 +605,10 @@ export class Bridge {
   private materials = new Map<MaterialName, F>();
   private matRecs = new Map<THREE.Material, MatRec>();
   private textures = new Map<THREE.Texture, { tex: F; version: number }>();
+  private sharedGeos = new Map<string, GeoBuffers>();
   private records = new Map<THREE.Object3D, ObjRec>();
+  private texCanvas: HTMLCanvasElement | null = null;
+  private texCtx: CanvasRenderingContext2D | null = null;
   private white: F;
   private linearSampler: F;
   private nearestSampler: F;
@@ -531,7 +620,6 @@ export class Bridge {
 
   // Post-processing
   private post: Record<"bright" | "blurH1" | "blurV1" | "blurH2" | "blurV2" | "final" | "fxaa", PostPass> | null = null;
-  private targets: { tex: F[]; rts: F[] } = { tex: [], rts: [] };
   private rt: Record<string, { rt: F; color: F; depth?: F; w: number; h: number }> = {};
   private postCameraEntity: F;
   private postCamera: F;
@@ -540,8 +628,15 @@ export class Bridge {
   private width = 1;
   private height = 1;
   private dpr = 1;
+  private finalToSwapChain = false;
+  private lastSunCastShadow: boolean | null = null;
+  private lastPostKey = "";
+  private g1: number[] = [NaN, NaN, NaN, NaN];
+  private g2: number[] = [NaN, NaN, NaN, NaN];
+  private global3Init = false;
 
   // Static per-theme values pushed into every lit/unlit material instance.
+  private trackExport: boolean;
   private tracked = new WeakMap<object, Tracked>();
   private textureSources = new WeakMap<object, { canvas: HTMLCanvasElement; srgb: boolean }>();
   private themeVals: {
@@ -574,6 +669,7 @@ export class Bridge {
     const params = new URLSearchParams(location.search);
     this.depthMode = Number(params.get("filamentDepth") ?? "1");
     this.debugMode = params.get("filamentDebug") === "depth" ? 1 : 0;
+    this.trackExport = import.meta.env.DEV && params.has("exportAssets");
 
     this.engine = F.Engine.create(canvas, { antialias: false, alpha: false });
     this.swapChain = this.engine.createSwapChain();
@@ -828,6 +924,8 @@ export class Bridge {
     p.final.mi.setFloatParameter("dpr", dpr);
     bind(p.fxaa, null, [["source", r.ldr!.color, lin]]);
     p.fxaa.mi.setFloat2Parameter("texelSize", [1 / pw, 1 / ph]);
+    this.finalToSwapChain = false;
+    this.lastPostKey = "";
   }
 
   // -------------------------------------------------------------------------
@@ -841,18 +939,50 @@ export class Bridge {
     const img = tex.image as (CanvasImageSource & { width: number; height: number }) | { data: ArrayLike<number>; width: number; height: number } | undefined;
     if (!img || !img.width || !img.height) return cached?.tex ?? this.white;
     const w = img.width, h = img.height;
-    // Source canvas (DataTextures are copied into one so mip levels can be drawn from it).
-    const src = document.createElement("canvas");
-    src.width = w;
-    src.height = h;
-    const sctx = src.getContext("2d", { willReadFrequently: true })!;
+    let level0: Uint8Array;
+    let exportCanvas: HTMLCanvasElement | null = null;
     if ("data" in img && img.data) {
-      const data = new Uint8ClampedArray(img.data as ArrayLike<number>);
-      if (data.length !== w * h * 4) return cached?.tex ?? this.white;
-      sctx.putImageData(new ImageData(data, w, h), 0, 0);
+      const raw = img.data;
+      if (raw.length !== w * h * 4) return cached?.tex ?? this.white;
+      if (raw instanceof Uint8Array || raw instanceof Uint8ClampedArray) {
+        level0 = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+      } else {
+        level0 = new Uint8Array(raw);
+      }
+      if (this.trackExport) {
+        exportCanvas = document.createElement("canvas");
+        exportCanvas.width = w;
+        exportCanvas.height = h;
+        exportCanvas.getContext("2d")!.putImageData(new ImageData(new Uint8ClampedArray(level0), w, h), 0, 0);
+      }
     } else {
-      sctx.drawImage(img as CanvasImageSource, 0, 0);
+      let readData: Uint8ClampedArray | null = null;
+      if (img instanceof HTMLCanvasElement) {
+        const ctx = img.getContext("2d", { willReadFrequently: true });
+        if (ctx) readData = ctx.getImageData(0, 0, w, h).data;
+        if (this.trackExport) exportCanvas = img;
+      }
+      if (!readData) {
+        if (!this.texCanvas) {
+          this.texCanvas = document.createElement("canvas");
+          this.texCtx = this.texCanvas.getContext("2d", { willReadFrequently: true })!;
+        }
+        const c = this.texCanvas;
+        const ctx = this.texCtx!;
+        c.width = w;
+        c.height = h;
+        ctx.drawImage(img as CanvasImageSource, 0, 0);
+        readData = ctx.getImageData(0, 0, w, h).data;
+        if (this.trackExport) {
+          exportCanvas = document.createElement("canvas");
+          exportCanvas.width = w;
+          exportCanvas.height = h;
+          exportCanvas.getContext("2d")!.drawImage(c, 0, 0);
+        }
+      }
+      level0 = new Uint8Array(readData.buffer, readData.byteOffset, readData.byteLength);
     }
+
     const srgb = tex.colorSpace === THREE.SRGBColorSpace;
     const levels = Math.floor(Math.log2(Math.max(w, h))) + 1;
     const ftex = F.Texture.Builder()
@@ -863,27 +993,47 @@ export class Bridge {
       .format(srgb ? F.Texture$InternalFormat.SRGB8_A8 : F.Texture$InternalFormat.RGBA8)
       .usage(8 | 16) // UPLOADABLE | SAMPLEABLE
       .build(this.engine);
-    // Mipmaps are built on the CPU: generateMipmaps() needs usage flags the web bindings don't expose.
-    const lvl = document.createElement("canvas");
-    const lctx = lvl.getContext("2d", { willReadFrequently: true })!;
-    for (let l = 0; l < levels; l++) {
-      const lw = Math.max(1, w >> l), lh = Math.max(1, h >> l);
-      let data: Uint8ClampedArray;
-      if (l === 0) {
-        data = sctx.getImageData(0, 0, w, h).data;
-      } else {
-        lvl.width = lw;
-        lvl.height = lh;
-        lctx.clearRect(0, 0, lw, lh);
-        lctx.imageSmoothingQuality = "high";
-        lctx.drawImage(src, 0, 0, lw, lh);
-        data = lctx.getImageData(0, 0, lw, lh).data;
+
+    // Build mipmaps on CPU with a 2x2 box filter from previous level (avoids N canvas drawImage + getImageData readbacks).
+    ftex.setImage(this.engine, 0, F.PixelBuffer(level0, F.PixelDataFormat.RGBA, F.PixelDataType.UBYTE));
+    let prev = level0;
+    let pw = w;
+    let ph = h;
+    for (let l = 1; l < levels; l++) {
+      const lw = Math.max(1, pw >> 1);
+      const lh = Math.max(1, ph >> 1);
+      const next = new Uint8Array(lw * lh * 4);
+      const pw4 = pw * 4;
+      for (let y = 0; y < lh; y++) {
+        const sy0 = y * 2;
+        const sy1 = sy0 + 1 < ph ? sy0 + 1 : sy0;
+        const row0 = sy0 * pw4;
+        const row1 = sy1 * pw4;
+        let dst = y * lw * 4;
+        for (let x = 0; x < lw; x++) {
+          const sx0 = x * 2;
+          const sx1 = sx0 + 1 < pw ? sx0 + 1 : sx0;
+          const o00 = row0 + sx0 * 4;
+          const o10 = row0 + sx1 * 4;
+          const o01 = row1 + sx0 * 4;
+          const o11 = row1 + sx1 * 4;
+          next[dst] = (prev[o00]! + prev[o10]! + prev[o01]! + prev[o11]! + 2) >> 2;
+          next[dst + 1] = (prev[o00 + 1]! + prev[o10 + 1]! + prev[o01 + 1]! + prev[o11 + 1]! + 2) >> 2;
+          next[dst + 2] = (prev[o00 + 2]! + prev[o10 + 2]! + prev[o01 + 2]! + prev[o11 + 2]! + 2) >> 2;
+          next[dst + 3] = (prev[o00 + 3]! + prev[o10 + 3]! + prev[o01 + 3]! + prev[o11 + 3]! + 2) >> 2;
+          dst += 4;
+        }
       }
-      ftex.setImage(this.engine, l, F.PixelBuffer(new Uint8Array(data.buffer, data.byteOffset, data.byteLength), F.PixelDataFormat.RGBA, F.PixelDataType.UBYTE));
+      ftex.setImage(this.engine, l, F.PixelBuffer(next, F.PixelDataFormat.RGBA, F.PixelDataType.UBYTE));
+      prev = next;
+      pw = lw;
+      ph = lh;
     }
     if (cached) this.engine.destroyTexture(cached.tex);
     this.textures.set(tex, { tex: ftex, version: tex.version });
-    this.textureSources.set(ftex, { canvas: src, srgb });
+    if (this.trackExport && exportCanvas) {
+      this.textureSources.set(ftex, { canvas: exportCanvas, srgb });
+    }
     return ftex;
   }
 
@@ -1146,9 +1296,10 @@ export class Bridge {
     };
   }
 
-  /** Creates a material instance that remembers its parameters, so scenes can be exported for the native apps. */
+  /** Creates a material instance (recording its parameters only when asset export is active). */
   private instance(name: MaterialName): F {
     const mi = this.materials.get(name)!.createInstance();
+    if (!this.trackExport) return mi;
     const t: Tracked = { params: {}, raster: {} };
     this.tracked.set(mi, t);
     const wrap = (method: string, record: (...a: F[]) => void) => {
@@ -1227,8 +1378,8 @@ export class Bridge {
               castShadows: o.castShadow,
               receiveShadows: o.receiveShadow,
               culling: !(matRec.name.startsWith("sv_billboard") || matRec.name === "sv_sky") && o.frustumCulled,
-              priority: matRec.name === "sv_sky" ? 0 : 4,
-              box: this.boxOf(o, instances ? this.buildGeoData(o, m, matRec) : geo, matRec),
+              priority: matRec.name === "sv_sky" ? 7 : 4,
+              box: this.boxOfBounds(instances ? this.buildGeoData(o, m, matRec) : geo, matRec),
               instances,
             };
           }
@@ -1247,17 +1398,90 @@ export class Bridge {
   // -------------------------------------------------------------------------
   // Geometry
 
-  private geoSignature(obj: THREE.Object3D, m: THREE.Material): string {
+  private geoChanged(rec: ObjRec, obj: THREE.Object3D, m: THREE.Material): boolean {
     const g = (obj as THREE.Mesh).geometry as THREE.BufferGeometry | undefined;
-    if (!g) return "sprite";
-    let s = `${g.uuid}|${g.index?.version ?? -1}|${g.drawRange.count}|${(m as THREE.MeshStandardMaterial).flatShading ? 1 : 0}`;
-    for (const name in g.attributes) s += `|${name}:${(g.attributes[name] as THREE.BufferAttribute).version}`;
+    if (!g) return rec.geoId !== -1;
+    const flat = (m as THREE.MeshStandardMaterial).flatShading === true;
+    const idxVer = g.index?.version ?? -1;
+    const drawCount = g.drawRange.count;
+    const attrs = g.attributes;
+    const posVer = (attrs.position as THREE.BufferAttribute | undefined)?.version ?? -1;
+    const normVer = (attrs.normal as THREE.BufferAttribute | undefined)?.version ?? -1;
+    const colVer = (attrs.color as THREE.BufferAttribute | undefined)?.version ?? -1;
+    const uvVer = (attrs.uv as THREE.BufferAttribute | undefined)?.version ?? -1;
     const im = obj as THREE.InstancedMesh;
-    if (im.isInstancedMesh) s += `|i${im.count}:${im.instanceMatrix.version}:${im.instanceColor?.version ?? -1}`;
-    return s;
+    const isInst = im.isInstancedMesh === true;
+    const instCount = isInst ? im.count : -1;
+    const instMatVer = isInst ? im.instanceMatrix.version : -1;
+    const instColVer = isInst ? (im.instanceColor?.version ?? -1) : -1;
+    return (
+      rec.geoId !== g.id ||
+      rec.geoFlat !== flat ||
+      rec.idxVer !== idxVer ||
+      rec.drawCount !== drawCount ||
+      rec.posVer !== posVer ||
+      rec.normVer !== normVer ||
+      rec.colVer !== colVer ||
+      rec.uvVer !== uvVer ||
+      rec.instCount !== instCount ||
+      rec.instMatVer !== instMatVer ||
+      rec.instColVer !== instColVer
+    );
   }
 
-  private buildGeoData(obj: THREE.Object3D, m: THREE.Material, rec: MatRec): GeoData {
+  private captureGeoState(rec: ObjRec, obj: THREE.Object3D, m: THREE.Material) {
+    const g = (obj as THREE.Mesh).geometry as THREE.BufferGeometry | undefined;
+    if (!g) {
+      rec.geoId = -1;
+      rec.geoFlat = false;
+      rec.idxVer = -1;
+      rec.drawCount = -1;
+      rec.posVer = -1;
+      rec.normVer = -1;
+      rec.colVer = -1;
+      rec.uvVer = -1;
+      rec.instCount = -1;
+      rec.instMatVer = -1;
+      rec.instColVer = -1;
+      return;
+    }
+    const attrs = g.attributes;
+    const im = obj as THREE.InstancedMesh;
+    const isInst = im.isInstancedMesh === true;
+    rec.geoId = g.id;
+    rec.geoFlat = (m as THREE.MeshStandardMaterial).flatShading === true;
+    rec.idxVer = g.index?.version ?? -1;
+    rec.drawCount = g.drawRange.count;
+    rec.posVer = (attrs.position as THREE.BufferAttribute | undefined)?.version ?? -1;
+    rec.normVer = (attrs.normal as THREE.BufferAttribute | undefined)?.version ?? -1;
+    rec.colVer = (attrs.color as THREE.BufferAttribute | undefined)?.version ?? -1;
+    rec.uvVer = (attrs.uv as THREE.BufferAttribute | undefined)?.version ?? -1;
+    rec.instCount = isInst ? im.count : -1;
+    rec.instMatVer = isInst ? im.instanceMatrix.version : -1;
+    rec.instColVer = isInst ? (im.instanceColor?.version ?? -1) : -1;
+  }
+
+  private sharedGeoKey(obj: THREE.Object3D, m: THREE.Material, rec: MatRec): string | null {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh || (obj as THREE.InstancedMesh).isInstancedMesh) return null;
+    if (rec.name.startsWith("sv_billboard")) return null;
+    const clay = m.userData?.clay as { sway?: boolean } | undefined;
+    if (clay?.sway) return null;
+    const g = mesh.geometry as THREE.BufferGeometry | undefined;
+    if (!g) return null;
+    const attrs = g.attributes;
+    const pos = attrs.position as THREE.BufferAttribute | undefined;
+    if (!pos) return null;
+    const flat = (m as THREE.MeshStandardMaterial).flatShading === true ? 1 : 0;
+    const vc = m.vertexColors === true ? 1 : 0;
+    const idxVer = g.index?.version ?? -1;
+    const normVer = (attrs.normal as THREE.BufferAttribute | undefined)?.version ?? -1;
+    const colVer = vc ? ((attrs.color as THREE.BufferAttribute | undefined)?.version ?? -1) : -1;
+    const uvVer = (attrs.uv as THREE.BufferAttribute | undefined)?.version ?? -1;
+    return `${g.id}|${flat}|${vc}|${idxVer}|${pos.version}|${normVer}|${colVer}|${uvVer}|${g.drawRange.count}`;
+  }
+
+  private buildGeoData(obj: THREE.Object3D, m: THREE.Material, rec: MatRec, populateSwayOrigin = true): GeoData {
     if ((obj as THREE.Sprite).isSprite) {
       return quadGeoData(new Float32Array([0, 0, 0]), 1, null, null, null);
     }
@@ -1275,22 +1499,29 @@ export class Bridge {
     if (rec.name.startsWith("sv_billboard")) return glowBillboardGeoData(g);
     const flat = (m as THREE.MeshStandardMaterial).flatShading === true;
     const vertexColors = m.vertexColors === true;
-    return meshGeoData(obj as THREE.Mesh, flat, vertexColors);
+    return meshGeoData(obj as THREE.Mesh, flat, vertexColors, populateSwayOrigin);
   }
 
-  private uploadGeo(d: GeoData, lit: boolean, existing?: GeoBuffers): GeoBuffers {
+  private computeQuats(normals: Float32Array, vertexCount: number): Int16Array {
+    const F = this.F;
+    // The JS wrappers of these builder methods do not return `this`, so no chaining.
+    const sob = new F.SurfaceOrientation$Builder();
+    sob.vertexCount(vertexCount);
+    sob.normals(normals, 0);
+    const so = sob.build();
+    const quats = so.getQuats(vertexCount) as Int16Array;
+    so.delete();
+    return quats;
+  }
+
+  private uploadGeo(d: GeoData, lit: boolean, existing?: GeoBuffers, cacheKey?: string): GeoBuffers {
     const F = this.F;
     const vertexCount = d.positions.length / 3;
     const indexType32 = d.indices instanceof Uint32Array;
+    const hasTangents = Boolean(lit && d.normals);
     let quats: Int16Array;
-    if (lit && d.normals) {
-      // The JS wrappers of these builder methods do not return `this`, so no chaining.
-      const sob = new F.SurfaceOrientation$Builder();
-      sob.vertexCount(vertexCount);
-      sob.normals(d.normals, 0);
-      const so = sob.build();
-      quats = so.getQuats(vertexCount);
-      so.delete();
+    if (hasTangents && d.normals) {
+      quats = this.computeQuats(d.normals, vertexCount);
     } else {
       quats = new Int16Array(vertexCount * 4);
       for (let i = 0; i < vertexCount; i++) quats[i * 4 + 3] = 32767;
@@ -1319,7 +1550,22 @@ export class Bridge {
         .indexCount(d.indices.length)
         .bufferType(indexType32 ? F.IndexBuffer$IndexType.UINT : F.IndexBuffer$IndexType.USHORT)
         .build(this.engine);
-      geo = { vb, ib, vertexCount, indexCount: d.indices.length, indexType32 };
+      geo = {
+        vb,
+        ib,
+        vertexCount,
+        indexCount: d.indices.length,
+        indexType32,
+        refCount: 1,
+        hasTangents,
+        cacheKey,
+        min: d.min,
+        max: d.max,
+      };
+    } else {
+      geo.hasTangents = hasTangents;
+      geo.min = d.min;
+      geo.max = d.max;
     }
     geo.vb.setBufferAt(this.engine, LAYOUT.position, d.positions);
     geo.vb.setBufferAt(this.engine, LAYOUT.tangents, quats);
@@ -1332,18 +1578,76 @@ export class Bridge {
     return geo;
   }
 
+  private acquireGeo(obj: THREE.Object3D, m: THREE.Material, matRec: MatRec, existing?: GeoBuffers): GeoBuffers | null {
+    const needLit = matRec.name === "sv_clay";
+    const key = this.sharedGeoKey(obj, m, matRec);
+    if (key) {
+      const hit = this.sharedGeos.get(key);
+      if (hit) {
+        if (needLit && !hit.hasTangents) {
+          const d = this.buildGeoData(obj, m, matRec, false);
+          if (d.normals) {
+            const quats = this.computeQuats(d.normals, hit.vertexCount);
+            hit.vb.setBufferAt(this.engine, LAYOUT.tangents, quats);
+            hit.hasTangents = true;
+          }
+        }
+        if (existing && existing !== hit) this.releaseGeo(existing);
+        if (existing !== hit) hit.refCount++;
+        return hit;
+      }
+      const d = this.buildGeoData(obj, m, matRec, false);
+      if (d.indices.length === 0) return null;
+      const live = (obj as THREE.Mesh).geometry.userData.live as LiveGeometry | undefined;
+      if (live) {
+        // Room for waving arms, so a raised hand is never culled with the body off-screen.
+        for (let a = 0; a < 3; a++) {
+          d.min[a]! -= live.pad;
+          d.max[a]! += live.pad;
+        }
+      }
+      if (existing) this.releaseGeo(existing);
+      const geo = this.uploadGeo(d, needLit, undefined, key);
+      this.sharedGeos.set(key, geo);
+      return geo;
+    }
+    const d = this.buildGeoData(obj, m, matRec, true);
+    if (d.indices.length === 0) return null;
+    if (existing && (existing.cacheKey || existing.refCount > 1)) {
+      this.releaseGeo(existing);
+      return this.uploadGeo(d, needLit);
+    }
+    return this.uploadGeo(d, needLit, existing);
+  }
+
+  /** Puppets move their own vertices every frame: refresh only those buffers, in place. */
+  private syncLive(geo: GeoBuffers, live: LiveGeometry) {
+    if (geo.liveVersion === live.version) return;
+    geo.liveVersion = live.version;
+    geo.vb.setBufferAt(this.engine, LAYOUT.position, live.positions);
+    geo.vb.setBufferAt(this.engine, LAYOUT.tangents, live.quats);
+    geo.vb.setBufferAt(this.engine, LAYOUT.custom2, live.outline);
+  }
+
+  private releaseGeo(geo: GeoBuffers) {
+    geo.refCount--;
+    if (geo.refCount > 0) return;
+    if (geo.cacheKey) this.sharedGeos.delete(geo.cacheKey);
+    this.engine.destroyVertexBuffer(geo.vb);
+    this.engine.destroyIndexBuffer(geo.ib);
+  }
+
   // -------------------------------------------------------------------------
   // Scene sync
 
-  private boxOf(obj: THREE.Object3D, d: GeoData, rec: MatRec) {
+  private boxOfBounds(b: { min: [number, number, number]; max: [number, number, number] }, rec: MatRec) {
     const billboard = rec.name.startsWith("sv_billboard") || rec.name === "sv_sky";
-    if (billboard || d.min[0] === Infinity) return { center: [0, 0, 0], halfExtent: [1e4, 1e4, 1e4] };
+    if (billboard || b.min[0] === Infinity) return { center: [0, 0, 0], halfExtent: [1e4, 1e4, 1e4] };
     const pad = rec.name === "sv_clay" ? 0.25 : 0.15; // sway / outline growth
     return {
-      center: [(d.min[0] + d.max[0]) / 2, (d.min[1] + d.max[1]) / 2, (d.min[2] + d.max[2]) / 2],
-      halfExtent: [(d.max[0] - d.min[0]) / 2 + pad, (d.max[1] - d.min[1]) / 2 + pad, (d.max[2] - d.min[2]) / 2 + pad],
+      center: [(b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, (b.min[2] + b.max[2]) / 2],
+      halfExtent: [(b.max[0] - b.min[0]) / 2 + pad, (b.max[1] - b.min[1]) / 2 + pad, (b.max[2] - b.min[2]) / 2 + pad],
     };
-    void obj;
   }
 
   private ensureRecord(obj: THREE.Object3D, m: THREE.Material): ObjRec | null {
@@ -1353,46 +1657,53 @@ export class Bridge {
       this.destroyRecord(rec);
       rec = undefined;
     }
-    const matRec = this.materialFor(obj, m);
-    if (!matRec) return null;
-    const sig = this.geoSignature(obj, m);
     if (rec) {
-      if (rec.geoSig !== sig) {
-        const d = this.buildGeoData(obj, m, matRec);
-        const old = rec.geo;
-        const geo = this.uploadGeo(d, matRec.name === "sv_clay", old);
+      if (this.geoChanged(rec, obj, m)) {
+        const geo = this.acquireGeo(obj, m, rec.matRec, rec.geo);
+        if (!geo) return null;
         const rm = this.engine.getRenderableManager();
         rm.setGeometryAt(rec.inst, 0, F.RenderableManager$PrimitiveType.TRIANGLES, geo.vb, geo.ib, 0, geo.indexCount);
-        rm.setAxisAlignedBoundingBox(rec.inst, this.boxOf(obj, d, matRec));
+        rm.setAxisAlignedBoundingBox(rec.inst, this.boxOfBounds(geo, rec.matRec));
         rec.geo = geo;
-        rec.geoSig = sig;
+        this.captureGeoState(rec, obj, m);
       }
       return rec;
     }
-    const d = this.buildGeoData(obj, m, matRec);
-    if (d.indices.length === 0) return null;
-    const geo = this.uploadGeo(d, matRec.name === "sv_clay");
+    const matRec = this.materialFor(obj, m);
+    if (!matRec) return null;
+    const geo = this.acquireGeo(obj, m, matRec);
+    if (!geo) return null;
     const entity = F.EntityManager.get().create();
     const isBillboard = matRec.name.startsWith("sv_billboard") || matRec.name === "sv_sky";
     F.RenderableManager.Builder(1)
-      .boundingBox(this.boxOf(obj, d, matRec))
+      .boundingBox(this.boxOfBounds(geo, matRec))
       .material(0, matRec.mi)
       .geometry(0, F.RenderableManager$PrimitiveType.TRIANGLES, geo.vb, geo.ib)
       .culling(!isBillboard && obj.frustumCulled)
       .castShadows(obj.castShadow)
       .receiveShadows(obj.receiveShadow)
-      .priority(matRec.name === "sv_sky" ? 0 : 4)
+      .priority(matRec.name === "sv_sky" ? 7 : 4)
       .build(this.engine, entity);
     const tm = this.engine.getTransformManager();
     const inst = tm.getInstance(entity);
-    tm.setTransform(inst, Array.from(obj.matrixWorld.elements));
+    tm.setTransform(inst, copyMat16(obj.matrixWorld.elements));
     inst.delete();
     rec = {
       obj,
       entity,
       inst: this.engine.getRenderableManager().getInstance(entity),
       geo,
-      geoSig: sig,
+      geoId: -1,
+      geoFlat: false,
+      idxVer: -1,
+      drawCount: -1,
+      posVer: -1,
+      normVer: -1,
+      colVer: -1,
+      uvVer: -1,
+      instCount: -1,
+      instMatVer: -1,
+      instColVer: -1,
       matRec,
       material: m,
       inScene: false,
@@ -1401,6 +1712,7 @@ export class Bridge {
       receive: obj.receiveShadow,
       seen: this.frame,
     };
+    this.captureGeoState(rec, obj, m);
     this.records.set(obj, rec);
     return rec;
   }
@@ -1410,8 +1722,7 @@ export class Bridge {
     this.engine.getRenderableManager().destroy(rec.entity);
     rec.inst.delete?.();
     this.engine.destroyEntity(rec.entity);
-    this.engine.destroyVertexBuffer(rec.geo.vb);
-    this.engine.destroyIndexBuffer(rec.geo.ib);
+    this.releaseGeo(rec.geo);
     this.records.delete(rec.obj);
   }
 
@@ -1423,6 +1734,7 @@ export class Bridge {
   }
 
   private sync() {
+    this.stage = "sync";
     const frame = ++this.frame;
     const rm = this.engine.getRenderableManager();
     const tm = this.engine.getTransformManager();
@@ -1433,10 +1745,11 @@ export class Bridge {
       if (!isRenderable) return;
       const m = (Array.isArray(mesh.material) ? mesh.material[0] : mesh.material) as THREE.Material | undefined;
       if (!m || !m.visible) return;
-      this.stage = `sync ${o.type} "${o.name}" ${m.type} ${(m as THREE.Material & { customProgramCacheKey?: () => string }).customProgramCacheKey?.() ?? ""}`;
       const rec = this.ensureRecord(o, m);
       if (!rec) return;
       rec.seen = frame;
+      const live = mesh.geometry?.userData.live as LiveGeometry | undefined;
+      if (live) this.syncLive(rec.geo, live);
       rec.matRec.update(o);
       const mapTex = (m as THREE.MeshBasicMaterial).map;
       if (mapTex && mapTex.version !== rec.matRec.textureVersion) {
@@ -1455,7 +1768,7 @@ export class Bridge {
       if (changed) {
         lm.set(e);
         const ti = tm.getInstance(rec.entity);
-        tm.setTransform(ti, Array.from(e));
+        tm.setTransform(ti, copyMat16(e));
         ti.delete();
       }
       if (rec.cast !== o.castShadow) {
@@ -1502,48 +1815,72 @@ export class Bridge {
     this.stage = "camera";
     // Camera: exact three.js projection so framing and depth match.
     const cam = this.camera;
-    this.fCamera.setCustomProjection(Array.from(cam.projectionMatrix.elements), cam.near, cam.far);
-    this.fCamera.setModelMatrix(Array.from(cam.matrixWorld.elements));
+    this.fCamera.setCustomProjection(copyMat16(cam.projectionMatrix.elements), cam.near, cam.far);
+    this.fCamera.setModelMatrix(copyMat16(cam.matrixWorld.elements));
 
     // Shadows follow the quality tier.
-    const lm = this.engine.getLightManager();
-    const li = lm.getInstance(this.sunEntity);
-    lm.setShadowCaster(li, this.sun.castShadow);
-    li.delete();
+    if (this.sun.castShadow !== this.lastSunCastShadow) {
+      this.lastSunCastShadow = this.sun.castShadow;
+      const lm = this.engine.getLightManager();
+      const li = lm.getInstance(this.sunEntity);
+      lm.setShadowCaster(li, this.sun.castShadow);
+      li.delete();
+    }
 
     this.stage = "globals";
     // Shared uniforms -> material globals
     const g = graphicsUniforms;
-    this.view.setMaterialGlobal(0, [g.uTime.value, g.uStyleAmount.value, g.uWindStrength.value, g.uGrainStrength.value]);
-    this.view.setMaterialGlobal(1, [g.uRimStrength.value, g.uAoStrength.value, g.uWrapStrength.value, g.uGouacheStrength.value]);
-    this.view.setMaterialGlobal(2, [g.uHatchStrength.value, this.fog.near, this.fog.far, tier === "low" ? p.envIntensity * 0.6 : p.envIntensity]);
-    this.view.setMaterialGlobal(3, [0, 0, 0, 1]);
+    _g0[0] = g.uTime.value; _g0[1] = g.uStyleAmount.value; _g0[2] = g.uWindStrength.value; _g0[3] = g.uGrainStrength.value;
+    this.view.setMaterialGlobal(0, _g0);
+    const g10 = g.uRimStrength.value, g11 = g.uAoStrength.value, g12 = g.uWrapStrength.value, g13 = g.uGouacheStrength.value;
+    if (g10 !== this.g1[0] || g11 !== this.g1[1] || g12 !== this.g1[2] || g13 !== this.g1[3]) {
+      this.g1[0] = g10; this.g1[1] = g11; this.g1[2] = g12; this.g1[3] = g13;
+      this.view.setMaterialGlobal(1, this.g1);
+    }
+    const envI = tier === "low" ? p.envIntensity * 0.6 : p.envIntensity;
+    if (g.uHatchStrength.value !== this.g2[0] || this.fog.near !== this.g2[1] || this.fog.far !== this.g2[2] || envI !== this.g2[3]) {
+      this.g2[0] = g.uHatchStrength.value; this.g2[1] = this.fog.near; this.g2[2] = this.fog.far; this.g2[3] = envI;
+      this.view.setMaterialGlobal(2, this.g2);
+    }
+    if (!this.global3Init) {
+      this.global3Init = true;
+      this.view.setMaterialGlobal(3, [0, 0, 0, 1]);
+    }
 
-    // Post settings (same derivation as graphics.ts syncSettings)
+    // Post settings (same derivation as graphics.ts syncSettings) — pushed only on change.
     const post = this.post;
-    const fm = post.final.mi;
     const bloomOn = postActive && p.bloomStrength > 0.001;
-    fm.setFloatParameter("bloomStrength", bloomOn ? (tier === "medium" ? p.bloomStrength * 0.78 : p.bloomStrength) : 0);
-    fm.setFloatParameter("exposure", p.exposure);
-    fm.setFloatParameter("cameraNear", cam.near);
-    fm.setFloatParameter("cameraFar", cam.far);
-    setInt(fm, "depthMode", this.depthMode);
-    setInt(fm, "debug", this.debugMode);
-    fm.setFloatParameter("inkStrength", postActive ? p.inkStrength : 0);
-    fm.setFloatParameter("inkThickness", p.inkThickness);
-    fm.setFloatParameter("inkDetailStrength", postActive ? (tier === "high" ? p.inkDetailStrength : p.inkDetailStrength * 0.6) : 0);
-    fm.setFloat3Parameter("inkColor", this.themeVals.inkColor);
-    fm.setFloatParameter("tiltStrength", postActive ? (tier === "high" ? p.tiltShiftStrength : p.tiltShiftStrength * 0.45) : 0);
-    fm.setFloatParameter("focusY", p.tiltShiftFocusY);
-    fm.setFloatParameter("focusBand", p.tiltShiftBand);
-    fm.setFloatParameter("vignette", postActive ? p.vignetteStrength : 0);
-    fm.setFloatParameter("paperGrain", postActive ? p.paperGrain : 0);
-    fm.setFloatParameter("saturation", postActive ? p.saturation : 1);
-    fm.setFloatParameter("warmth", postActive ? p.warmth : 0);
-    fm.setFloatParameter("shadowLift", postActive ? p.shadowLift : 0);
-    fm.setFloat3Parameter("shadowTint", this.themeVals.shadowTint);
-    post.fxaa.mi.setFloatParameter("enabled", postActive ? 1 : 0);
-    post.bright.mi.setFloatParameter("threshold", p.bloomThreshold);
+    const wantDirect = !postActive;
+    if (wantDirect !== this.finalToSwapChain) {
+      this.finalToSwapChain = wantDirect;
+      post.final.view.setRenderTarget(wantDirect ? null : this.rt.ldr!.rt);
+    }
+    const postKey = `${style}|${tier}|${cam.near}|${cam.far}`;
+    if (postKey !== this.lastPostKey) {
+      this.lastPostKey = postKey;
+      const fm = post.final.mi;
+      fm.setFloatParameter("bloomStrength", bloomOn ? (tier === "medium" ? p.bloomStrength * 0.78 : p.bloomStrength) : 0);
+      fm.setFloatParameter("exposure", p.exposure);
+      fm.setFloatParameter("cameraNear", cam.near);
+      fm.setFloatParameter("cameraFar", cam.far);
+      setInt(fm, "depthMode", this.depthMode);
+      setInt(fm, "debug", this.debugMode);
+      fm.setFloatParameter("inkStrength", postActive ? p.inkStrength : 0);
+      fm.setFloatParameter("inkThickness", p.inkThickness);
+      fm.setFloatParameter("inkDetailStrength", postActive ? (tier === "high" ? p.inkDetailStrength : p.inkDetailStrength * 0.6) : 0);
+      fm.setFloat3Parameter("inkColor", this.themeVals.inkColor);
+      fm.setFloatParameter("tiltStrength", postActive ? (tier === "high" ? p.tiltShiftStrength : p.tiltShiftStrength * 0.45) : 0);
+      fm.setFloatParameter("focusY", p.tiltShiftFocusY);
+      fm.setFloatParameter("focusBand", p.tiltShiftBand);
+      fm.setFloatParameter("vignette", postActive ? p.vignetteStrength : 0);
+      fm.setFloatParameter("paperGrain", postActive ? p.paperGrain : 0);
+      fm.setFloatParameter("saturation", postActive ? p.saturation : 1);
+      fm.setFloatParameter("warmth", postActive ? p.warmth : 0);
+      fm.setFloatParameter("shadowLift", postActive ? p.shadowLift : 0);
+      fm.setFloat3Parameter("shadowTint", this.themeVals.shadowTint);
+      post.fxaa.mi.setFloatParameter("enabled", postActive ? 1 : 0);
+      post.bright.mi.setFloatParameter("threshold", p.bloomThreshold);
+    }
 
     this.stage = "frame";
     const drew = this.renderer.beginFrame(this.swapChain);
@@ -1557,7 +1894,9 @@ export class Bridge {
         this.renderer.renderView(post.blurV2.view);
       }
       this.renderer.renderView(post.final.view);
-      this.renderer.renderView(post.fxaa.view);
+      if (!wantDirect) {
+        this.renderer.renderView(post.fxaa.view);
+      }
       this.renderer.endFrame();
     }
     this.engine.execute();

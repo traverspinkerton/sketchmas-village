@@ -32,7 +32,8 @@ material {
     ],
     variables : [
         aux
-    ]
+    ],
+    variantFilter : [ shadowReceiver, skinning, vsm, fog, ssr, stereo, motionVectors ]
 }
 
 vertex {
@@ -94,8 +95,12 @@ vertex {
             if (kind == 1) {
                 px = clamp(materialParams.size * (scale / max(0.5, depth)), 1.0, 64.0);
             } else if (kind == 2) {
-                float sz = mix(0.65, 2.35, k);
-                px = clamp(sz * (scale / max(0.8, depth)), 1.0, 72.0);
+                if (g0.y < 0.05) {
+                    px = 0.0;
+                } else {
+                    float sz = mix(0.65, 2.35, k);
+                    px = clamp(sz * (scale / max(0.8, depth)), 1.0, 72.0);
+                }
             } else if (kind == 3) {
                 px = clamp(materialParams.size * (scale / max(0.5, depth)), 1.0, 48.0);
             } else {
@@ -106,9 +111,10 @@ vertex {
 
         vec2 corner = material.uv0 * 2.0 - 1.0;
         vec2 offset = kind == 4 ? c0.zw : corner * halfSize;
-        vc.xy += offset;
-        material.worldPosition = mulMat4x4Float3(getWorldFromViewMatrix(), vc.xyz);
-        material.aux = vec4(alpha, depth, k, 0.0);
+        mat4 wfvm = getWorldFromViewMatrix();
+        material.worldPosition = vec4(wc.xyz + wfvm[0].xyz * offset.x + wfvm[1].xyz * offset.y, 1.0);
+        float fogFactor = smoothstep(g2.y, g2.z, depth);
+        material.aux = vec4(alpha, fogFactor, k, 0.0);
     }
 }
 
@@ -116,13 +122,11 @@ fragment {
     void material(inout MaterialInputs material) {
         prepareMaterial(material);
         vec4 g0 = getMaterialGlobal0();
-        vec4 g2 = getMaterialGlobal2();
         int kind = int(materialParams.kind + 0.5);
         vec2 uv = getUV0();
         vec4 tex = texture(materialParams_map, uv);
         vec3 vColor = getColor().rgb;
-        float depth = variable_aux.y;
-        float fogFactor = smoothstep(g2.y, g2.z, depth);
+        float fogFactor = variable_aux.y;
         vec3 col;
         float a;
 

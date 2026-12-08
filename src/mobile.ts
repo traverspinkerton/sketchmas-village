@@ -22,14 +22,27 @@ export function setupMobileViewport(onResize: () => void): () => void {
   viewportWired = true;
 
   const root = document.documentElement;
+  let lastVvh = -1;
+  let lastKbInset = -1;
+  let lastKbOpen = false;
 
   function syncViewport() {
     const vv = window.visualViewport;
-    const h = vv ? vv.height : window.innerHeight;
+    const h = Math.round(vv ? vv.height : window.innerHeight);
     const kbInset = vv ? Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop)) : 0;
-    root.style.setProperty("--vvh", `${Math.round(h)}px`);
-    root.style.setProperty("--kb-inset", `${kbInset}px`);
-    document.body.classList.toggle("keyboard-open", kbInset > 120);
+    if (h !== lastVvh) {
+      lastVvh = h;
+      root.style.setProperty("--vvh", `${h}px`);
+    }
+    if (kbInset !== lastKbInset) {
+      lastKbInset = kbInset;
+      root.style.setProperty("--kb-inset", `${kbInset}px`);
+      const kbOpen = kbInset > 120;
+      if (kbOpen !== lastKbOpen) {
+        lastKbOpen = kbOpen;
+        document.body.classList.toggle("keyboard-open", kbOpen);
+      }
+    }
   }
 
   let orientTimers: number[] = [];
@@ -163,7 +176,7 @@ export function enhanceMobileCamera(capture: Capture) {
   nativeInput.onchange = () => {
     const files = nativeInput.files ? Array.from(nativeInput.files) : [];
     nativeInput.value = "";
-    if (files.length) void capture.ingestFiles(files, "append");
+    if (files.length) void capture.ingestFiles(files);
   };
 
   const fallbackBtn = document.createElement("button");
@@ -177,7 +190,7 @@ export function enhanceMobileCamera(capture: Capture) {
 
   const syncFallback = () => {
     const text = cameraMsg.textContent ?? "";
-    const failed = !cameraMsg.hidden && /couldn't|can't|instead/i.test(text);
+    const failed = !cameraMsg.hidden && /instead/i.test(text);
     fallbackBtn.hidden = !failed;
   };
 

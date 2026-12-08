@@ -53,6 +53,7 @@ material {
         userPos,
         localPos
     ],
+    variantFilter : [ skinning, vsm, fog, ssr, stereo, motionVectors ],
     specularAmbientOcclusion : none,
     multiBounceAmbientOcclusion : false
 }
@@ -95,7 +96,8 @@ vertex {
             baseH = uw.y - svGroundH(uw.xz);
         }
         material.userPos = vec4(uw, baseH);
-        material.localPos = vec4(lp, 0.0);
+        float viewDepth = -mulMat4x4Float3(getViewFromWorldMatrix(), material.worldPosition.xyz).z;
+        material.localPos = vec4(lp, viewDepth);
     }
 }
 
@@ -174,13 +176,11 @@ fragment {
             : mix(materialParams.envHorizon, materialParams.envGround, smoothstep(0.0, -0.5, d.y));
         return c;
     }
-    float D_GGXsv(float a, float NoH) {
-        float a2 = a * a;
+    float D_GGXsv(float a2, float NoH) {
         float d = NoH * NoH * (a2 - 1.0) + 1.0;
         return a2 / (PI * d * d);
     }
-    float V_Smith(float a, float NoV, float NoL) {
-        float a2 = a * a;
+    float V_Smith(float a2, float NoV, float NoL) {
         float gv = NoL * sqrt(a2 + (1.0 - a2) * NoV * NoV);
         float gl = NoV * sqrt(a2 + (1.0 - a2) * NoL * NoL);
         return 0.5 / max(gv + gl, 1e-5);
@@ -201,14 +201,20 @@ fragment {
                 vec2 gp = variable_userPos.xz;
                 float ringDist = abs(length(gp) - 17.0);
                 float pathMask = 1.0 - smoothstep(1.32, 2.02, ringDist);
-                float nBroad = gNoise(gp * 0.22);
-                float nMed = gNoise(gp * 0.65);
-                float nFine = gNoise(gp * 2.6);
-                float terrainVar = (nBroad - 0.5) * (0.09 + 0.08 * gouache) + (nMed - 0.5) * 0.09 + (nFine - 0.5) * 0.05;
-                vec2 cob = gCobble(gp * 1.45);
-                float mortar = 1.0 - smoothstep(0.04, 0.14, cob.x);
-                float stoneTint = (cob.y - 0.5) * 0.22;
-                float pathVar = stoneTint - mortar * (0.14 + 0.12 * gouache);
+                float terrainVar = 0.0;
+                if (pathMask < 0.999) {
+                    float nBroad = gNoise(gp * 0.22);
+                    float nMed = gNoise(gp * 0.65);
+                    float nFine = gNoise(gp * 2.6);
+                    terrainVar = (nBroad - 0.5) * (0.09 + 0.08 * gouache) + (nMed - 0.5) * 0.09 + (nFine - 0.5) * 0.05;
+                }
+                float pathVar = 0.0;
+                if (pathMask > 0.001) {
+                    vec2 cob = gCobble(gp * 1.45);
+                    float mortar = 1.0 - smoothstep(0.04, 0.14, cob.x);
+                    float stoneTint = (cob.y - 0.5) * 0.22;
+                    pathVar = stoneTint - mortar * (0.14 + 0.12 * gouache);
+                }
                 c.rgb *= 1.0 + mix(terrainVar, pathVar, pathMask) * styleAmount;
                 float edgeLine = smoothstep(1.28, 1.65, ringDist) * (1.0 - smoothstep(1.65, 2.08, ringDist));
                 c.rgb *= 1.0 - edgeLine * (0.09 + 0.07 * gouache) * styleAmount;
@@ -227,7 +233,6 @@ fragment {
         vec4 g0 = getMaterialGlobal0();
         vec4 g1 = getMaterialGlobal1();
         vec4 g2 = getMaterialGlobal2();
-        float time = g0.x;
         float styleAmount = g0.y;
         float grainStrength = g0.w;
         float rimStrength = g1.x;
@@ -244,8 +249,7 @@ fragment {
         vec3 wp = variable_userPos.xyz;
         float baseH = variable_userPos.w;
         vec3 lp = variable_localPos.xyz;
-        float viewDist = length(getWorldCameraPosition() - getWorldPosition());
-        float viewDepth = -mulMat4x4Float3(getViewFromWorldMatrix(), getWorldPosition()).z;
+        float viewDepth = variable_localPos.w;
 
         // ---- Three.js lighting --------------------------------------------
         float visibility = lightData.visibility;
@@ -271,24 +275,33 @@ fragment {
             vec3 diff = diffuseColor * (1.0 - metal);
             vec3 f0 = mix(vec3(0.04), diffuseColor, metal);
             float a = rough * rough;
+            float a2 = a * a;
             float NoV = max(dot(N, V), 1e-4);
             vec3 direct = vec3(0.0);
-            for (int i = 0; i < 2; i++) {
-                vec3 l = i == 0 ? L : Lb;
-                vec3 rad = i == 0 ? materialParams.sunRadiance * visibility : materialParams.bounceRadiance;
-                float NoL = saturate(dot(N, l));
-                vec3 H = normalize(l + V);
+            float NoL0 = dot(N, L);
+            if (NoL0 > 0.0 && visibility > 0.0) {
+                vec3 H = normalize(L + V);
                 float NoH = saturate(dot(N, H));
                 float VoH = saturate(dot(V, H));
                 vec3 F = f0 + (vec3(1.0) - f0) * pow5(1.0 - VoH);
-                vec3 spec = F * (D_GGXsv(a, NoH) * V_Smith(a, NoV, NoL));
-                direct += NoL * rad * (diff * (1.0 / PI) + spec);
+                vec3 spec = F * (D_GGXsv(a2, NoH) * V_Smith(a2, NoV, NoL0));
+                direct += (NoL0 * visibility) * materialParams.sunRadiance * (diff * (1.0 / PI) + spec);
+            }
+            float NoL1 = dot(N, Lb);
+            if (NoL1 > 0.0) {
+                vec3 H = normalize(Lb + V);
+                float NoH = saturate(dot(N, H));
+                float VoH = saturate(dot(V, H));
+                vec3 F = f0 + (vec3(1.0) - f0) * pow5(1.0 - VoH);
+                vec3 spec = F * (D_GGXsv(a2, NoH) * V_Smith(a2, NoV, NoL1));
+                direct += NoL1 * materialParams.bounceRadiance * (diff * (1.0 / PI) + spec);
             }
             float envI = materialParams.envMapIntensity * envIntensity;
-            vec3 envDiffuse = envDome(N) * envI * diff;
-            vec3 R = reflect(-V, N);
+            vec3 envN = envDome(N);
+            vec3 envDiffuse = envN * envI * diff;
             vec3 Fr = f0 + (max(vec3(1.0 - rough), f0) - f0) * pow5(1.0 - NoV);
-            vec3 envSpec = mix(envDome(R), envDome(N), rough) * envI * Fr;
+            vec3 envSpecCol = rough >= 0.999 ? envN : mix(envDome(reflect(-V, N)), envN, rough);
+            vec3 envSpec = envSpecCol * envI * Fr;
             outgoing = direct + hemi * diff * (1.0 / PI) + envDiffuse + envSpec;
         }
         outgoing += materialParams.emissive;
@@ -309,12 +322,18 @@ fragment {
                 float coolShadow = (1.0 - band1) * gouacheStrength;
                 outgoing = mix(outgoing, outgoing * mix(vec3(1.0), materialParams.shadowTint * 1.45, 0.48), coolShadow);
             }
-            float grain = (svNoise3(wp * 3.8) - 0.5) * 0.65 + (svNoise3(wp * 11.5) - 0.5) * 0.35;
-            outgoing *= 1.0 + grain * grainStrength * 2.1;
-            float groundAo = mix(1.0 - aoStrength, 1.0, smoothstep(-0.05, 1.35, baseH));
-            outgoing = mix(outgoing * mix(vec3(1.0), materialParams.shadowTint * 1.2, 0.3), outgoing, groundAo);
-            outgoing *= groundAo;
+            if (grainStrength > 0.001) {
+                float grain = (svNoise3(wp * 3.8) - 0.5) * 0.65 + (svNoise3(wp * 11.5) - 0.5) * 0.35;
+                outgoing *= 1.0 + grain * grainStrength * 2.1;
+            }
+            float groundAo = 1.0;
+            if (aoStrength > 0.001 && baseH < 1.35) {
+                groundAo = mix(1.0 - aoStrength, 1.0, smoothstep(-0.05, 1.35, baseH));
+                outgoing = mix(outgoing * mix(vec3(1.0), materialParams.shadowTint * 1.2, 0.3), outgoing, groundAo);
+                outgoing *= groundAo;
+            }
             if (hatchStrength > 0.01) {
+                float viewDist = length(getWorldCameraPosition() - getWorldPosition());
                 float distFadeH = 1.0 - smoothstep(22.0, 62.0, viewDist);
                 float darkMask = (1.0 - smoothstep(0.34, 0.64, lightRatio * groundAo)) * distFadeH;
                 if (darkMask > 0.02) {
@@ -334,30 +353,44 @@ fragment {
             outgoing += diffuseColor * wrapStrength * 0.06 * rimAtten;
         } else if (kind == 1 && styleAmount > 0.01) {
             float grdRatio = clamp(luma(outgoing) / max(0.08, luma(diffuseColor)), 0.0, 1.6);
+            float viewDist = length(getWorldCameraPosition() - getWorldPosition());
             if (gouacheStrength > 0.01) {
                 float shadowArea = 1.0 - smoothstep(0.45, 0.72, grdRatio);
                 outgoing = mix(outgoing, outgoing * mix(vec3(1.0), materialParams.shadowTint * 1.42, 0.42), shadowArea * gouacheStrength);
                 if (hatchStrength > 0.01 && shadowArea > 0.05) {
                     float distFadeG = 1.0 - smoothstep(18.0, 52.0, viewDist);
-                    vec2 sc = gl_FragCoord.xy;
-                    float wob = (gNoise(wp.xz * 2.2) - 0.5) * 2.4;
-                    float hLine = smoothstep(0.56, 0.92, sin((sc.x + sc.y) * 0.74 + wob));
-                    float hAmt = hLine * shadowArea * distFadeG * hatchStrength * 0.24;
-                    outgoing = mix(outgoing, outgoing * mix(vec3(1.0), materialParams.inkColor * 1.2, 0.65), hAmt);
+                    if (distFadeG > 0.001) {
+                        vec2 sc = gl_FragCoord.xy;
+                        float wob = (gNoise(wp.xz * 2.2) - 0.5) * 2.4;
+                        float hLine = smoothstep(0.56, 0.92, sin((sc.x + sc.y) * 0.74 + wob));
+                        float hAmt = hLine * shadowArea * distFadeG * hatchStrength * 0.24;
+                        outgoing = mix(outgoing, outgoing * mix(vec3(1.0), materialParams.inkColor * 1.2, 0.65), hAmt);
+                    }
                 }
             }
             if (materialParams.isSnow > 0.5) {
-                float ringDist2 = abs(length(wp.xz) - 17.0);
-                float snowMask = smoothstep(1.3, 2.1, ringDist2);
                 float distFade = 1.0 - smoothstep(16.0, 42.0, viewDist);
-                vec2 cell = floor(wp.xz * 7.5);
-                float r1 = gHash(cell);
-                float r2 = gHash(cell + 19.37);
-                vec3 flakeN = normalize(vec3((r1 - 0.5) * 1.2, 1.0, (r2 - 0.5) * 1.2));
-                vec3 halfV = normalize(L + V);
-                float glint = pow(max(dot(flakeN, halfV), 0.0), 48.0);
-                float sparkle = step(0.86, r1) * glint * snowMask * distFade * styleAmount;
-                outgoing += vec3(0.95, 1.0, 1.15) * sparkle * 0.65;
+                if (distFade > 0.001) {
+                    float ringDist2 = abs(length(wp.xz) - 17.0);
+                    float snowMask = smoothstep(1.3, 2.1, ringDist2);
+                    if (snowMask > 0.001) {
+                        vec2 cell = floor(wp.xz * 7.5);
+                        float r1 = gHash(cell);
+                        if (r1 >= 0.86) {
+                            float r2 = gHash(cell + 19.37);
+                            vec3 flakeN = normalize(vec3((r1 - 0.5) * 1.2, 1.0, (r2 - 0.5) * 1.2));
+                            vec3 halfV = normalize(L + V);
+                            float g = max(dot(flakeN, halfV), 0.0);
+                            float g2s = g * g;
+                            float g4 = g2s * g2s;
+                            float g8 = g4 * g4;
+                            float g16 = g8 * g8;
+                            float glint = g16 * g16 * g16;
+                            float sparkle = glint * snowMask * distFade * styleAmount;
+                            outgoing += vec3(0.95, 1.0, 1.15) * sparkle * 0.65;
+                        }
+                    }
+                }
             }
         } else if (kind == 2 && styleAmount > 0.01) {
             float chRim = pow(1.0 - max(dot(N, V), 0.0), 2.5);

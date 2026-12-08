@@ -60,6 +60,8 @@ export function extractToken(request: Request, url?: URL): string | null {
  */
 export class World extends DurableObject<Env> {
   private sql: SqlStorage;
+  private metaCache: MetaRow | null | undefined = undefined;
+  private players = new Map<WebSocket, PlayerState>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -69,6 +71,7 @@ export class World extends DurableObject<Env> {
       data TEXT NOT NULL,
       created_at INTEGER NOT NULL
     )`);
+    this.sql.exec("CREATE INDEX IF NOT EXISTS idx_creations_created_at ON creations (created_at)");
     this.sql.exec(`CREATE TABLE IF NOT EXISTS meta (
       id INTEGER PRIMARY KEY CHECK (id = 1),
       name TEXT NOT NULL,
@@ -85,13 +88,14 @@ export class World extends DurableObject<Env> {
   }
 
   private readMeta(): MetaRow | null {
+    if (this.metaCache !== undefined) return this.metaCache;
     const rows = this.sql.exec<MetaRow>("SELECT * FROM meta WHERE id = 1").toArray();
-    return rows[0] ?? null;
+    this.metaCache = rows[0] ?? null;
+    return this.metaCache;
   }
 
   private hasCreations(): boolean {
-    const rows = this.sql.exec<{ c: number }>("SELECT COUNT(*) AS c FROM creations").toArray();
-    return (rows[0]?.c ?? 0) > 0;
+    return this.sql.exec("SELECT 1 FROM creations LIMIT 1").toArray().length > 0;
   }
 
   private parseTheme(raw: string): ThemeSettings {
@@ -159,6 +163,7 @@ export class World extends DurableObject<Env> {
       now,
       now,
     );
+    this.metaCache = undefined;
 
     const world = this.toWorldInfo(worldId, this.readMeta());
     if (hashed) {
@@ -196,12 +201,14 @@ export class World extends DurableObject<Env> {
       const backoffMs = failed >= 2 ? Math.min(MAX_BACKOFF_MS, 1000 * 2 ** (failed - 2)) : 0;
       const lockedUntil = backoffMs > 0 ? Date.now() + backoffMs : 0;
       this.sql.exec("UPDATE meta SET failed_attempts = ?, locked_until = ? WHERE id = 1", failed, lockedUntil);
+      this.metaCache = { ...meta, failed_attempts: failed, locked_until: lockedUntil };
       await new Promise((r) => setTimeout(r, 200));
       return { ok: false, status: 401, error: "Wrong password. Please try again." };
     }
 
     if (meta.failed_attempts > 0 || meta.locked_until > 0) {
       this.sql.exec("UPDATE meta SET failed_attempts = 0, locked_until = 0 WHERE id = 1");
+      this.metaCache = { ...meta, failed_attempts: 0, locked_until: 0 };
     }
     const token = await signAccessToken(meta.token_secret);
     return { ok: true, world: this.toWorldInfo(worldId, meta), token };
@@ -254,6 +261,7 @@ export class World extends DurableObject<Env> {
       createdAt,
       now,
     );
+    this.metaCache = undefined;
 
     const world = this.toWorldInfo(worldId, this.readMeta());
     this.broadcast({
@@ -288,6 +296,29 @@ export class World extends DurableObject<Env> {
       .map((row) => JSON.parse(row.data) as Creation);
   }
 
+  async getCreation(id: string): Promise<Creation | null> {
+    const row = this.sql.exec<{ data: string }>("SELECT data FROM creations WHERE id = ? LIMIT 1", id).toArray()[0];
+    return row ? (JSON.parse(row.data) as Creation) : null;
+  }
+
+  /** Only used on the usage ledger (worker/limits.ts): adds today's points to every key, or to none if one is full. */
+  async spend(points: number, budgets: Array<{ key: string; cap: number }>): Promise<boolean> {
+    const day = Math.floor(Date.now() / 86_400_000);
+    this.sql.exec("CREATE TABLE IF NOT EXISTS ai_usage (key TEXT PRIMARY KEY, day INTEGER NOT NULL, points INTEGER NOT NULL)");
+    this.sql.exec("DELETE FROM ai_usage WHERE day < ?", day);
+    for (const b of budgets) {
+      const row = this.sql.exec<{ points: number }>("SELECT points FROM ai_usage WHERE key = ?", b.key).toArray()[0];
+      if ((row?.points ?? 0) + points > b.cap) return false;
+    }
+    for (const b of budgets) {
+      this.sql.exec(
+        "INSERT INTO ai_usage (key, day, points) VALUES (?, ?, ?) ON CONFLICT (key) DO UPDATE SET points = points + excluded.points",
+        b.key, day, points,
+      );
+    }
+    return true;
+  }
+
   /** Adds a creation; returns ids of old creations evicted to stay under the cap. */
   async add(creation: Creation): Promise<string[]> {
     this.sql.exec(
@@ -303,9 +334,10 @@ export class World extends DurableObject<Env> {
       )
       .toArray()
       .map((r) => r.id);
-    for (const id of evicted) {
-      this.sql.exec("DELETE FROM creations WHERE id = ?", id);
-      this.broadcast({ t: "removed", id });
+    if (evicted.length > 0) {
+      const placeholders = evicted.map(() => "?").join(",");
+      this.sql.exec(`DELETE FROM creations WHERE id IN (${placeholders})`, ...evicted);
+      for (const id of evicted) this.broadcast({ t: "removed", id });
     }
     this.broadcast({ t: "creation", creation });
     return evicted;
@@ -318,6 +350,14 @@ export class World extends DurableObject<Env> {
       return true;
     }
     return false;
+  }
+
+  private getPlayer(ws: WebSocket): PlayerState | null {
+    const cached = this.players.get(ws);
+    if (cached) return cached;
+    const restored = ws.deserializeAttachment() as PlayerState | null;
+    if (restored) this.players.set(ws, restored);
+    return restored;
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -339,12 +379,14 @@ export class World extends DurableObject<Env> {
     const me: PlayerState = { id, color, character: DEFAULT_CHARACTER_ID, x: 0, z: 6, ry: 0, moving: false };
     this.ctx.acceptWebSocket(server);
     server.serializeAttachment(me);
+    this.players.set(server, me);
 
-    const players = this.ctx
-      .getWebSockets()
-      .filter((ws) => ws !== server)
-      .map((ws) => ws.deserializeAttachment() as PlayerState | null)
-      .filter((p): p is PlayerState => !!p);
+    const players: PlayerState[] = [];
+    for (const ws of this.ctx.getWebSockets()) {
+      if (ws === server) continue;
+      const p = this.getPlayer(ws);
+      if (p) players.push(p);
+    }
     this.send(server, { t: "hello", you: id, color, players });
     this.broadcast({ t: "player", p: me }, server);
     return new Response(null, { status: 101, webSocket: client });
@@ -359,7 +401,7 @@ export class World extends DurableObject<Env> {
       return;
     }
     if (msg.t !== "move") return;
-    const me = ws.deserializeAttachment() as PlayerState | null;
+    const me = this.getPlayer(ws);
     if (!me) return;
     const finite = (n: unknown, fallback: number) =>
       typeof n === "number" && Number.isFinite(n) ? Math.max(-200, Math.min(200, n)) : fallback;
@@ -369,15 +411,30 @@ export class World extends DurableObject<Env> {
         : me.color;
     const nextCharacter =
       msg.character !== undefined ? sanitizeCharacterId(msg.character) : (me.character ?? DEFAULT_CHARACTER_ID);
+    const nextX = finite(msg.x, me.x);
+    const nextZ = finite(msg.z, me.z);
+    const nextRy = finite(msg.ry, me.ry);
+    const nextMoving = !!msg.moving;
+    if (
+      nextX === me.x &&
+      nextZ === me.z &&
+      nextRy === me.ry &&
+      nextMoving === me.moving &&
+      nextColor === me.color &&
+      nextCharacter === me.character
+    ) {
+      return;
+    }
     const next: PlayerState = {
       ...me,
       color: nextColor,
       character: nextCharacter,
-      x: finite(msg.x, me.x),
-      z: finite(msg.z, me.z),
-      ry: finite(msg.ry, me.ry),
-      moving: !!msg.moving,
+      x: nextX,
+      z: nextZ,
+      ry: nextRy,
+      moving: nextMoving,
     };
+    this.players.set(ws, next);
     ws.serializeAttachment(next);
     this.broadcast({ t: "player", p: next }, ws);
   }
@@ -391,7 +448,8 @@ export class World extends DurableObject<Env> {
   }
 
   private dropPlayer(ws: WebSocket) {
-    const me = ws.deserializeAttachment() as PlayerState | null;
+    const me = this.getPlayer(ws);
+    this.players.delete(ws);
     try {
       ws.close(1000, "bye");
     } catch {}
@@ -405,12 +463,19 @@ export class World extends DurableObject<Env> {
   }
 
   private broadcast(msg: ServerMessage, except?: WebSocket) {
+    const sockets = this.ctx.getWebSockets();
+    if (sockets.length === 0 || (sockets.length === 1 && sockets[0] === except)) return;
     const data = JSON.stringify(msg);
-    for (const ws of this.ctx.getWebSockets()) {
+    for (const ws of sockets) {
       if (ws === except) continue;
       try {
         ws.send(data);
-      } catch {}
+      } catch {
+        this.players.delete(ws);
+        try {
+          ws.close(1011, "send failed");
+        } catch {}
+      }
     }
   }
 }

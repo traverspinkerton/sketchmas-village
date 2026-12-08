@@ -8,16 +8,15 @@
  */
 import type * as THREE from "three";
 import type { Creation } from "./shared.ts";
-import {
-  type CardPalette,
-  clipSupported,
-  makeSubject,
-  recordCharacterClip,
-  renderCharacterCard,
-  renderSubject,
-  renderVillageCard,
-  type Subject,
-} from "./sharecard.ts";
+import type { CardPalette, Subject } from "./sharecard.ts";
+
+let sharecardMod: Promise<typeof import("./sharecard.ts")> | null = null;
+function loadSharecard() {
+  return (sharecardMod ??= import("./sharecard.ts"));
+}
+function clipSupported(): boolean {
+  return typeof MediaRecorder !== "undefined" && typeof HTMLCanvasElement.prototype.captureStream === "function";
+}
 import {
   CREATION_ID_RE,
   publicText,
@@ -324,22 +323,26 @@ export class Sharing {
 
   private async ensureSubject(job: Job) {
     const c = job.creation!;
-    job.drawing ??= await loadImage(this.host.imageSrc(c.id));
-    job.subject ??= makeSubject(job.drawing, this.host.liveModel(c.id));
-    return { drawing: job.drawing, subject: job.subject };
+    const [sc, drawing] = await Promise.all([
+      loadSharecard(),
+      job.drawing ? Promise.resolve(job.drawing) : loadImage(this.host.imageSrc(c.id)),
+    ]);
+    job.drawing = drawing;
+    job.subject ??= sc.makeSubject(job.drawing, this.host.liveModel(c.id));
+    return { sc, drawing: job.drawing, subject: job.subject };
   }
 
   private async renderCreationCard(job: Job) {
-    const { drawing, subject } = await this.ensureSubject(job);
+    const { sc, drawing, subject } = await this.ensureSubject(job);
     const t = this.cardText(job);
-    return renderCharacterCard({ drawing, subject, name: t.name, kind: t.kind, village: t.village, artist: t.artist, host: location.host, palette: this.host.palette });
+    return sc.renderCharacterCard({ drawing, subject, name: t.name, kind: t.kind, village: t.village, artist: t.artist, host: location.host, palette: this.host.palette });
   }
 
   private async renderVillageCard() {
-    const snapshot = await this.host.snapshot();
+    const [sc, snapshot] = await Promise.all([loadSharecard(), this.host.snapshot()]);
     const recent = this.host.creations().sort((a, b) => b.createdAt - a.createdAt).slice(0, 3);
     const drawings = (await Promise.all(recent.map((c) => loadImage(this.host.imageSrc(c.id)).catch(() => null)))).filter((d): d is HTMLImageElement => !!d);
-    return renderVillageCard({ snapshot, drawings, village: this.host.villageName(), count: this.host.creations().length, host: location.host, palette: this.host.palette });
+    return sc.renderVillageCard({ snapshot, drawings, village: this.host.villageName(), count: this.host.creations().length, host: location.host, palette: this.host.palette });
   }
 
   // -------------------------------------------------------------------------
@@ -520,10 +523,10 @@ export class Sharing {
     button.setAttribute("disabled", "");
     label.textContent = "Recording…";
     try {
-      const { drawing, subject } = await this.ensureSubject(job);
+      const { sc, drawing, subject } = await this.ensureSubject(job);
       const t = this.cardText(job);
       const version = job.version;
-      const clip = await recordCharacterClip(
+      const clip = await sc.recordCharacterClip(
         { drawing, subject, name: t.name, kind: t.kind, village: t.village, artist: t.artist, host: location.host, palette: this.host.palette },
         4,
         (k) => (label.textContent = `Recording… ${Math.round(k * 100)}%`),
@@ -584,8 +587,14 @@ export class Sharing {
     el.style.setProperty("--ground", this.host.palette.ground);
     document.body.append(el);
     this.landingEl = el;
+    let finished = false;
+    let landingSubject: Subject | null = null;
     const finish = () => {
+      if (finished) return;
+      finished = true;
       cancelAnimationFrame(this.landingLoop);
+      landingSubject?.dispose();
+      landingSubject = null;
       el.classList.add("gone");
       setTimeout(() => el.remove(), 500);
     };
@@ -621,19 +630,25 @@ export class Sharing {
     canvas.setAttribute("role", "img");
     canvas.setAttribute("aria-label", `${info.name}, a ${info.kind}, in 3D`);
     try {
-      const drawing = await loadImage(info.drawing ?? shareDrawingPath(world, id));
+      const [sc, drawing] = await Promise.all([loadSharecard(), loadImage(info.drawing ?? shareDrawingPath(world, id))]);
+      if (finished || !el.isConnected) return;
       const paperImg = el.querySelector(".landing-paper img") as HTMLImageElement;
       paperImg.src = drawing.src;
       paperImg.alt = `The original drawing of ${info.name}`;
-      const subject = makeSubject(drawing, null);
+      const subject = sc.makeSubject(drawing, null);
+      landingSubject = subject;
       const ctx = canvas.getContext("2d")!;
       const t0 = performance.now();
       const tick = () => {
-        if (!el.isConnected) return subject.dispose();
+        if (finished || !el.isConnected) {
+          subject.dispose();
+          if (landingSubject === subject) landingSubject = null;
+          return;
+        }
         const t = (performance.now() - t0) / 1000;
         const hopK = (t * 0.8) % 1;
         const hop = hopK < 0.35 ? Math.sin((hopK / 0.35) * Math.PI) : 0;
-        const r = renderSubject(subject, 480, { yaw: -0.4 + Math.sin(t * 0.9) * 0.6, hop });
+        const r = sc.renderSubject(subject, 480, { yaw: -0.4 + Math.sin(t * 0.9) * 0.6, hop });
         ctx.clearRect(0, 0, 480, 480);
         ctx.drawImage(r, 0, 0, 480, 480);
         this.landingLoop = requestAnimationFrame(tick);

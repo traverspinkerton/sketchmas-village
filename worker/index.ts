@@ -1,14 +1,21 @@
 import type { Env } from "../alchemy.run.ts";
 import {
+  BEHAVIORS,
   cleanName,
+  FACINGS,
   MAX_IMAGE_BYTES,
   MAX_PASSWORD_LENGTH,
   MAX_VILLAGE_NAME_LENGTH,
+  sanitizeRig,
   sanitizeThemeSettings,
   WORLD_ID_RE,
+  type Behavior,
   type Creation,
+  type Facing,
 } from "../src/shared.ts";
-import { identifyDrawing, polishDrawing, quickKind } from "./ai.ts";
+import { clean, FESTIVE_NAMES, greetingFor, guessBehavior, identifyDrawing, pick, polishDrawing, quickKind, SIZES, type Identity } from "./ai.ts";
+import { COST, spend } from "./limits.ts";
+import { liftDrawing, lookAtPhoto } from "./magic.ts";
 import { extractToken } from "./world.ts";
 import { deleteShareCards, handleShare, uploadShareCard } from "./share.ts"; // [share]
 
@@ -24,6 +31,8 @@ const error = (status: number, message: string, extra?: Record<string, unknown>,
   json({ error: message, ...extra }, status, extraHeaders);
 
 const lockedError = () => error(401, "This village is password-protected.", { code: "LOCKED" });
+
+const restingError = () => error(429, "The magic is resting. Try again tomorrow!", { code: "RESTING" });
 
 const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47];
 const JPEG_MAGIC = [0xff, 0xd8, 0xff];
@@ -51,15 +60,59 @@ async function fileBytes(form: FormData, field: string): Promise<Uint8Array | nu
   return new Uint8Array(await file.arrayBuffer());
 }
 
-async function createCreation(request: Request, env: Env, world: string): Promise<Response> {
+const holidayOf = (form: FormData) =>
+  String(form.get("holiday") ?? "Christmas").replace(/[^\w ']/g, "").slice(0, 24) || "Christmas";
+
+/** Identity the client already got from /look, re-checked because clients can send anything. */
+function knownIdentity(form: FormData, artist: string): (Identity & { alive: boolean }) | null {
+  const raw = form.get("identity");
+  if (typeof raw !== "string" || raw.length > 4000) return null;
+  try {
+    const r = JSON.parse(raw) as Record<string, unknown> | null;
+    if (!r || typeof r !== "object") return null;
+    const kind = clean(r.kind, 40) || "doodle friend";
+    const size = Number(r.size);
+    return {
+      kind,
+      name: clean(r.name, 28) || pick(FESTIVE_NAMES),
+      behavior: BEHAVIORS.includes(r.behavior as Behavior) ? (r.behavior as Behavior) : guessBehavior(kind),
+      facing: FACINGS.includes(r.facing as Facing) ? (r.facing as Facing) : "front",
+      size: Number.isFinite(size) ? Math.max(SIZES.tiny!, Math.min(SIZES.huge!, size)) : SIZES.medium!,
+      greeting: clean(r.greeting, 110) || greetingFor(artist),
+      hasEyes: typeof r.hasEyes === "boolean" ? r.hasEyes : null,
+      alive: r.alive !== false,
+      source: "vision",
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Asks the models who this is, or makes something up once today's AI allowance is used: saving always works. */
+async function nameDrawing(request: Request, env: Env, world: string, jpeg: Uint8Array, opts: { hint: string; holiday: string; artist: string }): Promise<Identity> {
+  if (await spend(env, request, world, COST.name)) return identifyDrawing(env.AI, jpeg, opts);
+  const kind = clean(opts.hint, 40) || "doodle friend";
+  return { kind, name: pick(FESTIVE_NAMES), behavior: guessBehavior(kind), facing: "front", size: SIZES.medium!, greeting: greetingFor(opts.artist), hasEyes: null, source: "fallback" };
+}
+
+function knownRig(form: FormData): Creation["rig"] {
+  const raw = form.get("rig");
+  if (typeof raw !== "string" || raw.length > 8000) return undefined;
+  try {
+    return sanitizeRig(JSON.parse(raw)) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function createCreation(request: Request, env: Env, ctx: ExecutionContext, world: string): Promise<Response> {
   let form: FormData;
   try {
     form = await request.formData();
   } catch {
     return error(400, "Expected multipart form data.");
   }
-  const png = await fileBytes(form, "image");
-  const jpeg = await fileBytes(form, "preview");
+  const [png, jpeg] = await Promise.all([fileBytes(form, "image"), fileBytes(form, "preview")]);
   if (!png || !startsWith(png, PNG_MAGIC)) return error(400, "image must be a PNG under 1.5 MB.");
   if (!jpeg || !startsWith(jpeg, JPEG_MAGIC)) return error(400, "preview must be a JPEG under 1.5 MB.");
 
@@ -67,11 +120,13 @@ async function createCreation(request: Request, env: Env, world: string): Promis
   const artist = cleanName(form.get("artist"));
   // "auto" adds googly eyes only when the drawing has none of its own; "off" never adds them.
   const eyesChoice = form.get("eyes") === "off" ? "off" : "auto";
-  const holiday = String(form.get("holiday") ?? "Christmas").replace(/[^\w ']/g, "").slice(0, 24) || "Christmas";
+  const holiday = holidayOf(form);
   const id = crypto.randomUUID();
+  const known = knownIdentity(form, artist);
+  const rig = knownRig(form);
 
   const [identity] = await Promise.all([
-    identifyDrawing(env.AI, jpeg, { hint, holiday, artist }),
+    known ?? nameDrawing(request, env, world, jpeg, { hint, holiday, artist }),
     env.DRAWINGS.put(`${world}/${id}.png`, png, {
       httpMetadata: { contentType: "image/png", cacheControl: "public, max-age=31536000, immutable" },
     }),
@@ -90,14 +145,59 @@ async function createCreation(request: Request, env: Env, world: string): Promis
     z: num(form.get("z"), -60, 60, 0),
     aspect: num(form.get("aspect"), 0.1, 10, 1),
     createdAt: Date.now(),
-    googlyEyes: eyesChoice !== "off" && identity.hasEyes !== true,
+    // Things that aren't alive (houses, cupcakes) stay things.
+    googlyEyes: eyesChoice !== "off" && identity.hasEyes !== true && known?.alive !== false,
+    ...(rig ? { rig } : {}),
   };
 
   const stub = env.WORLD.getByName(world);
   const evicted = await stub.add(creation);
-  await Promise.all(evicted.map((old) => env.DRAWINGS.delete(`${world}/${old}.png`)));
-  await deleteShareCards(env, world, evicted); // [share] evicted drawings stop being public
+  if (evicted.length > 0) {
+    ctx.waitUntil(
+      Promise.all([
+        env.DRAWINGS.delete(evicted.map((old) => `${world}/${old}.png`)),
+        deleteShareCards(env, world, evicted), // [share] evicted drawings stop being public
+      ]),
+    );
+  }
   return json({ creation, ai: identity.source }, 201);
+}
+
+/** Finds the drawing in a photo and works out who is in it. `subjects: null` means the models are unavailable. */
+async function lookAtDrawing(request: Request, env: Env, world: string): Promise<Response> {
+  let form: FormData;
+  try {
+    form = await request.formData();
+  } catch {
+    return error(400, "Expected multipart form data.");
+  }
+  const jpeg = await fileBytes(form, "photo");
+  if (!jpeg || !startsWith(jpeg, JPEG_MAGIC)) return error(400, "photo must be a JPEG under 1.5 MB.");
+  if (!(await spend(env, request, world, COST.look))) return restingError();
+  const neighbours = await env.WORLD.getByName(world).list();
+  const taken = [...new Set(neighbours.slice(-40).map((c) => clean(c.name, 28)))];
+  return json({ subjects: await lookAtPhoto(env.AI, jpeg, { holiday: holidayOf(form), artist: cleanName(form.get("artist")), taken }) });
+}
+
+/** Lifts one character off the paper. `lifted: null` means the client should use a plain cutout. */
+async function liftCreation(request: Request, env: Env, world: string): Promise<Response> {
+  let form: FormData;
+  try {
+    form = await request.formData();
+  } catch {
+    return error(400, "Expected multipart form data.");
+  }
+  const crop = await fileBytes(form, "crop");
+  if (!crop || !startsWith(crop, JPEG_MAGIC)) return error(400, "crop must be a JPEG under 1.5 MB.");
+  const kind = clean(form.get("kind"), 40) || "doodle";
+  if (!(await spend(env, request, world, COST.lift))) return restingError();
+  const lifted = await liftDrawing(env.AI, crop, {
+    kind,
+    look: clean(form.get("look"), 900) || kind,
+    hidden: clean(form.get("hidden"), 160),
+    aspect: num(form.get("aspect"), 0.1, 10, 1),
+  });
+  return json({ lifted });
 }
 
 /**
@@ -106,7 +206,7 @@ async function createCreation(request: Request, env: Env, world: string): Promis
  * uploads it like any other drawing. Responds 200 with `{ image: null }`
  * when the model is unavailable so the client keeps the original.
  */
-async function polishCreation(request: Request, env: Env): Promise<Response> {
+async function polishCreation(request: Request, env: Env, world: string): Promise<Response> {
   let form: FormData;
   try {
     form = await request.formData();
@@ -116,20 +216,19 @@ async function polishCreation(request: Request, env: Env): Promise<Response> {
   const jpeg = await fileBytes(form, "preview");
   if (!jpeg || !startsWith(jpeg, JPEG_MAGIC)) return error(400, "preview must be a JPEG under 1.5 MB.");
   const hint = String(form.get("hint") ?? "").replace(/[\u0000-\u001f<>]/g, "").trim().slice(0, 40);
-  const holiday = String(form.get("holiday") ?? "Christmas").replace(/[^\w ']/g, "").slice(0, 24) || "Christmas";
+  const holiday = holidayOf(form);
   const aspect = num(form.get("aspect"), 0.1, 10, 1);
+  if (!(await spend(env, request, world, COST.polish))) return json({ image: null, kind: hint || "doodle" });
   const kind = hint || (await quickKind(env.AI, jpeg));
   const seedRaw = form.get("seed");
   const seed = seedRaw === null ? undefined : Math.floor(num(seedRaw, 0, 2 ** 31 - 1, 0));
   const polished = await polishDrawing(env.AI, jpeg, { kind, holiday, aspect, seed });
   if (!polished) return json({ image: null, kind });
-  let binary = "";
-  for (let i = 0; i < polished.length; i += 0x8000) binary += String.fromCharCode(...polished.subarray(i, i + 0x8000));
-  return json({ image: `data:image/jpeg;base64,${btoa(binary)}`, kind });
+  return json({ image: `data:image/jpeg;base64,${polished}`, kind });
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
     const method = request.method;
@@ -190,6 +289,32 @@ export default {
     // WebSocket upgrade (auth checked inside World.fetch)
     if (rest === "/ws") return stub.fetch(request);
 
+    // Image GET overlaps DO auth check with R2 fetch + conditional 304 support.
+    const img = rest.match(/^\/images\/([0-9a-f-]{36})\.png$/);
+    if (img && method === "GET") {
+      const token = extractToken(request, url);
+      const [access, object] = await Promise.all([
+        stub.checkAccess(token),
+        env.DRAWINGS.get(`${world}/${img[1]}.png`, { onlyIf: request.headers }),
+      ]);
+      if (!access.allowed) {
+        if (object && "body" in object) void object.body.cancel();
+        return lockedError();
+      }
+      if (!object) return error(404, "No such image.");
+      const cacheControl = access.locked ? "private, no-store" : "public, max-age=31536000, immutable";
+      if (!("body" in object)) {
+        return new Response(null, { status: 304, headers: { "cache-control": cacheControl, etag: object.httpEtag } });
+      }
+      return new Response(object.body, {
+        headers: {
+          "content-type": "image/png",
+          "cache-control": cacheControl,
+          etag: object.httpEtag,
+        },
+      });
+    }
+
     // Every remaining route requires a valid access token if the village is locked.
     const token = extractToken(request, url);
     const access = await stub.checkAccess(token);
@@ -228,9 +353,11 @@ export default {
       return json({ creations: await stub.list() });
     }
     if (rest === "/creations" && method === "POST") {
-      return createCreation(request, env, world);
+      return createCreation(request, env, ctx, world);
     }
-    if (rest === "/polish" && method === "POST") return polishCreation(request, env);
+    if (rest === "/look" && method === "POST") return lookAtDrawing(request, env, world);
+    if (rest === "/lift" && method === "POST") return liftCreation(request, env, world);
+    if (rest === "/polish" && method === "POST") return polishCreation(request, env, world);
     // [share] upload a share card; must sit behind the village's access check.
     if (rest === "/share-cards" && method === "POST") return uploadShareCard(request, env, world);
 
@@ -238,22 +365,13 @@ export default {
     if (del && method === "DELETE") {
       const removed = await stub.remove(del[1]!);
       if (!removed) return error(404, "No such creation.");
-      await env.DRAWINGS.delete(`${world}/${del[1]}.png`);
-      await deleteShareCards(env, world, [del[1]!]); // [share]
+      ctx.waitUntil(
+        Promise.all([
+          env.DRAWINGS.delete(`${world}/${del[1]}.png`),
+          deleteShareCards(env, world, [del[1]!]), // [share]
+        ]),
+      );
       return json({ ok: true });
-    }
-
-    const img = rest.match(/^\/images\/([0-9a-f-]{36})\.png$/);
-    if (img && method === "GET") {
-      const object = await env.DRAWINGS.get(`${world}/${img[1]}.png`);
-      if (!object) return error(404, "No such image.");
-      return new Response(object.body, {
-        headers: {
-          "content-type": "image/png",
-          "cache-control": access.locked ? "private, no-store" : "public, max-age=31536000, immutable",
-          etag: object.httpEtag,
-        },
-      });
     }
 
     return error(404, "Not found");
