@@ -2,7 +2,7 @@ import { enhanceMobileCamera, setupMobileViewport, setupWebGLContextRecovery } f
 import * as THREE from "three";
 import { CSS2DRenderer } from "three/examples/jsm/renderers/CSS2DRenderer.js";
 import { resolveTheme } from "./theme.ts";
-import { buildWorld, groundHeight, POND, WORLD_RADIUS } from "./world.ts";
+import { buildWorld, groundHeight, POND, RING_RADIUS, WORLD_RADIUS } from "./world.ts";
 import { createStyleController } from "./graphics.ts";
 import { createFilamentGraphics } from "./filament/bridge.ts";
 import { loadFilament } from "./filament/loader.ts";
@@ -30,7 +30,8 @@ import {
   Live,
   uploadCreation,
 } from "./net.ts";
-import { babble, boing, pop, sparkle, startMusic, stopMusic, tap } from "./audio.ts";
+import { createTrail } from "./trail.ts";
+import { babble, boing, footfall, setStride, pop, sparkle, startMusic, stopMusic, tap } from "./audio.ts";
 import {
   DEFAULT_CHARACTER_ID,
   DEFAULT_THEME_SETTINGS,
@@ -507,6 +508,8 @@ async function bootVillage(world: string) {
     character: CharacterId;
     color: string;
     target: PlayerState;
+    dance: PenguinDance;
+    jumpTime: number;
     pos: THREE.Vector3;
     heading: number;
   }
@@ -523,6 +526,8 @@ async function bootVillage(world: string) {
         character: nextChar,
         color: nextColor,
         target: p,
+        dance: new PenguinDance(),
+        jumpTime: 0,
         pos: new THREE.Vector3(p.x, groundHeight(p.x, p.z), p.z),
         heading: p.ry,
       };
@@ -542,11 +547,33 @@ async function bootVillage(world: string) {
 
   let live: Live | null = null;
   let ignoreAuthChangeUntil = 0;
+  const trail = createTrail({
+    world, scene, props: env.colliders, controls, player, visitors, snow: theme.snowCaps, closePanels,
+    online: () => live?.connected ?? false,
+    celebrate: () => {
+      live?.send({ t: "gesture", gesture: { action: "star" } });
+      player.greet();
+    },
+    rally: () => {
+      live?.send({ t: "gesture", gesture: { action: "rally" } });
+      dance.trigger();
+      toast("Your friends can walk over now!");
+    },
+  });
+
+  function clearVisitors() {
+    for (const v of visitors.values()) scene.remove(v.penguin.root);
+    visitors.clear();
+  }
+
 
   function promptUnlock(message?: string) {
     clearWorldToken(world);
     live?.close();
     live = null;
+    clearVisitors();
+    document.querySelectorAll<HTMLDialogElement>("dialog[open]").forEach(d => d.close());
+    captureInstance?.close();
     // [share] Don't stack the password prompt under the share landing; "Visit this village" asks instead.
     if (sharing.landingOpen) return;
     togglePanel("character-panel", false);
@@ -558,14 +585,35 @@ async function bootVillage(world: string) {
 
   function startLive() {
     live?.close();
+    let reconnect = false;
     live = new Live(
       world,
       (m) => {
         switch (m.t) {
           case "hello":
+            clearVisitors();
+            if (reconnect) void loadCreations(true);
+            reconnect = true;
             m.players.forEach(upsertVisitor);
             sendPosition(performance.now(), true);
             break;
+          case "gesture": {
+            const v = visitors.get(m.id);
+            if (!v) break;
+            const g = m.gesture;
+            if (g.action === "jump") v.jumpTime = 0.62;
+            else if (g.action === "greet") creatures.react(g.drawing);
+            else {
+              v.dance.trigger(false);
+              if (g.action === "rally") trail.invite(m.id);
+              if (g.action === "star") v.jumpTime = 0.62;
+              if (g.action === "wave" && v.pos.distanceTo(player.pos) < 10) {
+                player.greet(v.pos);
+                if (!isCaptureOpen()) toast(getCharacterMeta(v.character).label + " waved hello!", 1500);
+              }
+            }
+            break;
+          }
           case "creation":
             void saving.then(() => {
               if (ownIds.has(m.creation.id) || creationsById.has(m.creation.id)) return;
@@ -613,6 +661,7 @@ async function bootVillage(world: string) {
         }
       },
       {
+        onDisconnect: clearVisitors,
         onAuthError: () => {
           if (Date.now() > ignoreAuthChangeUntil) {
             promptUnlock("The village password was updated. Enter the new password to continue.");
@@ -622,9 +671,14 @@ async function bootVillage(world: string) {
     );
   }
 
-  async function loadCreations(): Promise<boolean> {
+  async function loadCreations(reconcile = false): Promise<boolean> {
+    const previous = reconcile ? [...creationsById.keys()] : [];
     try {
       const list = await listCreations(world);
+      if (previous.length) {
+        const current = new Set(list.map(c => c.id));
+        for (const id of previous) if (!current.has(id)) removeCreation(id);
+      }
       for (let i = 0; i < list.length; i++) addCreation(list[i]!, false, undefined, true);
       syncFriendFinder();
       markFriendsDirty();
@@ -693,22 +747,21 @@ async function bootVillage(world: string) {
 
   const raycaster = new THREE.Raycaster();
   canvas.addEventListener("pointerup", (e) => {
-    if (controls.dragged) return;
+    if (controls.dragged || e.button !== 0) return;
     const ndc = new THREE.Vector2((e.clientX / window.innerWidth) * 2 - 1, -(e.clientY / window.innerHeight) * 2 + 1);
     raycaster.setFromCamera(ndc, camera);
     const hit = raycaster.intersectObjects(creatures.meshes(), false)[0];
     const id = hit?.object.userData.creationId as string | undefined;
     if (!id) {
-      // [mobile] Kid-friendly tap-to-walk on touch screens when tapping the ground.
-      if (e.pointerType === "touch") {
-        const pt = raycastGround(raycaster.ray);
-        if (pt) player.setWalkTarget(pt.x, pt.z);
-      }
-      // [/mobile]
+      if (trail.pick(raycaster)) return;
+      const pt = raycastGround(raycaster.ray);
+      if (pt) player.setWalkTarget(pt.x, pt.z);
       return;
     }
     player.clearWalkTarget(); // [mobile]
+    player.greet(creatures.get(id)?.root.position);
     creatures.react(id);
+    live?.send({ t: "gesture", gesture: { action: "greet", drawing: id } });
     sparkle();
     const c = creationsById.get(id);
     if (c) toast(`<b>${esc(c.name)}</b>: “${esc(c.greeting)}”`);
@@ -716,11 +769,12 @@ async function bootVillage(world: string) {
   });
   $("jump").addEventListener("pointerdown", (e) => {
     e.stopPropagation();
-    boing(); // [kids]
     controls.jumpRequested = true;
   });
   // [kids] Easy Wave/Dance button for the character — nearby friends jump & wave back!
   $("btn-dance").onclick = () => {
+    player.greet();
+    live?.send({ t: "gesture", gesture: { action: "wave" } });
     dance.trigger();
     let waved = 0;
     for (const [cid, cr] of creatures.list) {
@@ -1002,13 +1056,16 @@ async function bootVillage(world: string) {
     const len = Math.hypot(at.x, at.z);
     const dx = len > 0.1 ? at.x / len : 0, dz = len > 0.1 ? at.z / len : -1;
     const px = at.x - dx * 3.5, pz = at.z - dz * 3.5;
+    player.clearWalkTarget();
     player.pos.set(px, groundHeight(px, pz), pz);
     player.heading = Math.atan2(at.x - px, at.z - pz); // [kids] face the friend
     controls.yaw = Math.atan2(player.pos.x - at.x, player.pos.z - at.z);
     controls.pitch = 0.2;
     player.showcase = { target: new THREE.Vector3(at.x, groundHeight(at.x, at.z), at.z), height: c.size, until: performance.now() + 2600 }; // [kids]
     togglePanel("friends", false);
+    player.greet(creatures.get(id)?.root.position);
     creatures.react(id);
+    live?.send({ t: "gesture", gesture: { action: "greet", drawing: id } });
     sparkle(); // [kids]
     syncFriendFinder(id); // [kids]
     toast(`🧭 Saying hello to <b>${esc(c.name)}</b>!`);
@@ -1145,11 +1202,29 @@ async function bootVillage(world: string) {
   // Main loop
 
   let hintGone = false;
+  let wasInAir = false;
+  let steps = 0;
+  if (musicOn && justEntered) {
+    // A new document needs its own user activation before playing sound.
+    const begin = () => {
+      document.removeEventListener("keydown", begin);
+      document.removeEventListener("pointerdown", begin);
+      if (musicOn) setMusic(true);
+    };
+    document.addEventListener("keydown", begin);
+    document.addEventListener("pointerdown", begin);
+  }
+  window.addEventListener("keydown", e => {
+    if (e.repeat || e.altKey || e.ctrlKey || e.metaKey || (e.target as Element)?.closest?.("input,textarea,dialog")) return;
+    if (!welcomeEl.classList.contains("gone") || gate.isOpen || isCaptureOpen() || sharing.isOpen || sharing.landingOpen || document.querySelector("dialog[open]")) return;
+    if (e.key.toLowerCase() === "m") trail.open();
+    if (e.key.toLowerCase() === "e") $("btn-dance").click();
+  });
   const welcomeEl = $("welcome");
   const settingsEl = $("settings");
   runLoop(
     (dt, t, now) => {
-      const blocked = isCaptureOpen() || !welcomeEl.classList.contains("gone") || settingsEl.classList.contains("open") || sharing.landingOpen || gate.isOpen; // [kids]
+      const blocked = trail.isOpen || sharing.isOpen || isCaptureOpen() || !welcomeEl.classList.contains("gone") || settingsEl.classList.contains("open") || sharing.landingOpen || gate.isOpen; // [kids]
       if (!blocked) {
         player.update(dt, t, controls, env.colliders, camera, true, now);
         if (!hintGone && player.speed > 1) {
@@ -1158,9 +1233,23 @@ async function bootVillage(world: string) {
         }
       } else {
         // Gentle orbit behind overlays.
-        controls.yaw += dt * 0.08;
+        if (!welcomeEl.classList.contains("gone")) controls.yaw += dt * 0.08;
         player.update(dt, t, controls, env.colliders, camera, false, now);
       }
+      setStride(blocked ? 0 : player.speed);
+      if (!blocked && player.inAir && !wasInAir) {
+        boing();
+        live?.send({ t: "gesture", gesture: { action: "jump" } });
+      }
+      if (!blocked && !player.inAir && (steps !== player.stepCount || wasInAir)) {
+        const { x, z } = player.pos;
+        const onIce = theme.pondFrozen && Math.hypot(x - POND.x, z - POND.z) < POND.r;
+        const onPath = Math.abs(Math.hypot(x, z) - RING_RADIUS) < 1.5;
+        footfall(onIce ? "ice" : onPath ? "path" : theme.snowCaps ? "snow" : "grass", wasInAir);
+      }
+      steps = player.stepCount;
+      wasInAir = player.inAir;
+      trail.update(dt, t, now, !blocked, dance.active);
       // [kids] Penguin wave/dance overlay & Find-your-friends arrow update
       dance.apply(player.penguin, t, dt);
       if (friendFinder.targetId) {
@@ -1176,11 +1265,13 @@ async function bootVillage(world: string) {
           const tx = v.target.x, tz = v.target.z;
           v.pos.x += (tx - v.pos.x) * k;
           v.pos.z += (tz - v.pos.z) * k;
-          v.pos.y = groundHeight(v.pos.x, v.pos.z);
+          v.jumpTime = Math.max(0, v.jumpTime - dt);
+          v.pos.y = groundHeight(v.pos.x, v.pos.z) + 10.5 * v.jumpTime * (0.62 - v.jumpTime);
           v.heading = angleLerp(v.heading, v.target.ry, k);
           v.penguin.root.position.copy(v.pos);
           v.penguin.root.rotation.y = v.heading;
-          waddle(v.penguin, t, v.target.moving ? 1 : 0, false);
+          waddle(v.penguin, t, v.target.moving ? 1 : 0, v.jumpTime > 0, dt);
+          v.dance.apply(v.penguin, t, dt);
         }
       }
       creatures.update(dt, t, player.pos, camera, now, player.showcase?.target ?? player.pos);
@@ -1198,6 +1289,8 @@ async function bootVillage(world: string) {
     },
     theme,
     creatures,
+    trail,
+    visitors,
     player,
     controls,
     get capture() {
