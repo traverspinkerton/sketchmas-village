@@ -403,9 +403,9 @@ export class PenguinDance {
     return this.timer > 0;
   }
 
-  trigger(): void {
+  trigger(withSound = true): void {
     this.timer = this.duration;
-    wiggleSound();
+    if (withSound) wiggleSound();
   }
 
   apply(

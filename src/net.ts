@@ -240,6 +240,7 @@ export class Live {
   private waitingVisible = false;
   private key: string | null;
   private onAuthError?: () => void;
+  private onDisconnect?: () => void;
   private onVisibility = () => {
     if (!document.hidden && this.waitingVisible && !this.closed) {
       this.waitingVisible = false;
@@ -251,10 +252,11 @@ export class Live {
   constructor(
     private world: string,
     private onMessage: (m: ServerMessage) => void,
-    opts?: { key?: string | null; onAuthError?: () => void },
+    opts?: { key?: string | null; onAuthError?: () => void; onDisconnect?: () => void },
   ) {
     this.key = opts?.key !== undefined ? opts.key : getWorldToken(world);
     this.onAuthError = opts?.onAuthError;
+    this.onDisconnect = opts?.onDisconnect;
     if (typeof document !== "undefined") {
       document.addEventListener("visibilitychange", this.onVisibility);
     }
@@ -274,6 +276,7 @@ export class Live {
     this.ws = ws;
     ws.onopen = () => (this.retry = 500);
     ws.onmessage = (e) => {
+      if (ws !== this.ws || this.closed) return;
       try {
         this.onMessage(JSON.parse(e.data as string) as ServerMessage);
       } catch {}
@@ -281,6 +284,7 @@ export class Live {
     ws.onclose = (e) => {
       if (this.ws === ws) this.ws = null;
       if (this.closed) return;
+      this.onDisconnect?.();
       if (e.code === 4001) {
         this.onAuthError?.();
         return;
@@ -328,6 +332,8 @@ export class Live {
     } catch {}
     this.ws = null;
   }
+
+  get connected() { return this.ws?.readyState === WebSocket.OPEN; }
 
   send(msg: ClientMessage) {
     if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(msg));

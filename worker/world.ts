@@ -14,6 +14,7 @@ import {
   type ThemeSettings,
   type WorldInfo,
 } from "../src/shared.ts";
+import { CREATION_ID_RE } from "../src/shareTypes.ts";
 import { hashPassword, randomTokenSecret, signAccessToken, verifyAccessToken, verifyPassword } from "./auth.ts";
 
 const SCARF_COLORS = ["#e63946", "#2a9d8f", "#f4a261", "#8e5cd9", "#3a86ff", "#ff70a6", "#06d6a0", "#ffbe0b"];
@@ -61,6 +62,7 @@ export function extractToken(request: Request, url?: URL): string | null {
 export class World extends DurableObject<Env> {
   private sql: SqlStorage;
   private metaCache: MetaRow | null | undefined = undefined;
+  private lastGesture = new WeakMap<WebSocket, number>();
   private players = new Map<WebSocket, PlayerState>();
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -400,9 +402,24 @@ export class World extends DurableObject<Env> {
     } catch {
       return;
     }
-    if (msg.t !== "move") return;
+    if (!msg || typeof msg !== "object") return;
     const me = this.getPlayer(ws);
     if (!me) return;
+    if (msg.t === "gesture") {
+      const now = Date.now();
+      if (now - (this.lastGesture.get(ws) ?? 0) < 300) return;
+      const g = msg.gesture;
+      if (!g) return;
+      // Rebuild the message from validated fields and the socket's own identity.
+      if (g.action === "greet" && typeof g.drawing === "string" && CREATION_ID_RE.test(g.drawing)) {
+        this.broadcast({ t: "gesture", id: me.id, gesture: { action: "greet", drawing: g.drawing } }, ws);
+      } else if (g.action === "wave" || g.action === "jump" || g.action === "star" || g.action === "rally") {
+        this.broadcast({ t: "gesture", id: me.id, gesture: { action: g.action } }, ws);
+      } else return;
+      this.lastGesture.set(ws, now);
+      return;
+    }
+    if (msg.t !== "move") return;
     const finite = (n: unknown, fallback: number) =>
       typeof n === "number" && Number.isFinite(n) ? Math.max(-200, Math.min(200, n)) : fallback;
     const nextColor =
