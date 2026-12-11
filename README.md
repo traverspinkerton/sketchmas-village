@@ -1,6 +1,8 @@
 # Sketch Village
 
-Draw something on paper, hold it up to your phone or laptop camera, and it comes to life in a cozy 3D village that you can walk around in as a little penguin.
+Draw on screen or bring a paper sketch to life in a cozy 3D village you can explore as a little penguin.
+
+On the web, choose **New Village**, **Join Village**, or **Continue** to return to your last village. Tap **Draw!** to open the sketchpad. Choose ink and brush size, draw with a pointer or finger, then tap **Bring to life!** Undo works on strokes and on Clear. Camera access starts only when you choose **Camera**. **Pick photo** and drag-and-drop also work without camera access.
 
 Create a named village with your choice of theme (**Christmas** by default, plus **Winter**, **Spring**, **Summer**, **Autumn**, or **Halloween**) and optional colour, weather, and password settings. To preview any preset theme on the fly, add `?theme=spring` (or `winter`, `summer`, `autumn`, `halloween`, `christmas`) to the URL.
 

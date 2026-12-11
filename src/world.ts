@@ -18,7 +18,8 @@ export function groundHeight(x: number, z: number): number {
   const r = Math.hypot(x, z);
   const hills = Math.sin(x * 0.15) * Math.cos(z * 0.13) * 0.55 + Math.sin((x + z) * 0.07) * 0.45;
   const pond = smoothstep(POND.r + 1, POND.r + 5, Math.hypot(x - POND.x, z - POND.z));
-  const rim = smoothstep(44, 70, r) * (r - 44) * 0.55;
+  // Roll into low foothills beyond the playable area, keeping the skyline visible.
+  const rim = smoothstep(WORLD_RADIUS, 72, r) * 4.5;
   return hills * smoothstep(20, 30, r) * pond + rim;
 }
 

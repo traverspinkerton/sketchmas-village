@@ -57,7 +57,8 @@ import { prettyVillageName } from "./shareTypes.ts"; // [share]
 import "./kids.css";
 import "./magic.css";
 import "./mobile.css"; // [mobile] after kids.css so the responsive fixes win
-import "./polish.css"; // last: app-wide finishing layer (motion, type, emoji spacing)
+import "./polish.css";
+import "./game.css";
 import { installEmojiSpacing } from "./emoji-spacing.ts";
 import { Celebration, FriendFinder, friendlyError, GrownUpGate, PenguinDance } from "./kids.ts";
 // [/kids]
@@ -272,32 +273,24 @@ function createSceneBase(theme: ReturnType<typeof resolveTheme>) {
   const myCharacter = loadSavedCharacter();
   const player = new Player(scene, theme, myScarf, myCharacter);
   player.occluders = env.occluders;
-  controls.yaw = 0;
+  // Frame the village square with the central landmark to the right.
+  controls.yaw = 0.43;
+  controls.pitch = 0.2;
+  controls.distance = 7;
   camera.position.set(0, 4, 20);
 
   return { canvas, coarse, graphics, labels, scene, camera, env, controls, player, quality, runLoop };
 }
 
-/** Home / landing screen: render an orbiting background village while user creates or joins a village. */
+/** Only the native asset exporter needs the 3D scene on the home route. */
 function bootHome() {
   const theme = resolveTheme(DEFAULT_THEME_SETTINGS);
   document.title = "Sketch Village";
-  const { graphics, scene, camera, env, controls, player, quality, runLoop } = createSceneBase(theme);
-  initHomeScreen();
-  $("welcome").dataset.ready = ""; // reveal the card now that it shows the right screen
-
-  runLoop(
-    (dt, t) => {
-      controls.yaw += dt * 0.08;
-      player.update(dt, t, controls, env.colliders, camera, false);
-      env.update(t, dt, player.pos);
-    },
-    () => false,
-  );
-  (window as unknown as { sketchVillage: object }).sketchVillage = { mode: "home", theme, player, controls, camera, graphics, scene, quality };
-
-  // Dev only: export the village and characters for the native apps (see shared/README.md).
+  initHomeScreen(theme.music);
+  $("welcome").dataset.ready = "";
   if (import.meta.env.DEV && new URLSearchParams(location.search).has("exportAssets")) {
+    const { graphics, scene, player, env, runLoop } = createSceneBase(theme);
+    runLoop((dt, t) => env.update(t, dt, player.pos), () => false);
     void import("./filament/export-assets.ts").then(({ runAssetExport }) =>
       runAssetExport({ bridge: () => graphics.bridge, scene, theme, playerRoot: player.penguin.root, colliders: env.colliders }),
     );
@@ -361,8 +354,8 @@ async function bootVillage(world: string) {
 
   const hint = $("hint");
   hint.innerHTML = coarse
-    ? "Drag to walk <i>·</i> Tap a friend"
-    : "<kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> walk <i>·</i> <kbd>Space</kbd> jump <i>·</i> Click a friend to say hi";
+    ? "Left to walk <i>·</i> Right to look"
+    : "<kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> walk <i>·</i> <kbd>Space</kbd> jump <i>·</i> Drag to look";
 
   // [kids] Kid-friendly controllers (grown-up gate, celebrations, dance, friend compass)
   const gate = new GrownUpGate();

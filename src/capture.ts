@@ -1,3 +1,4 @@
+import { setupSketchpad } from "./sketchpad.ts";
 import { oops, shutter, tap } from "./audio.ts";
 import { photoFromFile, type Job, type MagicQueue } from "./magic.ts";
 
@@ -61,6 +62,13 @@ export class Capture {
         fn();
       };
     };
+    setupSketchpad((picture) => this.start([picture]));
+    click("use-sketch", () => {
+      this.stopCamera();
+      this.sheet.dataset.step = "sketch";
+    });
+    click("use-camera", () => this.open(true));
+    click("use-photo", () => $("upload").click());
     click("capture-close", () => this.close());
     click("flip", () => {
       this.facing = this.facing === "environment" ? "user" : "environment";
@@ -100,11 +108,11 @@ export class Capture {
     return this.sheet.classList.contains("open");
   }
 
-  open(camera = !this.queue.busy): void {
+  open(camera = false): void {
     this.sheet.classList.add("open");
-    if (!camera) return this.openMagic();
-    this.sheet.dataset.step = "camera";
-    void this.startCamera();
+    if (!camera && this.queue.busy) return this.openMagic();
+    this.sheet.dataset.step = camera ? "camera" : "sketch";
+    if (camera) void this.startCamera();
     this.updatePill();
   }
 

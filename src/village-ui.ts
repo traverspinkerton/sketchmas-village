@@ -22,7 +22,7 @@ import {
   unlockWorld,
   updateWorldSettings,
 } from "./net.ts";
-import { oops, tap } from "./audio.ts";
+import { oops, tap, startMusic, stopMusic } from "./audio.ts";
 import { friendlyError } from "./kids.ts";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -290,10 +290,13 @@ export function consumeJustEntered(code: string): boolean {
 }
 
 /** Sets up the landing screen (Create / Join / Continue last visited). */
-export function initHomeScreen() {
+export function initHomeScreen(music: Parameters<typeof startMusic>[0]) {
   document.body.classList.add("mode-home");
   const welcome = $("welcome");
   welcome.dataset.mode = "home";
+  for (const sibling of document.body.children) {
+    if (sibling instanceof HTMLElement && sibling !== welcome) sibling.inert = true;
+  }
   welcome.classList.remove("gone");
   wirePasswordToggles();
 
@@ -305,10 +308,9 @@ export function initHomeScreen() {
   } catch {}
 
   if (savedCode) {
-    const bar = $("continue-bar");
     const nameEl = $("continue-name");
     const btn = $<HTMLButtonElement>("continue-btn");
-    bar.hidden = false;
+    btn.hidden = false;
     nameEl.textContent = savedCode;
     btn.onclick = () => {
       location.href = `/w/${savedCode}${location.search}`;
@@ -320,23 +322,55 @@ export function initHomeScreen() {
       .catch(() => {});
   }
 
-  // Tabs: Create vs Join
-  const tabCreate = $<HTMLButtonElement>("tab-btn-create");
-  const tabJoin = $<HTMLButtonElement>("tab-btn-join");
+  const dialog = $<HTMLDialogElement>("home-dialog");
   const createForm = $<HTMLFormElement>("create-form");
   const joinForm = $<HTMLFormElement>("join-form");
-
-  function selectTab(tab: "create" | "join") {
-    const isCreate = tab === "create";
-    tabCreate.setAttribute("aria-selected", String(isCreate));
-    tabJoin.setAttribute("aria-selected", String(!isCreate));
-    createForm.hidden = !isCreate;
-    joinForm.hidden = isCreate;
-    if (isCreate) $<HTMLInputElement>("create-name").focus();
-    else $<HTMLInputElement>("join-code").focus();
+  function openPanel(panel: "create" | "join" | "guide") {
+    createForm.hidden = panel !== "create";
+    joinForm.hidden = panel !== "join";
+    $("guide").hidden = panel !== "guide";
+    $("home-title").textContent = { create: "New Village", join: "Join Village", guide: "How to play" }[panel];
+    dialog.showModal();
+    dialog.scrollTop = 0;
+    if (panel !== "guide") $(panel === "create" ? "create-name" : "join-code").focus();
   }
-  tabCreate.onclick = () => selectTab("create");
-  tabJoin.onclick = () => selectTab("join");
+  $("new-village").onclick = () => openPanel("create");
+  $("join-village").onclick = () => openPanel("join");
+  $("title-help").onclick = () => openPanel("guide");
+  $("home-back").onclick = () => dialog.close();
+  dialog.onclick = (event) => {
+    if (event.target !== dialog) return;
+    const r = dialog.getBoundingClientRect();
+    if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) dialog.close();
+  };
+
+  const musicButton = $("title-music");
+  let musicOn = false;
+  try { musicOn = localStorage.getItem("music") === "on"; } catch {}
+  musicButton.setAttribute("aria-pressed", String(musicOn));
+  musicButton.onclick = () => {
+    musicOn = !musicOn;
+    musicButton.setAttribute("aria-pressed", String(musicOn));
+    try { localStorage.setItem("music", musicOn ? "on" : "off"); } catch {}
+    if (musicOn) startMusic(music);
+    else stopMusic();
+  };
+  welcome.addEventListener("click", (e) => {
+    if (e.target instanceof Element && e.target.closest(".title-screen button, #home-back")) tap();
+  });
+  document.addEventListener("click", (e) => {
+    if (musicOn && !(e.target instanceof Element && e.target.closest("#title-music"))) startMusic(music);
+  }, { once: true });
+
+  const snow = $("snowfall");
+  for (let i = 0; i < 46; i++) {
+    const flake = document.createElement("i");
+    flake.style.left = Math.random() * 100 + "%";
+    flake.style.width = 2 + Math.random() * 5 + "px";
+    flake.style.animationDuration = 8 + Math.random() * 14 + "s";
+    flake.style.animationDelay = -Math.random() * 22 + "s";
+    snow.append(flake);
+  }
 
   // Theme picker (Christmas selected by default)
   const picker = mountThemePicker($("create-theme-picker"), { preset: "christmas" }, { idPrefix: "create" });
@@ -344,7 +378,7 @@ export function initHomeScreen() {
   // "/#create" (e.g. "Make my own Sketch Village" on a share landing) jumps straight to the create form.
   if (location.hash === "#create") {
     history.replaceState(null, "", `/${location.search}`);
-    selectTab("create");
+    openPanel("create");
   }
 
   // Create village submit
@@ -394,7 +428,7 @@ export function initHomeScreen() {
       createErr.textContent = friendlyError(err, "🐧 Oops! We couldn't build that village yet. Tap to try again!");
       createErr.hidden = false;
       createSubmit.disabled = false;
-      createSubmit.textContent = "🚀 Make Village!";
+      createSubmit.textContent = "Create Village";
     }
   };
 
