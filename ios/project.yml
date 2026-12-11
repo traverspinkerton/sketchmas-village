@@ -40,7 +40,7 @@ targets:
         OTHER_LDFLAGS: ["-lc++"]
         TARGETED_DEVICE_FAMILY: "1,2"
         GCC_PREPROCESSOR_DEFINITIONS: ["$(inherited)", "NDEBUG=1"]
-        SV_API_BASE_URL: "https://sketchmasvillage-website-prod-lgjnpndyjpwuhqkf.traversp.workers.dev"
+        SV_API_BASE_URL: "https://sketchvillage.app"
       configs:
         Debug:
           SV_API_BASE_URL: "http://localhost:1337"

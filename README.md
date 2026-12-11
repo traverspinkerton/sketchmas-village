@@ -6,7 +6,7 @@
 
 Hold a drawing up to your phone or laptop camera and it hops out of the page into a cozy 3D village you can walk around in, together with friends and family.
 
-**[▶ Try it live](https://sketchmasvillage-website-prod-lgjnpndyjpwuhqkf.traversp.workers.dev)** · [How it works](#how-it-works) · [Run it locally](#run-it-locally) · [iOS](./ios) · [Android](./android)
+**[▶ Try it live](https://sketchvillage.app)** · [How it works](#how-it-works) · [Run it locally](#run-it-locally) · [iOS](./ios) · [Android](./android)
 
 <img src="public/og-default.png" alt="A paper drawing of a star becoming a 3D character" width="720">
 
@@ -104,7 +104,7 @@ Add `?stats` to the URL for a small renderer badge with per-frame CPU time.
 
 ## Deploy your own
 
-Sketch Village runs entirely on Cloudflare.
+Sketch Village runs entirely on Cloudflare. Before deploying, open [`alchemy.run.ts`](./alchemy.run.ts) and change `domain` to a domain in your own Cloudflare account, or delete it to use the free `workers.dev` URL Cloudflare gives you.
 
 ```bash
 pnpm exec alchemy profile edit --add Cloudflare   # one-time: connect your account
@@ -112,7 +112,7 @@ pnpm deploy                                       # prints your URL
 pnpm destroy                                      # tear it all down
 ```
 
-To deploy from GitHub Actions instead, [`.github/workflows/deploy.yml`](./.github/workflows/deploy.yml) deploys every push to `main`. Add two repository secrets: `CLOUDFLARE_API_TOKEN` (with Workers Scripts, Workers R2 Storage, Workers AI and Secrets Store edit permissions) and `CLOUDFLARE_ACCOUNT_ID`. Deploy state is stored in your Cloudflare account, so CI and laptops share one deployment.
+To deploy from GitHub Actions instead, [`.github/workflows/deploy.yml`](./.github/workflows/deploy.yml) deploys every push to `main`. Add two repository secrets: `CLOUDFLARE_API_TOKEN` (with Workers Scripts, Workers R2 Storage, Workers AI and Secrets Store edit permissions, plus Zone Read, DNS Edit, Workers Routes Edit and Dynamic Redirect Edit if you use a custom domain) and `CLOUDFLARE_ACCOUNT_ID`. Deploy state is stored in your Cloudflare account, so CI and laptops share one deployment.
 
 ## Project layout
 
@@ -142,3 +142,7 @@ Sharing a village or drawing uploads a share card, and the link (`/w/<village>` 
 ## Credits
 
 The [Fredoka](https://fonts.google.com/specimen/Fredoka) font is used under the [SIL Open Font License](./android/licenses/Fredoka-OFL.txt).
+
+## License
+
+[MIT](./LICENSE). Have fun with it!
