@@ -246,7 +246,9 @@
           <div class="brush-tools">
             <span class="tip-size" aria-hidden="true"></span>
             <input aria-label="Brush size" type="range" min="6" max="76" value="24" id="brush-size" />
+            <button id="fill-shape" aria-pressed="false" title="Tap inside a closed shape to fill it">Fill</button>
             <button id="undo-stroke" disabled>Undo</button>
+            <button id="redo-stroke" disabled>Redo</button>
             <button id="clear-paper" disabled>Clear</button>
           </div>
         </div>
@@ -266,7 +268,11 @@
             <span>Who drew it?</span>
             <input id="artist" class="hint-input" maxlength="24" placeholder="First name (optional)" autocomplete="off" />
           </label>
-          <button id="sketch-send" class="big-btn full" disabled>Bring to life!</button>
+          <div class="sketch-actions">
+            <button id="sketch-style" class="ghost-btn" disabled>Customize</button>
+            <button id="sketch-send" class="big-btn" disabled>Bring to life!</button>
+          </div>
+          <p id="sketch-hint" role="status" hidden></p>
         </div>
 
         <div class="step step-magic">
@@ -281,12 +287,27 @@
           <p id="magic-line" class="magic-line"></p>
           <div id="magic-strip" class="magic-strip" hidden></div>
           <div class="row">
+            <button id="magic-original" class="big-btn" type="button" hidden>Try my original</button>
             <button id="magic-again" class="big-btn" type="button" hidden>📷 Try another photo</button>
             <button id="magic-retry" class="ghost-btn" type="button" hidden>🔄 Try again</button>
             <button id="magic-play" class="ghost-btn" type="button">Keep playing while I work</button>
           </div>
         </div>
       </div>
+      <dialog id="friend-studio" aria-labelledby="studio-title">
+        <form method="dialog">
+          <h3 id="studio-title">Meet your friend!</h3>
+          <div class="friend-stage"><canvas aria-label="Preview of your cutout"></canvas></div>
+          <label for="friend-name">Friend’s name</label>
+          <input id="friend-name" class="hint-input" maxlength="28" autocomplete="off" />
+          <div class="friend-motions" role="group" aria-label="Movement"></div>
+          <label class="friend-eye-choice"><input type="checkbox" id="friend-eyes" /> Add googly eyes</label>
+          <div class="friend-actions">
+            <button class="big-btn" value="send">Bring to life!</button>
+            <button class="ghost-btn" value="back">Back</button>
+          </div>
+        </form>
+      </dialog>
     </section>
 
     <button id="batch-pill" class="batch-pill" hidden aria-live="polite" title="See how your drawings are doing">

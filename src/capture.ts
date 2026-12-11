@@ -1,6 +1,8 @@
 import { setupSketchpad } from "./sketchpad.ts";
 import { oops, shutter, tap } from "./audio.ts";
-import { photoFromFile, type Job, type MagicQueue } from "./magic.ts";
+import { cutoutFromSketch } from "./lift.ts";
+import { makeFriend, setupFriendStudio } from "./sketch-friend.ts";
+import { photoFromFile, rescueOriginal, type Job, type MagicQueue } from "./magic.ts";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -62,7 +64,34 @@ export class Capture {
         fn();
       };
     };
-    setupSketchpad((picture) => this.start([picture]));
+    const customize = setupFriendStudio();
+    setupSketchpad((paper, edit, reset) => {
+      const cutout = cutoutFromSketch(paper);
+      if (!cutout) {
+        $("sketch-hint").textContent = "Draw a few lines first!";
+        $("sketch-hint").hidden = false;
+        return;
+      }
+      const friend = makeFriend(cutout, paper, $<HTMLInputElement>("artist").value.trim());
+      const send = () => {
+        this.queue.tidy();
+        this.added = this.queue.busy ? this.added + 1 : 1;
+        this.openMagic(this.queue.add(paper, friend.artist, friend));
+        reset();
+      };
+      if (edit) customize(friend, send);
+      else send();
+    });
+    click("magic-original", () => {
+      const job = this.current;
+      if (!job) return;
+      const friend = rescueOriginal(job);
+      if (friend) customize(friend, (ready) => this.queue.retry(job, ready));
+      else {
+        $("magic-original").hidden = true;
+        $("magic-line").textContent = "Try a closer photo with the drawing on white paper.";
+      }
+    });
     click("use-sketch", () => {
       this.stopCamera();
       this.sheet.dataset.step = "sketch";
@@ -100,7 +129,7 @@ export class Capture {
     };
     this.setupDragAndDrop();
     window.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && this.isOpen) this.close();
+      if (e.key === "Escape" && this.isOpen && !$<HTMLDialogElement>("friend-studio").open) this.close();
     });
   }
 
@@ -126,7 +155,7 @@ export class Capture {
 
   /** A drawing just stepped into the village: get out of the way so everyone can see. */
   reveal() {
-    if (this.isOpen && this.sheet.dataset.step === "magic") this.close();
+    if (this.isOpen && this.sheet.dataset.step === "magic" && !$<HTMLDialogElement>("friend-studio").open) this.close();
   }
 
   private openMagic(job?: Job): void {
@@ -134,7 +163,8 @@ export class Capture {
     this.sheet.classList.add("open");
     this.sheet.dataset.step = "magic";
     const jobs = this.queue.jobs;
-    const next = job ?? jobs.find((j) => j.state === "lifting" || j.state === "looking") ?? jobs[jobs.length - 1] ?? null;
+    const next = job ?? jobs.find((j) => j.state === "lifting" || j.state === "looking") ??
+      jobs.find((j) => j.state === "failed" || j.state === "nothing") ?? jobs.at(-1);
     if (!next) return this.open(true);
     this.show(next);
     this.updatePill();
@@ -333,7 +363,8 @@ export class Capture {
     const working = job.state === "waiting" || job.state === "looking" || job.state === "lifting";
     $("magic-stage").classList.toggle("is-working", working);
     $("magic-again").hidden = job.state !== "nothing";
-    $("magic-retry").hidden = job.state !== "failed";
+    $("magic-retry").hidden = job.state !== "failed" || !!job.resting;
+    $("magic-original").hidden = job.state !== "nothing" && !job.resting;
     $("magic-play").textContent = working || this.queue.busy ? "Keep playing while I work" : "Back to the village";
 
     const title = $("magic-title"), line = $("magic-line");
@@ -346,6 +377,11 @@ export class Capture {
         break;
       case "lifting": {
         const s = job.star;
+        if (job.prepared) {
+          title.textContent = `Meet ${job.prepared.identity.name}!`;
+          line.textContent = "Making room in the village…";
+          break;
+        }
         title.textContent = s ? `I see ${article(s.kind)} ${s.kind}!` : "I see it!";
         const lines = liftLines(job);
         this.lineIndex = 0;
@@ -357,18 +393,18 @@ export class Capture {
         break;
       }
       case "done":
-        title.textContent = `${job.star?.name || "Your drawing"} is in the village!`;
+        title.textContent = `${job.prepared?.identity.name || job.star?.name || "Your drawing"} is in the village!`;
         line.textContent = "Go and say hello.";
         break;
       case "nothing":
         oops();
         title.textContent = "I couldn’t find a drawing";
-        line.textContent = "Get a little closer so the drawing fills the picture.";
+        line.textContent = "Try cutting out the original, or take a closer photo.";
         break;
       case "failed":
         oops();
         title.textContent = job.resting ? "The magic is resting" : "The magic fizzled";
-        line.textContent = job.resting ? "So many drawings today! Come back tomorrow for more." : "Your drawing is safe. Check the internet and try again.";
+        line.textContent = job.resting ? "You can still use your original drawing. Preview the cutout first." : "Your drawing is safe. Check the internet and try again.";
         break;
     }
   }

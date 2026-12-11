@@ -453,3 +453,39 @@ export function cutoutFromScribble(src: Img): { cutout: CutoutImage; rig: Rig } 
   const packed = pack(rgb, mask, w, h, null);
   return packed && { cutout: packed.cutout, rig: emptyRig() };
 }
+
+/**
+ * The sketchpad is already perfectly white. Keep every mark, even detached
+ * antennae, fill enclosed paper, and leave a small, soft die-cut border.
+ * Padding before the flood lets us keep a stroke that ran right off the page.
+ */
+export function cutoutFromSketch(src: HTMLCanvasElement): CutoutImage | null {
+  const pad = 12;
+  const w = src.width + pad * 2, h = src.height + pad * 2;
+  const d = src.getContext("2d")!.getImageData(0, 0, src.width, src.height).data;
+  const ink = new Uint8Array(w * h);
+  let x0 = w, y0 = h, x1 = -1, y1 = -1;
+  for (let i = 0; i < d.length; i += 4) {
+    if (Math.min(d[i]!, d[i + 1]!, d[i + 2]!) >= 235) continue;
+    const x = (i / 4) % src.width, y = Math.floor(i / 4 / src.width);
+    ink[(y + pad) * w + x + pad] = 1;
+    x0 = Math.min(x0, x);
+    x1 = Math.max(x1, x);
+    y0 = Math.min(y0, y);
+    y1 = Math.max(y1, y);
+  }
+  if (x1 < 0) return null;
+  const rgb = new Float32Array(w * h * 3).fill(255);
+  for (let y = y0; y <= y1; y++) {
+    for (let x = x0; x <= x1; x++) {
+      const i = (y * src.width + x) * 4;
+      const j = ((y + pad) * w + x + pad) * 3;
+      rgb[j] = d[i]!;
+      rgb[j + 1] = d[i + 1]!;
+      rgb[j + 2] = d[i + 2]!;
+    }
+  }
+  const rim = Math.max(4, Math.min(10, Math.max(x1 - x0, y1 - y0) * 0.015));
+  const mask = invert(floodFromEdge(invert(dilate(ink, w, h, rim)), w, h));
+  return pack(rgb, mask, w, h, null)?.cutout ?? null;
+}

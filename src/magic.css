@@ -59,3 +59,83 @@
 @media (prefers-reduced-motion: reduce) {
   .is-working .magic-paper, .is-working .magic-sweep, .magic-spot { animation: none; }
 }
+
+/* Sketch controls and the optional friend editor. */
+#capture .brush-tools button { padding-inline: clamp(7px, 2.2vw, 14px); }
+#capture #fill-shape[aria-pressed=true],
+.friend-motions [aria-pressed=true] { color: white; background: #117fd5; box-shadow: inset 0 -3px #105da6; }
+#capture:not([data-step=sketch]) :is(.sketch-actions, #sketch-hint) { display: none; }
+.sketch-actions, .friend-actions { display: flex; align-items: center; gap: 10px; width: 100%; }
+.sketch-actions .big-btn, .friend-actions .big-btn { flex: 1; padding-inline: 10px; white-space: nowrap; }
+#sketch-style { min-height: 48px; font-weight: 600; color: #13538d; }
+#sketch-style:disabled { opacity: .55; }
+#sketch-hint { margin: 0; text-align: center; font-size: 15px; }
+#friend-studio {
+  width: min(430px, 94vw);
+  max-height: calc(var(--vvh, 100dvh) - 36px - var(--safe-t) - var(--safe-b));
+  border-radius: 28px;
+  border: 4px solid white;
+  background: #f5fbff;
+  color: #173f74;
+  padding: 20px;
+  box-shadow: 0 6px #bcdcf6, 0 20px 35px #163f7552;
+  touch-action: pan-y;
+  overscroll-behavior: contain;
+}
+#friend-studio::backdrop { background: #14315f99; backdrop-filter: blur(5px); }
+#friend-studio form { display: grid; gap: 10px; }
+#studio-title { text-align: center; margin: 0; font-size: 26px; font-weight: 700; }
+.friend-stage {
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  height: clamp(116px, 27dvh, 235px);
+  border-radius: 18px;
+  background: radial-gradient(#fff 1.5px, transparent 2px) 0 0 / 26px 26px, linear-gradient(#8edbff, #c2eeff 80%, #e0f9ff 80%);
+}
+.friend-stage canvas {
+  width: 56%;
+  height: clamp(68px, 16dvh, 145px);
+  object-fit: contain;
+  filter: drop-shadow(0 5px 2px #11518533);
+}
+.friend-stage [data-motion=hopper] { animation: studio-hop .94s infinite; transform-origin: bottom; }
+.friend-stage [data-motion=walker] { animation: studio-walk .68s ease-in-out infinite; }
+.friend-stage [data-motion=flyer] { animation: studio-fly 2s ease-in-out infinite alternate; }
+.friend-stage [data-motion=vehicle] { animation: studio-drive 3s ease-in-out infinite alternate; }
+@keyframes studio-hop {
+  0%, 80%, 100% { transform: none; }
+  14%, 67% { transform: scale(1.08,.90); }
+  41% { transform: translateY(-25%) rotate(5deg); }
+}
+@keyframes studio-walk {
+  25% { transform: translateY(-6%) rotate(6deg); }
+  75% { transform: translateY(-6%) rotate(-6deg); }
+}
+@keyframes studio-fly {
+  from { transform: translate(-22%, 8%) rotate(-7deg); }
+  to { transform: translate(22%, -18%) rotate(7deg); }
+}
+@keyframes studio-drive {
+  from { transform: translateX(-32%); }
+  to { transform: translateX(32%); }
+}
+#friend-studio label { font-weight: 600; }
+#friend-name { width: 100%; }
+.friend-motions { display: flex; gap: 5px; margin-top: 4px; }
+.friend-motions button { flex: 1; min-height: 44px; border-radius: 14px; background: #deefff; font-weight: 600; }
+.friend-eye-choice { display: flex; align-items: center; gap: 8px; min-height: 42px; cursor: pointer; }
+#friend-eyes { width: 23px; height: 23px; accent-color: #117fd5; }
+.friend-actions { flex-direction: row-reverse; margin-bottom: 8px; }
+.friend-actions .big-btn { background: linear-gradient(#ff7370, #fc364d); box-shadow: 0 5px #a41b3d; }
+@media (max-width: 420px) {
+  #capture .brush-tools { gap: 4px; }
+  #capture .tip-size { flex-basis: 20px; }
+  #capture #brush-size { min-width: 38px; }
+  #friend-studio { padding: 12px; }
+  .friend-motions button { font-size: 14px; padding-inline: 3px; }
+  .sketch-actions .big-btn, .friend-actions .big-btn { font-size: 17px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .friend-stage [data-motion] { animation: none; }
+}
