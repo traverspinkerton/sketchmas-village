@@ -139,3 +139,12 @@ body:has(.trail-tip:not([hidden])) .hint { visibility: hidden; }
 @media (prefers-reduced-motion: reduce) {
   #trail-map[open], .game-book[open] { animation: none; }
 }
+.trial-toggle {
+  margin: 0 auto 12px; padding: 9px 20px;
+  background: #ffdf6e; color: #6f391a; font-weight: 650;
+  box-shadow: 0 3px #da9b3e; border-radius: 22px;
+}
+.trail-label { font-variant-numeric: tabular-nums; min-width: 4em; }
+@media (orientation: landscape) and (max-height: 540px) {
+  #trail-map:has(.trial-toggle:not([hidden])) .trail-land { grid-row: 1 / 7; }
+}

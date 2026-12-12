@@ -559,7 +559,8 @@ async function bootVillage(world: string) {
   const trail = createTrail({
     world, scene, props: env.colliders, controls, player, visitors, snow: theme.snowCaps, closePanels,
     online: () => live?.connected ?? false,
-    celebrate: () => {
+    celebrate: stop => {
+      creatures.celebrateStar(stop.x, stop.z);
       live?.send({ t: "gesture", gesture: { action: "star" } });
       player.greet();
     },

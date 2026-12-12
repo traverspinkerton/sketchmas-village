@@ -559,6 +559,12 @@ export class Creatures {
     });
   }
 
+  celebrateStar(x: number, z: number) {
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    _burstPos.set(x, groundHeight(x, z) + 1.2, z);
+    this.burst(_burstPos, 60);
+  }
+
   private burst(at: THREE.Vector3, n = 70) {
     const pos = new Float32Array(n * 3);
     const col = new Float32Array(n * 3);
