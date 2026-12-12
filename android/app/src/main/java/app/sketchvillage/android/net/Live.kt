@@ -92,6 +92,10 @@ class Live(
         connected = false
     }
 
+    fun gesture(action: String, drawing: String? = null) {
+        if (connected) ws?.send(SvJson.encodeToString(GestureMessage.serializer(), GestureMessage(Gesture(action, drawing))))
+    }
+
     fun send(msg: MoveMessage) {
         ws?.send(SvJson.encodeToString(MoveMessage.serializer(), msg))
     }

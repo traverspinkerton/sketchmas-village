@@ -1,6 +1,7 @@
 package app.sketchvillage.android.ui
 
 import android.content.Intent
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -31,6 +32,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -81,7 +85,7 @@ val CHARACTERS = listOf(
 
 fun characterMeta(id: String) = CHARACTERS.firstOrNull { it.id == id } ?: CHARACTERS[0]
 
-private enum class Panel { None, Character, Friends, Invite, Settings, Debug }
+private enum class Panel { None, Menu, Trail, Sketch, Character, Friends, Invite, Settings, Debug }
 
 @Composable
 fun VillageScreen(deps: AppDeps, code: String, justEntered: Boolean, onLeave: () -> Unit) {
@@ -103,13 +107,21 @@ fun VillageScreen(deps: AppDeps, code: String, justEntered: Boolean, onLeave: ()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    val blocked = welcome || drawStep != null || session.needsUnlock || panel == Panel.Settings || gate != null
+    BackHandler(gate != null || panel != Panel.None || drawStep != null) {
+        when {
+            gate != null -> gate = null
+            drawStep != null -> drawStep = null
+            else -> panel = Panel.None
+        }
+    }
+    val blocked = welcome || drawStep != null || session.needsUnlock || panel != Panel.None || gate != null
     Box(Modifier.fillMaxSize().background(scene?.theme?.let { hexColor(it.theme.fog) } ?: Color(0xFFF1DBE8))) {
         if (scene == null) {
             LoadingBackdrop()
         } else {
             scene.orbitOnly = false
             SceneHost(scene, interactive = !blocked, onTapCreature = { id ->
+                session.greetDrawing(id)
                 val c = session.creations.firstOrNull { it.id == id }
                 if (c != null) session.showToast("${c.name}: “${c.greeting}”")
             })
@@ -125,6 +137,7 @@ fun VillageScreen(deps: AppDeps, code: String, justEntered: Boolean, onLeave: ()
         }
 
         if (scene != null && !session.needsUnlock) {
+            GameSound(scene.theme.theme.music ?: "twinkle")
             Hud(
                 session, scene,
                 onPanel = { p -> panel = if (panel == p) Panel.None else p },
@@ -169,8 +182,19 @@ fun VillageScreen(deps: AppDeps, code: String, justEntered: Boolean, onLeave: ()
                     }
                 }
             }
+            val nearby = session.trail.nearby
+            val invitation = session.meetup
+            if (!blocked && !showPill && (nearby != null || invitation != null)) {
+                Box(Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(bottom = 112.dp)) {
+                    if (nearby != null) {
+                        Pill(onClick = { session.challenge() }) { Text("⭐ " + nearby.challenge.instruction, style = svText(16, 600)) }
+                    } else if (invitation != null) {
+                        Pill(onClick = { session.walkTo(invitation) }) { Text("👋 Meet your friend", style = svText(16, 600)) }
+                    }
+                }
+            }
             // Hint
-            AnimatedVisibility(!hintGone && !welcome && !showPill, Modifier.align(Alignment.BottomCenter).padding(bottom = 108.dp).safeDrawingPadding(), enter = fadeIn(), exit = fadeOut()) {
+            AnimatedVisibility(!hintGone && !blocked && !showPill && nearby == null && invitation == null, Modifier.align(Alignment.BottomCenter).padding(bottom = 108.dp).safeDrawingPadding(), enter = fadeIn(), exit = fadeOut()) {
                 Text(
                     "👈 Drag left to walk • 👆 Tap a friend!",
                     style = svText(14, 500, Color.White),
@@ -183,25 +207,28 @@ fun VillageScreen(deps: AppDeps, code: String, justEntered: Boolean, onLeave: ()
                     "🖍️ Draw!", color = Sv.Berry, edge = Color(0xFF8F1C2E), fontSize = 20,
                     padding = PaddingValues(start = 22.dp, end = 28.dp, top = 16.dp, bottom = 16.dp),
                 ) {
-                    panel = Panel.None
+                    panel = Panel.Sketch
+                }
+            }
+            Box(Modifier.align(Alignment.BottomStart).safeDrawingPadding().padding(start = 16.dp, bottom = 22.dp)) {
+                DockButton("📷", "Photo", Brush.verticalGradient(listOf(Color.White, Sv.Cream)), Sv.Line, Sv.Ink) {
                     drawStep = if (session.magicQueue.busy) DrawStep.Magic else DrawStep.Camera
                 }
             }
             // Kid dock: wave + jump
             Column(Modifier.align(Alignment.BottomEnd).safeDrawingPadding().padding(end = 16.dp, bottom = 22.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 DockButton("👋", "Wave", Brush.verticalGradient(listOf(Color(0xFFFFE27A), Color(0xFFFFBE2E))), Color(0xFFC78B00), Sv.Ink) {
-                    val n = scene.wave()
-                    session.showToast(if (n > 0) "👋 Yay! Your friends waved back!" else characterMeta(scene.character.character).danceToast)
+                    session.wave()
                 }
                 DockButton("⤴", "Jump", Brush.verticalGradient(listOf(Color(0xFF3DA378), Sv.Pine)), Sv.PineDeep, Color.White) {
-                    scene.controls.jumpRequested = true
+                    session.jump()
                 }
             }
         }
 
         // Toast
         val toast = session.toast
-        AnimatedVisibility(toast != null, Modifier.align(Alignment.TopCenter).safeDrawingPadding().padding(top = 84.dp, start = 16.dp, end = 16.dp), enter = fadeIn() + slideInVertically { -it / 3 }, exit = fadeOut()) {
+        AnimatedVisibility(toast != null, Modifier.align(Alignment.TopCenter).safeDrawingPadding().padding(top = 144.dp, start = 16.dp, end = 16.dp), enter = fadeIn() + slideInVertically { -it / 3 }, exit = fadeOut()) {
             Text(
                 toast?.text ?: "",
                 style = svText(17, 500),
@@ -232,6 +259,22 @@ fun VillageScreen(deps: AppDeps, code: String, justEntered: Boolean, onLeave: ()
         // Panels
         if (scene != null) {
             when (panel) {
+                Panel.Sketch -> SketchPad(session) { panel = Panel.None }
+                Panel.Trail -> Sheet(onClose = { panel = Panel.None }) { TrailMap(session, scene) { panel = Panel.None } }
+                Panel.Menu -> Sheet(onClose = { panel = Panel.None }) {
+                    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Village menu", style = svText(23, 700))
+                        AudioControls()
+                        PostcardButton(scene)
+                        GhostButton("Invite a friend", Modifier.fillMaxWidth()) {
+                            gate = "invite from another phone" to { panel = Panel.Invite }
+                        }
+                        GhostButton("Village settings", Modifier.fillMaxWidth()) {
+                            gate = "open Village Settings" to { panel = Panel.Settings }
+                        }
+                        GhostButton("Return home", Modifier.fillMaxWidth()) { panel = Panel.None; onLeave() }
+                    }
+                }
                 Panel.Character -> Sheet(onClose = { panel = Panel.None }) { CharacterPanel(deps, scene, session) }
                 Panel.Friends -> Sheet(onClose = { panel = Panel.None }) {
                     FriendsPanel(session, onVisit = { c ->
@@ -318,10 +361,10 @@ private fun Hud(session: VillageSession, scene: VillageScene, onPanel: (Panel) -
         }
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Pill(onClick = { onPanel(Panel.Character) }) { Text(characterMeta(scene.character.character).emoji, style = svText(18)) }
-            Pill(onClick = { onPanel(Panel.Friends) }) { Text("♥ ${session.creations.size}", style = svText(15, 600, Sv.Berry)) }
-            Pill(onClick = { onGate("invite from another phone") { onPanel(Panel.Invite) } }) { Text("📨", style = svText(16)) }
-            Pill(onClick = { onGate("open Village Settings") { onPanel(Panel.Settings) } }) { Text("⚙️", style = svText(16)) }
+            TrailButton(session.trail) { onPanel(Panel.Trail) }
+            Pill(Modifier.semantics { contentDescription = "Choose character" }, onClick = { onPanel(Panel.Character) }) { Text(characterMeta(scene.character.character).emoji, style = svText(18)) }
+            Pill(Modifier.semantics { contentDescription = "Village drawings" }, onClick = { onPanel(Panel.Friends) }) { Text("♥ ${session.creations.size}", style = svText(15, 600, Sv.Berry)) }
+            Pill(Modifier.semantics { contentDescription = "Village menu" }, onClick = { onPanel(Panel.Menu) }) { Text("☰", style = svText(20, 700)) }
         }
     }
 }
@@ -540,32 +583,33 @@ private fun DebugPanel(deps: AppDeps, scene: VillageScene) {
 @Composable
 private fun WelcomeOverlay(deps: AppDeps, session: VillageSession, scene: VillageScene?, onPlay: () -> Unit, onHome: () -> Unit) {
     val theme = scene?.theme
+    val compact = LocalConfiguration.current.screenHeightDp < 500
     var current by remember { mutableStateOf(deps.prefs.character) }
     Box(Modifier.fillMaxSize().background(WelcomeScrim).clickable(remember { MutableInteractionSource() }, null) {}, contentAlignment = Alignment.Center) {
         Column(
-            Modifier.safeDrawingPadding().padding(16.dp).widthIn(max = 460.dp).fillMaxWidth().card().padding(horizontal = 24.dp, vertical = 24.dp),
+            Modifier.safeDrawingPadding().padding(16.dp).widthIn(max = 460.dp).fillMaxWidth().card().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = if (compact) 8.dp else 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text(THEME_EMOJIS[theme?.id] ?: "🔮", style = svText(58))
+            if (!compact) Text(THEME_EMOJIS[theme?.id] ?: "🔮", style = svText(58))
             Text(session.info?.name ?: session.code, style = svText(30, 700, Sv.Berry), textAlign = TextAlign.Center)
-            Text(theme?.theme?.tagline ?: "", style = svText(15, 400, Sv.InkSoft), textAlign = TextAlign.Center, modifier = Modifier.padding(top = 4.dp, bottom = 16.dp))
+            if (!compact) Text(theme?.theme?.tagline ?: "", style = svText(15, 400, Sv.InkSoft), textAlign = TextAlign.Center, modifier = Modifier.padding(top = 4.dp, bottom = 16.dp))
             Text("Pick who you'll play as", style = svText(14, 600, Sv.InkSoft))
-            Row(Modifier.padding(vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 for (c in CHARACTERS) {
                     val sel = c.id == current
                     Column(
-                        Modifier.clip(RoundedCornerShape(16.dp)).background(if (sel) Color(0xFFFFF0F2) else Color.White)
+                        Modifier.weight(1f).clip(RoundedCornerShape(16.dp)).background(if (sel) Color(0xFFFFF0F2) else Color.White)
                             .border(if (sel) 3.dp else 2.dp, if (sel) Sv.Berry else Sv.Line, RoundedCornerShape(16.dp))
                             .clickable {
                                 current = c.id
                                 deps.prefs.character = c.id
                                 scene?.setAppearance(c.id, scene.character.scarf)
                                 scene?.let { it.player.heading = it.controls.yaw }
-                            }.padding(horizontal = 6.dp, vertical = 6.dp),
+                            }.padding(vertical = 6.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Text(c.emoji, style = svText(26))
-                        Text(c.label, style = svText(11, 600))
+                        Text(c.label, style = svText(11, 600), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -587,7 +631,7 @@ private fun UnlockOverlay(session: VillageSession, onHome: () -> Unit) {
     val scope = rememberCoroutineScope()
     Box(Modifier.fillMaxSize().background(WelcomeScrim).clickable(remember { MutableInteractionSource() }, null) {}, contentAlignment = Alignment.Center) {
         Column(
-            Modifier.safeDrawingPadding().imePadding().padding(16.dp).widthIn(max = 460.dp).fillMaxWidth().card().padding(24.dp),
+            Modifier.safeDrawingPadding().imePadding().padding(16.dp).widthIn(max = 460.dp).fillMaxWidth().card().verticalScroll(rememberScrollState()).padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -627,7 +671,7 @@ fun GrownUpGate(reason: String, onCancel: () -> Unit, onPass: () -> Unit) {
     Box(Modifier.fillMaxSize().background(Color(0x662A2C48)).clickable(remember { MutableInteractionSource() }, null, onClick = onCancel), contentAlignment = Alignment.Center) {
         Column(
             Modifier.safeDrawingPadding().imePadding().padding(24.dp).widthIn(max = 380.dp).fillMaxWidth()
-                .clickable(remember { MutableInteractionSource() }, null) {}.card(RoundedCornerShape(26.dp)).padding(22.dp),
+                .clickable(remember { MutableInteractionSource() }, null) {}.card(RoundedCornerShape(26.dp)).verticalScroll(rememberScrollState()).padding(22.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {

@@ -10,6 +10,13 @@ plugins {
 val devApiBase = (project.findProperty("svApiBase") as String?) ?: "http://10.0.2.2:1337"
 val prodApiBase = "https://sketchvillage.app"
 
+// Package only the three title illustrations from the web client.
+val titleArt = tasks.register<Sync>("syncTitleArt") {
+    from(rootProject.file("../public")) { include("wordmark.webp", "snow-day.webp", "snow-day-tall.webp") }
+    into(layout.buildDirectory.dir("generated/titleArt"))
+}
+tasks.named("preBuild").configure { dependsOn(titleArt) }
+
 android {
     namespace = "app.sketchvillage.android"
     compileSdk {
@@ -20,11 +27,22 @@ android {
         applicationId = "app.sketchvillage.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
         ndk {
             // Filament ships native libs for these ABIs.
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+        }
+    }
+
+    // Keep local release APKs installable. Store builds supply an upload key from the environment.
+    val uploadKey = providers.environmentVariable("SV_UPLOAD_KEYSTORE").orNull
+    if (uploadKey != null) {
+        signingConfigs.create("upload") {
+            storeFile = file(uploadKey)
+            storePassword = providers.environmentVariable("SV_UPLOAD_STORE_PASSWORD").get()
+            keyAlias = providers.environmentVariable("SV_UPLOAD_ALIAS").get()
+            keyPassword = providers.environmentVariable("SV_UPLOAD_KEY_PASSWORD").get()
         }
     }
 
@@ -35,7 +53,7 @@ android {
         release {
             buildConfigField("String", "API_BASE", "\"$prodApiBase\"")
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName(if (uploadKey != null) "upload" else "debug")
         }
     }
 
@@ -55,6 +73,7 @@ android {
     sourceSets {
         getByName("main") {
             assets.srcDirs(
+                layout.buildDirectory.dir("generated/titleArt").get().asFile,
                 rootProject.file("../shared/materials/android"),
                 rootProject.file("../shared/assets"),
             )

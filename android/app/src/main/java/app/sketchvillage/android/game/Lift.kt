@@ -560,4 +560,95 @@ object Lift {
         val packed = pack(rgb, mask, w, h, null) ?: return null
         return ScribbleCutout(packed.cutout, Rig.empty())
     }
+
+    /** Direct ink is already on white paper. Keep detached marks even on the very edge. */
+    fun cutoutFromSketch(src: RgbaImage): ScribbleCutout? {
+        val pad = 12
+        val w = src.width + 2 * pad
+        val h = src.height + 2 * pad
+        val ink = ByteArray(w * h)
+        val rgb = FloatArray(w * h * 3) { 255f }
+        var x0 = w
+        var y0 = h
+        var x1 = -1
+        var y1 = -1
+        for (i in 0 until src.width * src.height) {
+            if (src.a(i) == 0 || minOf(src.r(i), src.g(i), src.b(i)) >= 235) continue
+            val x = i % src.width
+            val y = i / src.width
+            val j = (y + pad) * w + x + pad
+            x0 = min(x0, x); y0 = min(y0, y); x1 = max(x1, x); y1 = max(y1, y)
+            ink[j] = 1
+            rgb[3 * j] = src.r(i).toFloat()
+            rgb[3 * j + 1] = src.g(i).toFloat()
+            rgb[3 * j + 2] = src.b(i).toFloat()
+        }
+        if (x1 < 0) return null
+        val rim = (max(x1 - x0, y1 - y0) * 0.015f).coerceIn(4f, 10f)
+        val mask = invert(floodFromEdge(invert(dilate(ink, w, h, rim)), w, h))
+        val cut = pack(rgb, mask, w, h, null)?.cutout ?: return null
+        return ScribbleCutout(cut, sketchRig(cut.image))
+    }
+
+    /** Match the web's normalized 0–1000 eye, mouth and leg coordinates on the trimmed image. */
+    private fun sketchRig(image: RgbaImage): Rig {
+        val scale = min(1f, 224f / max(image.width, image.height))
+        val w = max(1, (image.width * scale).roundToInt())
+        val h = max(1, (image.height * scale).roundToInt())
+        val mini = image.resized(w, h)
+        val dark = ByteArray(w * h) { i ->
+            if (mini.a(i) > 200 && maxOf(mini.r(i), mini.g(i), mini.b(i)) < 116) 1 else 0
+        }
+        val marks = components(dark, w, h).blobs.filter { it.area >= 4 && !it.touchesEdge }
+            .sortedByDescending { it.area }.take(36).map { b ->
+                RigSpot(
+                    RigPoint((b.x0 + b.x1 + 1) * 500f / w, (b.y0 + b.y1 + 1) * 500f / h),
+                    (b.x1 - b.x0 + 1) * 1000f / w, (b.y1 - b.y0 + 1) * 1000f / h,
+                )
+            }
+        val dots = marks.filter {
+            it.c.y in 100f..630f && it.c.x in 90f..910f && it.w <= 175 && it.h <= 210 && it.w / it.h in 0.34f..2.2f
+        }
+        var best = Float.POSITIVE_INFINITY
+        var eyes = emptyList<RigSpot>()
+        for (a in dots) for (b in dots) {
+            val dx = b.c.x - a.c.x
+            val dy = abs(b.c.y - a.c.y)
+            val ratio = a.w * a.h / (b.w * b.h)
+            if (dx !in 105f..610f || dy > min(80f, dx * 0.25f) || ratio !in 0.33f..3f) continue
+            val score = dy + abs(a.w - b.w) + abs(a.h - b.h) + abs(500 - (a.c.x + b.c.x) / 2) * 0.4f
+            if (score < best) {
+                best = score
+                eyes = listOf(a, b)
+            }
+        }
+        val mouth = if (eyes.size == 2) {
+            val (l, r) = eyes
+            val mid = (l.c.x + r.c.x) / 2
+            val span = r.c.x - l.c.x
+            val below = max(l.c.y + l.h / 2, r.c.y + r.h / 2)
+            marks.firstOrNull { m ->
+                abs(mid - m.c.x) < span * 0.32f && m.c.y - m.h / 2 > below && m.c.y - below < 245 &&
+                    m.w >= span * 0.35f && m.w < span * 1.6f && m.h < 190 && m.w > m.h * 1.3f
+            }?.let { RigMouth(it.c, it.w, it.h) }
+        } else null
+        fun runs(y: Int): List<Float> {
+            val out = mutableListOf<Float>()
+            var x = 0
+            while (x < w) {
+                if (mini.a(y * w + x) < 150) { x++; continue }
+                val start = x
+                while (x < w && mini.a(y * w + x) >= 150) x++
+                if (x - start >= 3) out.add((start + x) * 500f / w)
+            }
+            return out
+        }
+        val feet = runs(h * 89 / 100)
+        val shins = runs(h * 79 / 100)
+        val legs = if (feet.size == 2 && shins.size == 2 && feet[1] - feet[0] > 120 &&
+            feet.indices.all { abs(feet[it] - shins[it]) < 125 }) {
+            feet.indices.map { RigBone(RigPoint(shins[it], 695f), RigPoint(feet[it], 932f)) }
+        } else emptyList()
+        return Rig(eyes = eyes, mouth = mouth, legs = legs)
+    }
 }

@@ -404,6 +404,17 @@ class Creatures(
     fun footprints(): List<Collider> =
         list.values.map { c -> Collider(c.root.position[0], c.root.position[2], c.data.size * 0.35f) }
 
+    private var walkingFriend: String? = null
+    private var remaining = 0f
+
+    fun inviteAlong(id: String) {
+        val behavior = list[id]?.data?.behavior ?: return
+        if (behavior != "walker" && behavior != "hopper") return
+        walkingFriend?.let { list[it]?.wait = 0.5f }
+        walkingFriend = id
+        remaining = 15f
+    }
+
     fun react(id: String) {
         val c = list[id] ?: return
         c.reactT = 1f
@@ -593,6 +604,11 @@ class Creatures(
         focusZ: Float = pz,
     ) {
         val cfg = TIERS[tier]!!
+        remaining -= dt
+        if (remaining <= 0f) {
+            walkingFriend?.let { list[it]?.wait = 0.5f }
+            walkingFriend = null
+        }
         giveSpace(dt, px, pz, camX, camY, camZ, focusX, focusZ)
         for (c in list.values) {
             val d = c.data
@@ -605,6 +621,13 @@ class Creatures(
 
             when (d.behavior) {
                 "walker", "hopper" -> {
+                    val following = d.id == walkingFriend
+                    if (following) {
+                        c.target[0] = px
+                        c.target[2] = pz
+                        c.wait = 0f
+                        c.walked = 0f
+                    }
                     if (c.wait > 0f) {
                         c.wait -= dt
                         if (c.wait <= 0f) pickTarget(c)
@@ -613,14 +636,14 @@ class Creatures(
                         val dz = c.target[2] - rootPos[2]
                         val dist = hypot(dx, dz)
                         c.walked += dt
-                        if (dist < 0.3f || c.walked > 25f) {
+                        if (dist < (if (following) 2.1f else 0.3f) || c.walked > 25f) {
                             c.walked = 0f
                             c.wait = rand(1f, 4f)
                         } else {
-                            val sp = c.speed * (if (hops) 1.6f else 1f) * max(0.7f, min(1.6f, d.size))
+                            val sp = if (following) min(7f, dist * 1.45f) else c.speed * (if (hops) 1.6f else 1f) * max(0.7f, min(1.6f, d.size))
                             val step = if (hops) (if (c.hopT > 0f) sp * dt else 0f) else sp * dt
                             var toward = atan2(dx, dz)
-                            if (c.actor != null && !blockedPoint(rootPos[0], rootPos[2], colliders)) {
+                            if ((following || c.actor != null) && !blockedPoint(rootPos[0], rootPos[2], colliders)) {
                                 for (ti in AROUND.indices) {
                                     val a = toward + AROUND[ti] * c.side
                                     if (blockedPoint(rootPos[0] + sin(a) * 0.4f, rootPos[2] + cos(a) * 0.4f, colliders)) continue

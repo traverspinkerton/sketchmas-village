@@ -272,6 +272,7 @@ data class PlayerState(
 @Serializable
 data class ServerMessage(
     val t: String,
+    val gesture: Gesture? = null,
     val you: String? = null,
     val color: String? = null,
     val players: List<PlayerState>? = null,
@@ -284,6 +285,12 @@ data class ServerMessage(
     val themeChanged: Boolean? = null,
     val authChanged: Boolean? = null,
 )
+
+@Serializable
+data class Gesture(val action: String, val drawing: String? = null)
+
+@Serializable
+data class GestureMessage(val gesture: Gesture, val t: String = "gesture")
 
 @Serializable
 data class MoveMessage(
