@@ -2,7 +2,7 @@
 
 # ⭐ Sketch Village
 
-**Draw it on paper. Watch it come to life.**
+**Draw on screen or on paper. Watch it come to life.**
 
 Hold a drawing up to your phone or laptop camera and it hops out of the page into a cozy 3D village you can walk around in, together with friends and family.
 
@@ -28,13 +28,21 @@ Sketch Village is a drawing toy for kids and the grown-ups around them. A child 
 
 - **Draw on real paper.** No drawing app needed: use crayons, markers, whatever is to hand. Drop in up to 60 photos at once.
 - **It really comes alive.** Each drawing gets a name, a greeting, a size and a way of moving (walker, hopper, flyer, vehicle or still). Friends drawn on the same sheet come along too.
-- **Shared villages.** Every village has its own link (like `/w/maple-street-a4k9`). Everyone who opens it sees new drawings and each other's penguins live. Use **Invite** to scan a QR code: draw on a phone and watch it pop up on the laptop.
+- **Shared villages.** Every village has its own link (like `/w/maple-street-a4k9`). Everyone who opens it sees new drawings and each other's characters live. Use **Invite** to scan a QR code: draw on a phone and watch it pop up on the laptop.
 - **Six seasons.** Christmas, Winter, Spring, Summer, Autumn and Halloween, with your own colours, weather and an optional password.
 - **Share the magic.** Make a share card or short video of any drawing for messages and social media, with no third-party scripts.
 - **Made for families.** Only first names are ever shown, password-protected villages stay private, and AI use has daily limits.
 - **Web, iOS and Android.** All three use the same renderer and materials, so they look the same everywhere.
 
-### Playing
+### Playing on the web
+
+Choose **New Village**, **Join Village** or **Continue**. Explore as a penguin, bunny, bear, fox, cat or frog. Tap **Draw!** to sketch with a finger or pointer. Choose **Bring to life!** when you’re ready. For paper drawings, use **Camera**, **Pick photo** or drag and drop a photo.
+
+- **Draw!** Fill a closed shape with a tap, undo or redo edits, and use **Customize** to name a friend, preview movement or add googly eyes. Walking is available when the sketch has legs. Tap a walking or hopping drawing to take it along for a short walk.
+- **Star Trail** opens a map of the village. Select a star and choose **Walk there**, or find your own way. Walk, jump or wave at each stop to earn a star buddy. Finish all five to unlock timed runs. The map can put your companion to rest, bring it back or end a trial. Progress and best times stay in this browser for each village.
+- **Play together** with **Menu → Invite**. Join with a QR code or link. Visitors appear on the map. Select a visitor to walk over, or tap **Meet here** to invite others. Web visitors can see each other wave, jump and greet drawings.
+- **Postcard camera** captures the game world. Drag to frame the shot, zoom or strike a pose. Pick a border or save the plain picture. A grown-up can save the PNG or open the system share sheet on supported devices. The picture can include visible drawings and other characters. It leaves out the controls, room code and speech bubbles. Making a postcard does not publish a link.
+- **Menu** has separate music and sound effect switches, plus Storybook, Diorama, Plush Clay and Classic rendering. These preferences are local to this browser. A style in the URL overrides the saved look.
 
 | | Keyboard and mouse | Touch |
 |---|---|---|
@@ -47,6 +55,8 @@ Sketch Village is a drawing toy for kids and the grown-ups around them. A child 
 Tip: add `?theme=spring` (or `winter`, `summer`, `autumn`, `halloween`, `christmas`) to any URL to preview a season.
 
 ## How it works
+
+The web sketchpad extracts the original ink and estimates eyes, mouth and legs in the browser. It sends the finished cutout and motion data to the village through `POST /creations`. It skips the cloud vision and redrawing steps. Camera and uploaded photos follow the pipeline below.
 
 ```
  photo(s) ──► POST /look ──► POST /lift ──► lift.ts ──► puppet.ts + actor.ts ──► 3D world (three.js scene, drawn by Filament)
@@ -101,6 +111,20 @@ pnpm typecheck                  # type-check client + worker
 ```
 
 Add `?stats` to the URL for a small renderer badge with per-frame CPU time.
+
+### Checks
+
+Use Node 24 or newer. The browser test creates a new village and a drawing on a running local server. It exercises direct sketches, navigation, rewards, two visitors and postcard export.
+
+```bash
+pnpm typecheck
+pnpm test
+pnpm build
+pnpm exec playwright install chromium
+pnpm test:village
+```
+
+Set `VILLAGE_TEST_URL` to use another local port. The test needs the Worker and its storage bindings. A standalone Vite server only serves the client.
 
 ## Deploy your own
 

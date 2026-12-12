@@ -159,7 +159,13 @@ export interface WorldInfo {
   createdAt?: number;
 }
 
+// Short-lived social actions. Only allow preset gestures, never arbitrary chat.
+export type Gesture =
+  | { action: "wave" | "jump" | "rally" | "star" }
+  | { action: "greet"; drawing: string };
+
 export type ServerMessage =
+  | { t: "gesture"; id: string; gesture: Gesture }
   | { t: "hello"; you: string; color: string; players: PlayerState[] }
   | { t: "creation"; creation: Creation }
   | { t: "removed"; id: string }
@@ -174,7 +180,7 @@ export type ServerMessage =
       authChanged?: boolean;
     };
 
-export type ClientMessage = {
+export type ClientMessage = { t: "gesture"; gesture: Gesture } | {
   t: "move";
   x: number;
   z: number;

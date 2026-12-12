@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { PLAYER_RADIUS, WalkRoute, type Waypoint } from "./walk-route.ts";
 import type { Theme } from "./theme.ts";
 import { groundHeight, WORLD_RADIUS, type Collider } from "./world.ts";
 import {
@@ -52,6 +53,7 @@ export function raycastGround(ray: THREE.Ray, maxDist = 55): { x: number; z: num
 }
 
 export class Controls {
+  photoMode = false;
   keys = new Set<string>();
   joy = { x: 0, y: 0, active: false };
   yaw = 0;
@@ -76,10 +78,11 @@ export class Controls {
   constructor(private el: HTMLElement, private joyEl: HTMLElement, private joyKnob: HTMLElement) {
     el.style.touchAction = "none";
     window.addEventListener("keydown", (e) => {
-      if ((e.target as HTMLElement)?.closest?.("input,textarea,dialog[open]")) return;
+      if ((e.target as HTMLElement)?.closest?.("input,textarea,select,dialog[open],[contenteditable=true]")) return;
+      if (this.photoMode || e.ctrlKey || e.metaKey || e.altKey) return;
       this.keys.add(e.key.toLowerCase());
       if (e.key === " ") {
-        this.jumpRequested = true;
+        if (!e.repeat) this.jumpRequested = true;
         e.preventDefault();
       }
     });
@@ -90,7 +93,8 @@ export class Controls {
     });
     el.addEventListener("pointerdown", (e) => this.down(e), { passive: true });
     window.addEventListener("pointermove", (e) => this.move(e), { passive: true });
-    window.addEventListener("pointerup", (e) => this.up(e), { passive: true });
+    // Resolve drag vs tap before the canvas handles the same pointerup.
+    window.addEventListener("pointerup", (e) => this.up(e), { capture: true, passive: true });
     window.addEventListener("pointercancel", (e) => this.up(e), { passive: true });
     el.addEventListener("wheel", (e) => {
       this.distance = Math.min(16, Math.max(3.5, this.distance * (1 + Math.sign(e.deltaY) * 0.1)));
@@ -104,6 +108,7 @@ export class Controls {
 
   /** Clears all active keys, touches, joystick, and drag states (e.g. on blur/background/orientation). */
   reset() {
+    this.jumpRequested = false;
     this.keys.clear();
     this.touches.clear();
     this.dragging = null;
@@ -133,13 +138,14 @@ export class Controls {
   }
 
   private down(e: PointerEvent) {
+    if (e.button !== 0) return;
     this.dragged = false;
     this.touches.set(e.pointerId, { x: e.clientX, y: e.clientY, startX: e.clientX, startY: e.clientY, moved: false });
 
     // Touch on the left zone prepares the floating virtual joystick (appears once thumb moves past tap slop
     // so tapping characters or ground on the left side never flashes the joystick).
     const leftCutoff = window.innerWidth * 0.44;
-    if (e.pointerType === "touch" && e.clientX < leftCutoff && this.joyId === null && !this.pinch) {
+    if (!this.photoMode && e.pointerType === "touch" && e.clientX < leftCutoff && this.joyId === null && !this.pinch) {
       this.joyId = e.pointerId;
       this.joyMoved = false;
       this.joyOrigin = this.clampJoyOrigin(e.clientX, e.clientY);
@@ -187,8 +193,10 @@ export class Controls {
 
     // Left-thumb floating joystick
     if (e.pointerId === this.joyId) {
-      const dx = e.clientX - this.joyOrigin.x;
-      const dy = e.clientY - this.joyOrigin.y;
+      // The visual stick is inset from the screen edge but input stays relative
+      // to the finger, even for a start right at the bottom of a phone.
+      const dx = e.clientX - existing!.startX;
+      const dy = e.clientY - existing!.startY;
       const len = Math.hypot(dx, dy);
       if (!this.joyMoved) {
         if (len < Controls.TAP_SLOP) return;
@@ -231,7 +239,7 @@ export class Controls {
   private up(e: PointerEvent) {
     const info = this.touches.get(e.pointerId);
     // Expose whether THIS released pointer moved so canvas pointerup knows if it was a clean tap.
-    this.dragged = Boolean(info?.moved || (e.pointerId === this.joyId && this.joyMoved) || this.pinch !== null);
+    this.dragged = Boolean(!info || info.moved || (e.pointerId === this.joyId && this.joyMoved) || this.pinch !== null);
     this.touches.delete(e.pointerId);
 
     if (this.pinch && (e.pointerId === this.pinch.idA || e.pointerId === this.pinch.idB)) {
@@ -271,7 +279,7 @@ export class Controls {
     if (len > 1) { x /= len; y /= len; }
     this._intent.x = x;
     this._intent.y = y;
-    this._intent.run = k.has("shift");
+    this._intent.run = k.has("shift") || (this.joy.active && len >= 0.95);
     return this._intent;
   }
 }
@@ -284,14 +292,29 @@ export class Player {
   private theme: Theme;
   pos = new THREE.Vector3(0, 0, 11);
   vel = new THREE.Vector3();
-  heading = Math.PI;
+  heading = 0;
   speed = 0;
   private vy = 0;
   private airborne = false;
+  private jumpBuffer = 0;
+  private greetingHeading: number | null = null;
+  private steps = 0;
+  get inAir() { return this.airborne; }
+  get stepCount() { return this.steps; }
+  get walkingToTarget() { return this.walkTarget !== null; }
+
+  /** Smile and wave toward a friend, or back toward the camera. */
+  greet(target?: THREE.Vector3) {
+    this.penguin.motion.greeting = 1;
+    this.greetingHeading = target ? Math.atan2(target.x - this.pos.x, target.z - this.pos.z) : null;
+  }
 
   // Tap-to-walk target + ground indicator ring for touch devices
   private walkTarget: THREE.Vector3 | null = null;
   private walkStuckTime = 0;
+  private navigator?: WalkRoute;
+  private route: Waypoint[] | null = null;
+  private stop = 0;
   private walkMarker: THREE.Mesh;
 
   // Reusable per-frame scratch state (zero allocations in update)
@@ -338,6 +361,7 @@ export class Player {
     this.penguin.root.position.copy(this.pos);
     this.penguin.root.rotation.y = this.heading;
     this.scene.add(this.penguin.root);
+    this.greet();
   }
 
   /** Walk smoothly to a tapped ground point (cancelled automatically on manual joystick/key input). */
@@ -351,6 +375,8 @@ export class Player {
     const y = groundHeight(x, z);
     if (!this.walkTarget) this.walkTarget = new THREE.Vector3();
     this.walkTarget.set(x, y, z);
+    this.route = null;
+    this.stop = 0;
     this.walkStuckTime = 0;
     this.walkMarker.position.set(x, y + 0.06, z);
     this.walkMarker.visible = true;
@@ -358,6 +384,7 @@ export class Player {
 
   clearWalkTarget() {
     this.walkTarget = null;
+    this.route = null;
     this.walkStuckTime = 0;
     this.walkMarker.visible = false;
   }
@@ -395,34 +422,43 @@ export class Player {
     let targetZ = (fwdZ * iy + rightZ * ix) * max;
 
     if (allowInput && this.walkTarget) {
-      const dx = this.walkTarget.x - this.pos.x;
-      const dz = this.walkTarget.z - this.pos.z;
-      const dist = Math.hypot(dx, dz);
-      if (dist < 0.65) {
-        this.clearWalkTarget();
-      } else {
-        const sp = Math.min(max, Math.max(2.2, dist * 2.2));
-        targetX = (dx / dist) * sp;
-        targetZ = (dz / dist) * sp;
-        const pulse = 0.85 + Math.sin(t * 7) * 0.18;
-        this.walkMarker.scale.setScalar(pulse);
+      if (!this.route) {
+        this.navigator ??= new WalkRoute(colliders);
+        this.route = this.navigator.find(this.pos, this.walkTarget);
+        const end = this.route.at(-1);
+        if (end) this.walkMarker.position.set(end.x, groundHeight(end.x, end.z) + 0.065, end.z);
+      }
+      const point = this.route[this.stop];
+      if (!point) this.clearWalkTarget();
+      else {
+        const dx = point.x - this.pos.x, dz = point.z - this.pos.z;
+        const dist = Math.hypot(dx, dz);
+        const last = this.stop === this.route.length - 1;
+        if (dist < 0.32) {
+          if (last) this.clearWalkTarget();
+          else this.stop++;
+        } else {
+          const sp = Math.min(6.8, Math.max(1.5, dist * (last ? 3.8 : 6)));
+          targetX = (dx / dist) * sp;
+          targetZ = (dz / dist) * sp;
+          this.walkMarker.scale.setScalar(0.85 + Math.sin(t * 7) * 0.18);
+        }
       }
     }
 
     const prevX = this.pos.x, prevZ = this.pos.z;
-    const blend = Math.min(1, dt * 10);
+    const braking = targetX === 0 && targetZ === 0;
+    const blend = 1 - Math.exp(-dt * (braking ? 18 : this.airborne ? 8 : 13));
     this.vel.x += (targetX - this.vel.x) * blend;
     this.vel.z += (targetZ - this.vel.z) * blend;
     this.pos.x += this.vel.x * dt;
     this.pos.z += this.vel.z * dt;
-    this.speed = Math.hypot(this.vel.x, this.vel.z);
-    if (this.speed > 0.3) this.heading = angleLerp(this.heading, Math.atan2(this.vel.x, this.vel.z), Math.min(1, dt * 12));
 
     // Collide with props and the edge of the world (squared-distance fast reject).
     for (let i = 0; i < colliders.length; i++) {
       const c = colliders[i]!;
       const dx = this.pos.x - c.x, dz = this.pos.z - c.z;
-      const min = c.r + 0.45;
+      const min = c.r + PLAYER_RADIUS;
       const d2 = dx * dx + dz * dz;
       if (d2 < min * min && d2 > 1e-8) {
         const inv = min / Math.sqrt(d2);
@@ -437,9 +473,20 @@ export class Player {
       this.pos.z *= s;
     }
 
+    // Animate the distance actually covered so feet settle against a wall.
+    const movedDist = Math.hypot(this.pos.x - prevX, this.pos.z - prevZ);
+    this.speed = dt > 0 ? Math.min(max + 2.2, movedDist / dt) : 0;
+    const motion = this.penguin.motion;
+    let desiredHeading = this.heading;
+    if (this.speed > 0.3) desiredHeading = Math.atan2(this.vel.x, this.vel.z);
+    else if (motion.greeting > 0) desiredHeading = this.greetingHeading ?? controls.yaw;
+    const turn = angleLerp(this.heading, desiredHeading, 1) - this.heading;
+    this.heading += turn * (1 - Math.exp(-dt * 13));
+    const bank = Math.max(-0.22, Math.min(0.22, -turn * this.speed * 0.1));
+    motion.banking += (bank - motion.banking) * (1 - Math.exp(-dt * 9));
+
     // Cancel tap-to-walk if blocked against a prop for > 0.6s.
     if (this.walkTarget) {
-      const movedDist = Math.hypot(this.pos.x - prevX, this.pos.z - prevZ);
       if (movedDist < dt * 0.6) {
         this.walkStuckTime += dt;
         if (this.walkStuckTime > 0.6) this.clearWalkTarget();
@@ -449,14 +496,18 @@ export class Player {
     }
 
     const floor = groundHeight(this.pos.x, this.pos.z);
-    if (allowInput && controls.jumpRequested && !this.airborne) {
+    // Accept an early tap just before landing, never queue one through a menu.
+    this.jumpBuffer = allowInput ? (controls.jumpRequested ? 0.13 : Math.max(0, this.jumpBuffer - dt)) : 0;
+    controls.jumpRequested = false;
+    if (this.jumpBuffer > 0 && !this.airborne) {
+      this.jumpBuffer = 0;
       this.vy = 6.5;
       this.airborne = true;
     }
-    if (allowInput) controls.jumpRequested = false;
+    // Integrate gravity analytically so jump height is stable at 30 and 120 Hz.
+    this.pos.y += this.vy * dt - 9 * dt * dt;
     this.vy -= 18 * dt;
-    this.pos.y += this.vy * dt;
-    if (this.pos.y <= floor) {
+    if (!this.airborne || this.pos.y <= floor) {
       this.pos.y = floor;
       this.vy = 0;
       this.airborne = false;
@@ -465,10 +516,14 @@ export class Player {
     const root = this.penguin.root;
     root.position.copy(this.pos);
     root.rotation.y = this.heading;
-    waddle(this.penguin, t, Math.min(1, this.speed / 4), this.airborne);
+    const previousSteps = motion.steps;
+    waddle(this.penguin, t, this.speed / 4.6, this.airborne, dt);
+    if (controls.photoMode) this.penguin.eyes.scale.y = 1;
+    this.steps += motion.steps - previousSteps;
 
     // Third-person orbit camera.
-    const look = this._look.set(this.pos.x, this.pos.y + 1.1, this.pos.z);
+    // Keep the horizon calm through jumps. The avatar rises within the frame.
+    const look = this._look.set(this.pos.x, floor + (this.pos.y - floor) * 0.43 + 1.1, this.pos.z);
     let d = controls.distance;
     if (this.showcase && now < this.showcase.until && this.speed < 0.5) {
       const s = this.showcase;

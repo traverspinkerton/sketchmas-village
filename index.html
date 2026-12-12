@@ -10,17 +10,12 @@
     <meta name="apple-mobile-web-app-title" content="Sketch Village" />
     <meta name="format-detection" content="telephone=no" />
     <title>Sketch Village</title>
-    <meta name="description" content="Draw something, hold it up to the camera, and watch it come to life in a cozy 3D village." />
+    <meta name="description" content="Sketch on screen or take a photo of your drawing and watch it come to life in a cozy 3D village." />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png" />
-    <link rel="preload" href="/filament/filament.js" as="script" />
-    <link rel="preload" href="/filament/filament.wasm" as="fetch" crossorigin="anonymous" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@400;500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'" />
-    <noscript><link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@400;500;600;700&display=swap" rel="stylesheet" /></noscript>
+    <link rel="preload" href="/fredoka.ttf" as="font" type="font/ttf" crossorigin />
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
@@ -49,26 +44,88 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-7-4.4-9.3-8.6C.9 8.9 3 5 6.6 5c2.1 0 3.6 1.2 5.4 3.1C13.8 6.2 15.3 5 17.4 5 21 5 23.1 8.9 21.3 12.4 19 16.6 12 21 12 21z" fill="currentColor"/></svg>
           <span id="count">0</span>
         </button>
-        <button id="btn-music" class="pill icon kid-audio-pill" aria-pressed="false" title="Music" aria-label="Toggle music">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18.5a2.5 2.5 0 1 1-2.5-2.5c.5 0 1 .1 1.5.4V5l11-2v12.5a2.5 2.5 0 1 1-2.5-2.5c.5 0 1 .1 1.5.4V6.2L9 7.8z" fill="currentColor"/></svg>
+        <button id="btn-photo" class="pill icon" title="Take a postcard" aria-label="Postcard camera">
+          <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linejoin="round">
+            <path d="M4 7h3l2-3h6l2 3h3a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z"/><circle cx="12" cy="13" r="4"/>
+          </svg>
         </button>
-        <button id="btn-invite" class="pill grownup-pill" title="Grown-ups: Invite from another phone" aria-label="Grown-ups: Invite">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h3v3h-3zM18 18h3v3h-3zM18 14h3v2h-3zM14 18h2v3h-2z" fill="currentColor"/></svg>
-          <span class="hide-sm">Invite</span>
-        </button>
-        <!-- [share] -->
-        <button id="btn-share" class="pill grownup-pill" title="Grown-ups: Share this village" aria-label="Grown-ups: Share this village">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l4.5 4.5-1.4 1.4L13 6.8V15h-2V6.8L8.9 8.9 7.5 7.5zM5 12h2v7h10v-7h2v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2z" fill="currentColor"/></svg>
-          <span class="hide-sm">Share</span>
-        </button>
-        <button id="btn-settings" class="pill icon grownup-pill" title="Grown-ups: Village settings" aria-label="Grown-ups: Village settings">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.14 12.94a7.9 7.9 0 0 0 .06-.94c0-.32-.02-.64-.06-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96a7.3 7.3 0 0 0-1.62-.94l-.36-2.54A.48.48 0 0 0 13.93 2h-3.84a.48.48 0 0 0-.48.41l-.36 2.54a7.3 7.3 0 0 0-1.62.94l-2.39-.96a.49.49 0 0 0-.59.22L2.73 8.47a.48.48 0 0 0 .12.61l2.03 1.58c-.04.3-.06.62-.06.94s.02.64.06.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.3.59.22l2.39-.96c.5.38 1.04.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.48-.41l.36-2.54c.58-.24 1.12-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.49.49 0 0 0-.12-.61zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z" fill="currentColor"/></svg>
+        <button id="btn-menu" class="pill" title="Village menu" aria-haspopup="dialog" aria-label="Village menu">
+          <svg viewBox="0 0 24 24" aria-hidden="true" stroke="currentColor" stroke-width="3" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+          <span class="hide-sm">Menu</span>
         </button>
       </nav>
     </header>
 
+    <dialog id="game-menu" class="game-book" aria-labelledby="menu-title">
+      <button class="book-close" aria-label="Close menu">×</button>
+      <h2 id="menu-title">Village menu</h2>
+      <div class="sound-options">
+        <button id="btn-music" class="pill icon kid-audio-pill" aria-pressed="false" title="Music" aria-label="Toggle music">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18.5a2.5 2.5 0 1 1-2.5-2.5c.5 0 1 .1 1.5.4V5l11-2v12.5a2.5 2.5 0 1 1-2.5-2.5c.5 0 1 .1 1.5.4V6.2L9 7.8z" fill="currentColor"/></svg>
+          Music
+        </button>
+        <button id="btn-effects" class="pill" aria-pressed="true">Sound effects</button>
+      </div>
+      <div class="looks">
+        <label for="art-style">Village look</label>
+        <select id="art-style"></select>
+      </div>
+      <p class="menu-hint">Open Star Trail to find stars and meet other players. Tap a walking or hopping drawing to take it for a walk.</p>
+      <h3>For grown-ups</h3>
+      <div class="adult-actions">
+        <button id="btn-invite" class="pill grownup-pill" title="Grown-ups: Invite from another phone" aria-label="Grown-ups: Invite">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h3v3h-3zM18 18h3v3h-3zM18 14h3v2h-3zM14 18h2v3h-2z" fill="currentColor"/></svg>
+          <span>Invite</span>
+        </button>
+        <button id="btn-share" class="pill grownup-pill" title="Grown-ups: Share this village" aria-label="Grown-ups: Share this village">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l4.5 4.5-1.4 1.4L13 6.8V15h-2V6.8L8.9 8.9 7.5 7.5zM5 12h2v7h10v-7h2v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2z" fill="currentColor"/></svg>
+          <span>Share</span>
+        </button>
+        <button id="btn-settings" class="pill icon grownup-pill" title="Grown-ups: Village settings" aria-label="Grown-ups: Village settings">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.14 12.94a7.9 7.9 0 0 0 .06-.94c0-.32-.02-.64-.06-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96a7.3 7.3 0 0 0-1.62-.94l-.36-2.54A.48.48 0 0 0 13.93 2h-3.84a.48.48 0 0 0-.48.41l-.36 2.54a7.3 7.3 0 0 0-1.62.94l-2.39-.96a.49.49 0 0 0-.59.22L2.73 8.47a.48.48 0 0 0 .12.61l2.03 1.58c-.04.3-.06.62-.06.94s.02.64.06.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.3.59.22l2.39-.96c.5.38 1.04.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.48-.41l.36-2.54c.58-.24 1.12-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.49.49 0 0 0-.12-.61zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z" fill="currentColor"/></svg>
+          <span>Settings</span>
+        </button>
+      </div>
+      <button id="leave-world" class="link-btn">Back to title screen</button>
+    </dialog>
+
+    <div id="viewfinder" hidden>
+      <button class="exit-photo" aria-label="Leave postcard camera">×</button>
+      <div class="frame-guide" aria-hidden="true"></div>
+      <div class="photo-controls">
+        <button id="pose">Pose</button>
+        <button id="shutter" aria-label="Take photo"></button>
+        <button id="zoom-photo">Zoom</button>
+      </div>
+      <p>Drag to look around</p>
+    </div>
+    <dialog id="postcard" class="game-book" aria-labelledby="photo-title">
+      <button class="book-close" aria-label="Back to village">×</button>
+      <h2 id="photo-title">Village postcard</h2>
+      <canvas aria-label="A picture of your village"></canvas>
+      <div class="frame-picker" aria-label="Postcard frame">
+        <button>Sunny</button><button>Berry</button><button>Plain</button>
+      </div>
+      <p>Saved photos stay on your device unless you share them.</p>
+      <div class="post-actions">
+        <button id="retake">Retake</button>
+        <button id="save-photo" class="book-action">Save</button>
+        <button id="send-photo" class="book-action" hidden>Share</button>
+      </div>
+      <p role="status" hidden></p>
+    </dialog>
+
     <button id="add" class="add-btn" aria-label="Draw! Add a drawing">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4l-1.5 2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-2.5L15 4zm3 4.5a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9zm0 2a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z" fill="currentColor"/></svg>
+      <svg viewBox="0 0 32 32" aria-hidden="true">
+        <g transform="rotate(41 16 16)" stroke="#8b382d" stroke-width="1.5" stroke-linejoin="round">
+          <path d="M10 6h12v16l-6 9-6-9Z" fill="#ffe2b5"/>
+          <path d="M10 6h12v16l-3-2-3 2-3-2-3 2Z" fill="#ffca31"/>
+          <path d="M14 27h4l-2 4Z" fill="#27354a" stroke="#27354a"/>
+          <path d="M10 7V4q0-3 3-3h6q3 0 3 3v3" fill="#ff92aa"/>
+          <path d="M10 6h12v4H10Z" fill="#e4f8ff"/>
+          <path d="M13 12v6" stroke="white" stroke-linecap="round"/>
+        </g>
+      </svg>
       Draw!
     </button>
 
@@ -89,35 +146,47 @@
 
     <!-- Welcome / Home / Unlock overlay -->
     <div id="welcome" class="welcome" data-mode="enter">
-      <!-- Mode 1: Home / Create or Join a village -->
-      <div class="welcome-card welcome-home" role="dialog" aria-labelledby="home-title">
-        <div class="snowglobe snowglobe-sm" aria-hidden="true">
-          <svg viewBox="0 0 120 120">
-            <circle cx="60" cy="54" r="44" fill="#dff1ff" stroke="#fff" stroke-width="4"/>
-            <path d="M60 22l16 34H44z" fill="#2f7d5b"/><path d="M60 36l20 32H40z" fill="#3b8f67"/>
-            <rect x="56" y="68" width="8" height="10" fill="#7a4b2a"/>
-            <path d="M60 14l3 6.5 7 .8-5.2 4.7 1.5 7L60 29.5 53.7 33l1.5-7-5.2-4.7 7-.8z" fill="#ffd54a"/>
-            <circle cx="40" cy="40" r="2.2" fill="#fff"/><circle cx="82" cy="34" r="1.8" fill="#fff"/><circle cx="86" cy="62" r="2.4" fill="#fff"/><circle cx="34" cy="64" r="1.6" fill="#fff"/>
-            <path d="M24 92h72l-8 18H32z" fill="#e63946"/><rect x="20" y="88" width="80" height="8" rx="4" fill="#c0392b"/>
-          </svg>
+      <main class="title-screen" aria-label="Sketch Village">
+        <div id="snowfall" aria-hidden="true"></div>
+        <div class="title-tools">
+          <button id="title-music" aria-pressed="false" aria-label="Music" title="Music">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M10 4 21 2v15a3.7 3.7 0 1 1-3-3.6V7L10 8.5V19a3.7 3.7 0 1 1-3-3.6V4.6Z"/><path class="slash" d="M3 3l18 18" stroke-linecap="round"/></svg>
+          </button>
+          <button id="title-help" aria-label="How to play" title="How to play">?</button>
         </div>
-        <h2 id="home-title">Sketch Village</h2>
-        <p class="tagline"><span class="nowrap">🖍️ Draw on paper</span> • <span class="nowrap">📷 Snap a photo</span> • <span class="nowrap">🐧 Play in 3D!</span></p>
+        <img class="wordmark" alt="Sketch Village" src="/wordmark.webp" fetchpriority="high" />
+        <p class="motto">Bring your drawings to life!</p>
+        <nav class="play-menu" aria-label="Play">
+          <button id="continue-btn" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M5 4a2 2 0 0 1 3-1.8l14 8a2 2 0 0 1 0 3.6l-14 8A2 2 0 0 1 5 20Z"/></svg>
+            <span>Continue<small id="continue-name"></small></span>
+          </button>
+          <button id="new-village">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path stroke="currentColor" stroke-width="5" stroke-linecap="round" d="M12 4v16M4 12h16"/></svg>
+            New Village
+          </button>
+          <button id="join-village">
+            <svg viewBox="0 0 28 24" fill="currentColor" aria-hidden="true"><circle cx="10" cy="6" r="5"/><circle cx="21" cy="8" r="4"/><path d="M1 20c0-10 18-10 18 0q0 2-2 2H3q-2 0-2-2M18 14q9-2 9 6 0 2-2 2h-4q1-5-3-8"/></svg>
+            Join Village
+          </button>
+        </nav>
+      </main>
 
-        <div id="continue-bar" class="continue-bar" hidden>
-          <div class="continue-meta">
-            <span class="continue-label">Last village</span>
-            <b id="continue-name">…</b>
-          </div>
-          <button id="continue-btn" type="button" class="big-btn small" aria-label="Play in your last visited village"><svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.6v12.8a1 1 0 0 0 1.5.86l10.2-6.4a1 1 0 0 0 0-1.72L9.5 4.74A1 1 0 0 0 8 5.6z" fill="currentColor"/></svg>Play!</button>
+      <dialog id="home-dialog" aria-labelledby="home-title">
+        <button id="home-back" aria-label="Back to title"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6" stroke="currentColor" stroke-width="3.5" stroke-linecap="round"/></svg></button>
+        <h2 id="home-title"></h2>
+        <div id="guide" hidden>
+          <ol class="steps">
+            <li><span>1</span>Start a village, or join a friend with their code or link.</li>
+            <li><span>2</span>Tap Draw! Sketch on screen, pick a photo, or use the camera.</li>
+            <li><span>3</span>Tap a walking or hopping drawing to go for a walk together!</li>
+          </ol>
+          <p>Open Star Trail to collect five stars and earn a buddy. Choose a star on the map to walk there.</p>
+          <p>Walk with the arrow keys or WASD. Drag to look around and press Space to jump.</p>
+          <p>On touchscreens, drag on the left to walk and on the right to look.</p>
         </div>
 
-        <div class="mode-tabs" role="tablist" aria-label="Start or join a village">
-          <button id="tab-btn-create" type="button" class="mode-tab" role="tab" aria-selected="true" aria-controls="tab-create">✨ New Village</button>
-          <button id="tab-btn-join" type="button" class="mode-tab" role="tab" aria-selected="false" aria-controls="tab-join">🔑 Join</button>
-        </div>
-
-        <form novalidate id="create-form" class="village-form" role="tabpanel" aria-labelledby="tab-btn-create">
+        <form novalidate id="create-form" class="village-form" aria-labelledby="home-title">
           <label class="field" for="create-name">
             <span>Village name</span>
             <input id="create-name" class="hint-input" maxlength="40" required placeholder="e.g. Maya’s Village" autocomplete="off" />
@@ -142,18 +211,18 @@
           </details>
 
           <p id="create-error" class="form-error" role="alert" hidden></p>
-          <button id="create-submit" type="submit" class="big-btn kid-primary full">🚀 Make Village!</button>
+          <button id="create-submit" type="submit" class="big-btn kid-primary full">Create Village</button>
         </form>
 
-        <form novalidate id="join-form" class="village-form" role="tabpanel" aria-labelledby="tab-btn-join" hidden>
+        <form novalidate id="join-form" class="village-form" aria-labelledby="home-title" hidden>
           <label class="field" for="join-code">
-            <span>Grown-ups: Village code or link</span>
+            <span>Village code or link</span>
             <input id="join-code" class="hint-input" maxlength="120" required placeholder="e.g. maple-street-a4k9" autocomplete="off" autocapitalize="off" spellcheck="false" />
           </label>
           <p id="join-error" class="form-error" role="alert" hidden></p>
-          <button id="join-submit" type="submit" class="big-btn kid-primary full">🚀 Visit Village!</button>
+          <button id="join-submit" type="submit" class="big-btn kid-primary full">Join Village</button>
         </form>
-      </div>
+      </dialog>
 
       <!-- Mode 2: Password prompt for a locked village -->
       <div class="welcome-card welcome-unlock" role="dialog" aria-labelledby="unlock-title">
@@ -183,26 +252,17 @@
 
       <!-- Mode 3: Enter an unlocked village -->
       <div class="welcome-card welcome-enter" role="dialog" aria-labelledby="welcome-title">
-        <div class="snowglobe" aria-hidden="true">
-          <svg viewBox="0 0 120 120">
-            <circle cx="60" cy="54" r="44" fill="#dff1ff" stroke="#fff" stroke-width="4"/>
-            <path d="M60 22l16 34H44z" fill="#2f7d5b"/><path d="M60 36l20 32H40z" fill="#3b8f67"/>
-            <rect x="56" y="68" width="8" height="10" fill="#7a4b2a"/>
-            <path d="M60 14l3 6.5 7 .8-5.2 4.7 1.5 7L60 29.5 53.7 33l1.5-7-5.2-4.7 7-.8z" fill="#ffd54a"/>
-            <circle cx="40" cy="40" r="2.2" fill="#fff"/><circle cx="82" cy="34" r="1.8" fill="#fff"/><circle cx="86" cy="62" r="2.4" fill="#fff"/><circle cx="34" cy="64" r="1.6" fill="#fff"/>
-            <path d="M24 92h72l-8 18H32z" fill="#e63946"/><rect x="20" y="88" width="80" height="8" rx="4" fill="#c0392b"/>
-          </svg>
-        </div>
+        <img class="welcome-logo" src="/wordmark.webp" alt="Sketch Village" />
         <h2 id="welcome-title">Sketch Village</h2>
         <p id="welcome-tagline" class="tagline">Bring your drawings to life!</p>
         <ol class="kid-steps" aria-label="How to play">
           <li>
             <span class="kid-step-pic" aria-hidden="true">🖍️</span>
-            <span class="kid-step-word">Draw on paper</span>
+            <span class="kid-step-word">Tap Draw!</span>
           </li>
           <li>
-            <span class="kid-step-pic" aria-hidden="true">📷</span>
-            <span class="kid-step-word">Tap Draw!</span>
+            <span class="kid-step-pic" aria-hidden="true">🎨</span>
+            <span class="kid-step-word">Sketch or snap</span>
           </li>
           <li>
             <span id="step-char-pic" class="kid-step-pic" aria-hidden="true">🐧</span>
@@ -228,27 +288,45 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.8" stroke-linecap="round"/></svg>
         </button>
 
+        <input id="upload" type="file" accept="image/*" multiple hidden />
+        <nav class="input-modes" aria-label="Drawing method">
+          <button id="use-sketch">Sketch</button>
+          <button id="use-camera">Camera</button>
+          <button id="use-photo">Pick photo</button>
+        </nav>
+        <div class="step step-sketch">
+          <canvas id="paper" width="960" height="960" aria-label="Drawing paper"></canvas>
+          <div id="palette" aria-label="Ink colors"></div>
+          <div class="brush-tools">
+            <span class="tip-size" aria-hidden="true"></span>
+            <input aria-label="Brush size" type="range" min="6" max="76" value="24" id="brush-size" />
+            <button id="fill-shape" aria-pressed="false" title="Tap inside a closed shape to fill it">Fill</button>
+            <button id="undo-stroke" disabled>Undo</button>
+            <button id="redo-stroke" disabled>Redo</button>
+            <button id="clear-paper" disabled>Clear</button>
+          </div>
+        </div>
+
         <div class="step step-camera">
-          <h3>📷 Show your drawing!</h3>
           <div class="finder-wrap">
             <canvas id="finder"></canvas>
             <p id="camera-msg" class="camera-msg">Waking up the camera…</p>
           </div>
           <div class="row camera-primary-row">
-            <label class="ghost-btn" aria-label="Pick photos of your drawings">
-              <input id="upload" type="file" accept="image/*" multiple hidden />
-              🖼️ Pick photo
-            </label>
             <button id="snap" class="snap" aria-label="Take picture"><span></span></button>
             <button id="flip" class="ghost-btn" title="Switch camera" aria-label="Flip camera">🔄 Flip</button>
           </div>
-          <div class="camera-extra">
-            <label class="artist-field">
-              <span>Who drew it?</span>
-              <input id="artist" class="hint-input" maxlength="24" placeholder="First name (optional)" autocomplete="off" />
-            </label>
-            <p class="tip">Tape, shadows and messy tables are fine. Just get the whole drawing in.</p>
+        </div>
+        <div class="camera-extra">
+          <label class="artist-field">
+            <span>Who drew it?</span>
+            <input id="artist" class="hint-input" maxlength="24" placeholder="First name (optional)" autocomplete="off" />
+          </label>
+          <div class="sketch-actions">
+            <button id="sketch-style" class="ghost-btn" disabled>Customize</button>
+            <button id="sketch-send" class="big-btn" disabled>Bring to life!</button>
           </div>
+          <p id="sketch-hint" role="status" hidden></p>
         </div>
 
         <div class="step step-magic">
@@ -263,12 +341,27 @@
           <p id="magic-line" class="magic-line"></p>
           <div id="magic-strip" class="magic-strip" hidden></div>
           <div class="row">
+            <button id="magic-original" class="big-btn" type="button" hidden>Try my original</button>
             <button id="magic-again" class="big-btn" type="button" hidden>📷 Try another photo</button>
             <button id="magic-retry" class="ghost-btn" type="button" hidden>🔄 Try again</button>
             <button id="magic-play" class="ghost-btn" type="button">Keep playing while I work</button>
           </div>
         </div>
       </div>
+      <dialog id="friend-studio" aria-labelledby="studio-title">
+        <form method="dialog">
+          <h3 id="studio-title">Meet your friend!</h3>
+          <div class="friend-stage"><canvas aria-label="Preview of your cutout"></canvas></div>
+          <label for="friend-name">Friend’s name</label>
+          <input id="friend-name" class="hint-input" maxlength="28" autocomplete="off" />
+          <div class="friend-motions" role="group" aria-label="Movement"></div>
+          <label class="friend-eye-choice"><input type="checkbox" id="friend-eyes" /> Add googly eyes</label>
+          <div class="friend-actions">
+            <button class="big-btn" value="send">Bring to life!</button>
+            <button class="ghost-btn" value="back">Back</button>
+          </div>
+        </form>
+      </dialog>
     </section>
 
     <button id="batch-pill" class="batch-pill" hidden aria-live="polite" title="See how your drawings are doing">
@@ -311,14 +404,14 @@
     <!-- Invite panel -->
     <aside id="invite" class="panel invite" aria-label="Invite">
       <div class="panel-head">
-        <h3>🧑‍🤝‍🧑 Invite from a phone</h3>
+        <h3>Play together</h3>
         <button class="close kid-close" data-close="invite" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.8" stroke-linecap="round"/></svg></button>
       </div>
-      <p class="tip">Grown-ups: scan with a phone to add drawings from there. They pop up here straight away!</p>
+      <p class="tip">Scan with a phone or copy the link to join. Open Star Trail and choose Meet here to gather everyone.</p>
       <p id="invite-lock-note" class="tip lock-note" hidden>🔒 This village has a password — visitors will be asked for it.</p>
       <canvas id="qr"></canvas>
       <button id="copy-link" class="big-btn small">Copy link</button>
-      <button id="new-world" class="ghost-btn">Start a brand-new village</button>
+      <button id="new-world" class="ghost-btn">Switch village</button>
     </aside>
 
     <!-- Village settings panel -->

@@ -1,5 +1,8 @@
 /** Tiny WebAudio synth: sleigh-bell sparkles, a pop, and a music-box tune. */
 
+export let effectsOn = true;
+try { effectsOn = localStorage.getItem("village-effects") !== "off"; } catch {}
+
 let ctx: AudioContext | null = null;
 let master: GainNode | null = null;
 let shimmerBuf: AudioBuffer | null = null;
@@ -9,7 +12,7 @@ function ac(): AudioContext {
   if (!ctx) {
     ctx = new AudioContext();
     master = ctx.createGain();
-    master.gain.value = 0.5;
+    master.gain.value = effectsOn ? 0.5 : 0;
     master.connect(ctx.destination);
     if (!visibilityBound && typeof document !== "undefined") {
       visibilityBound = true;
@@ -24,7 +27,7 @@ function ac(): AudioContext {
         } else if (musicSchedule) {
           if (ctx.state === "suspended") void ctx.resume();
           musicSchedule();
-          if (musicTimer === null) musicTimer = window.setInterval(musicSchedule, 400);
+          if (musicTimer === null) musicTimer = window.setInterval(musicSchedule, 240);
         }
       });
     }
@@ -46,13 +49,13 @@ function getShimmerBuffer(a: AudioContext): AudioBuffer {
   return buf;
 }
 
-function bell(freq: number, when: number, dur = 1.2, vol = 0.18) {
+function bell(freq: number, when: number, dur = 1.2, vol = 0.18, bus = master!) {
   const a = ac();
   const out = a.createGain();
   out.gain.setValueAtTime(0, when);
   out.gain.linearRampToValueAtTime(vol, when + 0.005);
   out.gain.exponentialRampToValueAtTime(0.0001, when + dur);
-  out.connect(master!);
+  out.connect(bus);
   const partials = [[1, 1], [2.76, 0.35], [5.4, 0.15]] as const;
   for (let i = 0; i < partials.length; i++) {
     const [mult, amp] = partials[i]!;
@@ -110,52 +113,78 @@ export function shutter() {
   bell(1320, a.currentTime + 0.06, 0.3, 0.06);
 }
 
-// Public-domain melodies, as [MIDI note, beats].
-const TUNES: Record<string, Array<[number, number]>> = {
-  // "Jingle Bells" chorus (James Lord Pierpont, 1857)
-  jingle: [
-    [76, 1], [76, 1], [76, 2], [76, 1], [76, 1], [76, 2], [76, 1], [79, 1], [72, 1.5], [74, 0.5], [76, 4],
-    [77, 1], [77, 1], [77, 1.5], [77, 0.5], [77, 1], [76, 1], [76, 1], [76, 0.5], [76, 0.5], [76, 1], [74, 1], [74, 1], [76, 1], [74, 2], [79, 2],
-    [76, 1], [76, 1], [76, 2], [76, 1], [76, 1], [76, 2], [76, 1], [79, 1], [72, 1.5], [74, 0.5], [76, 4],
-    [77, 1], [77, 1], [77, 1.5], [77, 0.5], [77, 1], [76, 1], [76, 1], [76, 0.5], [76, 0.5], [79, 1], [79, 1], [77, 1], [74, 1], [72, 4],
-  ],
-  // "Twinkle Twinkle Little Star" (traditional)
-  twinkle: [
-    [72, 1], [72, 1], [79, 1], [79, 1], [81, 1], [81, 1], [79, 2], [77, 1], [77, 1], [76, 1], [76, 1], [74, 1], [74, 1], [72, 2],
-    [79, 1], [79, 1], [77, 1], [77, 1], [76, 1], [76, 1], [74, 2], [79, 1], [79, 1], [77, 1], [77, 1], [76, 1], [76, 1], [74, 2],
-  ],
-  // A gentle minor-key wander for Halloween
-  spooky: [
-    [69, 1], [72, 1], [76, 1], [75, 2], [72, 1], [69, 2], [68, 1], [71, 1], [74, 1], [73, 2], [71, 1], [68, 2],
-    [69, 1], [72, 1], [76, 1], [81, 2], [79, 1], [76, 2], [74, 1], [72, 1], [71, 1], [69, 4],
-  ],
-};
-
+// "Pencil Parade", an eight-bar call and answer for celesta and plucked strings.
+// Each row is a bar, in eighth notes. The second pass adds a little counterpoint.
+const melody = [
+  [76, 0, 79, 81, 0, 79, 76, 0], [74, 0, 71, 0, 67, 0, 0, 0],
+  [69, 72, 76, 0, 79, 0, 76, 72], [77, 0, 76, 0, 72, 0, 0, 0],
+  [76, 0, 79, 81, 0, 84, 83, 79], [81, 0, 77, 0, 76, 74, 72, 0],
+  [71, 0, 74, 0, 79, 77, 74, 71], [72, 0, 0, 0, 0, 0, 67, 0],
+];
+const roots = [48, 43, 45, 41, 48, 41, 43, 48];
+const hz = (note: number) => 440 * Math.pow(2, (note - 69) / 12);
 let musicTimer: number | null = null;
 let musicSchedule: (() => void) | null = null;
+let score: GainNode | null = null;
+let stride = 0;
+
+export function setStride(speed: number) {
+  stride = Math.min(1, speed / 6);
+}
+
+function pluck(a: AudioContext, bus: GainNode, note: number, time: number, duration: number, volume: number) {
+  const osc = a.createOscillator();
+  const gain = a.createGain();
+  osc.type = "triangle";
+  osc.frequency.value = hz(note);
+  gain.gain.setValueAtTime(0, time);
+  gain.gain.linearRampToValueAtTime(volume, time + 0.014);
+  gain.gain.exponentialRampToValueAtTime(0.0001, time + duration);
+  osc.connect(gain).connect(bus);
+  osc.onended = () => gain.disconnect();
+  osc.start(time);
+  osc.stop(time + duration);
+}
 
 export function startMusic(tune: string) {
   stopMusic();
-  const notes = TUNES[tune] ?? TUNES.twinkle!;
-  const beat = tune === "jingle" ? 0.28 : 0.42;
   const a = ac();
-  let next = a.currentTime + 0.1;
+  const bus = score = a.createGain();
+  bus.connect(a.destination);
+  bus.gain.setValueAtTime(0, a.currentTime);
+  bus.gain.linearRampToValueAtTime(0.42, a.currentTime + 0.45);
+  const minor = tune === "spooky";
+  const beat = tune === "jingle" ? 0.266 : minor ? 0.34 : 0.303;
+  const shift = (n: number) => minor && [4, 9, 11].includes(n % 12) ? n - 1 : n;
+  let next = a.currentTime + 0.05;
   let i = 0;
   const schedule = () => {
     if (document.hidden || a.state !== "running") return;
-    if (next < a.currentTime) next = a.currentTime + 0.05;
-    while (next < a.currentTime + 1.5) {
-      const [midi, beats] = notes[i % notes.length]!;
-      bell(440 * Math.pow(2, (midi - 69) / 12), next, Math.max(0.6, beats * beat * 2), 0.05);
-      next += beats * beat;
+    if (next < a.currentTime) next = a.currentTime + 0.03;
+    while (next < a.currentTime + 0.65) {
+      const bar = Math.floor(i / 8) % 8;
+      const beatInBar = i % 8;
+      const root = shift(roots[bar]!);
+      const answer = i % 128 >= 64;
+      const note = melody[bar]![beatInBar]!;
+      const at = next + (i % 2 ? beat * 0.09 : 0);
+      if (beatInBar === 0 || beatInBar === 4) {
+        pluck(a, bus, root + (beatInBar ? 7 : 0), at, 0.9, 0.105);
+      } else if (i % 2 === 0) {
+        pluck(a, bus, root + 12, at, 0.44, 0.045);
+        pluck(a, bus, root + 19, at, 0.32, 0.03);
+      }
+      if (note) bell(hz(shift(note)), at, 1.15, 0.059, bus);
+      if (answer && !note) pluck(a, bus, root + 24 + (i % 2 ? 7 : 0), at, 0.5, 0.045);
+      if (stride > 0 && i % 2) pluck(a, bus, root + 19, at, 0.13, 0.056 * stride);
+      next += beat;
       i++;
-      if (i % notes.length === 0) next += beat * 4;
     }
   };
   musicSchedule = schedule;
   if (!document.hidden) {
     schedule();
-    musicTimer = window.setInterval(schedule, 400);
+    musicTimer = window.setInterval(schedule, 240);
   }
 }
 
@@ -163,6 +192,54 @@ export function stopMusic() {
   musicSchedule = null;
   if (musicTimer !== null) clearInterval(musicTimer);
   musicTimer = null;
+  const old = score;
+  if (old && ctx) {
+    old.gain.cancelScheduledValues(ctx.currentTime);
+    old.gain.setValueAtTime(old.gain.value, ctx.currentTime);
+    old.gain.linearRampToValueAtTime(0, ctx.currentTime + 0.12);
+    window.setTimeout(() => old.disconnect(), 180);
+  }
+  score = null;
+}
+
+export function setEffects(on: boolean) {
+  effectsOn = on;
+  if (ctx && master) master.gain.setTargetAtTime(on ? 0.5 : 0, ctx.currentTime, 0.015);
+  try { localStorage.setItem("village-effects", on ? "on" : "off"); } catch {}
+}
+
+// Surface sounds share a short noise buffer. No random noise generation in the render loop.
+let noise: AudioBuffer | undefined;
+export function footfall(surface: "snow" | "grass" | "ice" | "path", landing = false) {
+  if (!effectsOn || document.hidden || !ctx || ctx.state !== "running") return;
+  const a = ctx;
+  if (!noise) {
+    noise = a.createBuffer(1, Math.round(a.sampleRate * 0.22), a.sampleRate);
+    const data = noise.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+  }
+  const now = a.currentTime;
+  const src = a.createBufferSource();
+  src.buffer = noise;
+  const filter = a.createBiquadFilter();
+  filter.type = "bandpass";
+  const freq = { snow: 1900, grass: 3400, ice: 4800, path: 720 }[surface];
+  filter.frequency.setValueAtTime(freq * (0.9 + 0.2 * Math.random()), now);
+  filter.frequency.exponentialRampToValueAtTime(freq * 0.36, now + 0.1);
+  const g = a.createGain();
+  g.gain.setValueAtTime(landing ? 0.19 : 0.072, now);
+  g.gain.exponentialRampToValueAtTime(0.0001, now + (landing ? 0.21 : 0.11));
+  src.connect(filter).connect(g).connect(master!);
+  src.onended = () => g.disconnect();
+  src.start();
+  if (surface === "ice" || landing) pluck(a, master!, surface === "ice" ? 83 : 47, now, 0.19, 0.048);
+}
+
+export function starChime(index: number) {
+  if (!effectsOn || document.hidden) return;
+  const a = ac();
+  const pitch = [60, 64, 67, 69, 72][index] ?? 72;
+  for (const [i, offset] of [0, 7, 12].entries()) bell(hz(pitch + offset), a.currentTime + i * 0.085, 0.8, 0.13);
 }
 
 // ---------------------------------------------------------------------------

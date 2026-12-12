@@ -6,15 +6,14 @@
 import { analyze, makeCutout, splitAnalysis, toImageData } from "./cutout.ts";
 import { cutoutFromLifted, cutoutFromScribble, type CutoutImage } from "./lift.ts";
 import { ApiError, liftDrawing, lookAtPhoto, type Subject } from "./net.ts";
+import { makeFriend, type Friend } from "./sketch-friend.ts";
 import { emptyRig, type Facing, type Rig } from "./shared.ts";
 
 const MAX_PHOTO = 1800;
 const SEND_SIZE = 1024;
 const AT_ONCE = 3;
 /** Below this the copy is a different picture; the child's own strokes win. */
-const TOO_DIFFERENT = 5;
-/** Extra characters from the same page only come along if they turned out well. */
-const FRIEND_FAITHFUL = 7;
+const TOO_DIFFERENT = 7;
 
 export interface Newcomer {
   cutout: CutoutImage;
@@ -39,6 +38,8 @@ export interface Job {
   friends: number;
   /** Failed because today's AI allowance is used up. */
   resting?: boolean;
+  /** Ready to publish, without another model pass on upload retry. */
+  prepared?: Friend;
 }
 
 const isResting = (err: unknown) => err instanceof ApiError && err.status === 429;
@@ -84,6 +85,14 @@ function plainCutout(src: HTMLCanvasElement): CutoutImage | null {
   return pieces[0] ?? makeCutout(a, a.autoThreshold);
 }
 
+/** An explicit photo rescue previews only the detected ink before saving. */
+export function rescueOriginal(job: Job): Friend | null {
+  const source = job.star ? cropSubject(job.photo, job.star, 0.08, SEND_SIZE) : job.photo;
+  const cutout = plainCutout(source);
+  if (!cutout) return null;
+  return makeFriend(cutout, cutout.preview, job.artist);
+}
+
 /** The subject's part of the photo, with a little room around it. */
 function cropSubject(photo: HTMLCanvasElement, s: Subject, room: number, max: number): HTMLCanvasElement {
   const W = photo.width, H = photo.height;
@@ -113,7 +122,6 @@ async function wakeUp(world: string, job: Job, s: Subject): Promise<Newcomer | n
   const crop = cropSubject(job.photo, s, 0.1, SEND_SIZE);
   type Made = { cutout: CutoutImage; rig: Rig };
   let made = null as Made | null;
-  let spare = null as Made | null;
   let facing: Facing = "front";
   if (!s.scribble) {
     const lifted = await liftDrawing(world, { crop: await jpeg(crop, 0.92), aspect: crop.width / crop.height, subject: s }).catch((err) => {
@@ -121,25 +129,31 @@ async function wakeUp(world: string, job: Job, s: Subject): Promise<Newcomer | n
       console.warn("Lift failed", err);
       return null;
     });
-    if (s.role === "friend" && (lifted?.faithful ?? 0) < FRIEND_FAITHFUL) return null;
-    if (lifted) {
-      const cut = cutoutFromLifted(await decode(lifted.image), lifted.rig, s.alive);
-      if (cut) {
-        facing = lifted.facing;
-        const good = { cutout: cut.cutout, rig: cut.rig ?? emptyRig() };
-        if ((lifted.faithful ?? TOO_DIFFERENT) >= TOO_DIFFERENT) made = good;
-        else spare = good;
+    if (lifted && lifted.faithful !== null && lifted.faithful >= TOO_DIFFERENT) {
+      try {
+        const cut = cutoutFromLifted(await decode(lifted.image), lifted.rig, s.alive);
+        if (cut) {
+          facing = lifted.facing;
+          made = { cutout: cut.cutout, rig: cut.rig ?? emptyRig() };
+        }
+      } catch (err) {
+        // A partial or invalid response should not lose the original.
+        console.warn("Unreadable lift", err);
       }
     }
+    if (!made && s.role === "friend") return null;
   }
   if (!made) {
-    const scribble = cutoutFromScribble(cropSubject(job.photo, s, 0.02, SEND_SIZE));
-    made = scribble ?? spare;
-    if (!made) {
-      const cut = plainCutout(crop);
-      if (cut) made = { cutout: cut, rig: emptyRig() };
+    // Preserve fine outlines before trying the much softer scribble mask.
+    const original = !s.scribble && plainCutout(crop);
+    if (original) made = { cutout: original, rig: emptyRig() };
+    else {
+      made = cutoutFromScribble(cropSubject(job.photo, s, 0.02, SEND_SIZE));
+      if (!made && s.scribble) {
+        const cutout = plainCutout(crop);
+        if (cutout) made = { cutout, rig: emptyRig() };
+      }
     }
-    if (made !== spare) facing = "front";
   }
   if (!made) return null;
   // A plain cutout has no rig to tell us about eyes, but the description does.
@@ -170,15 +184,17 @@ export class MagicQueue {
     return this.jobs.some((j) => j.state === "waiting" || j.state === "looking" || j.state === "lifting");
   }
 
-  add(photo: HTMLCanvasElement, artist: string): Job {
-    const job: Job = { id: this.nextId++, photo, artist, state: "waiting", star: null, friends: 0 };
+  add(photo: HTMLCanvasElement, artist: string, prepared?: Friend): Job {
+    const job: Job = { id: this.nextId++, photo, artist, prepared, state: "waiting", star: null, friends: 0 };
     this.jobs.push(job);
     this.pump();
     return job;
   }
 
-  retry(job: Job) {
-    if (job.state !== "failed") return;
+  retry(job: Job, prepared?: Friend) {
+    if (job.state !== "failed" && !(job.state === "nothing" && prepared)) return;
+    if (prepared) job.prepared = prepared;
+    job.resting = false;
     job.state = "waiting";
     this.pump();
   }
@@ -203,7 +219,7 @@ export class MagicQueue {
       const job = this.jobs.find((j) => j.state === "waiting");
       if (!job) break;
       this.running++;
-      this.set(job, "looking");
+      this.set(job, job.prepared ? "lifting" : "looking");
       void this.run(job).finally(() => {
         this.running--;
         this.pump();
@@ -214,6 +230,10 @@ export class MagicQueue {
 
   private async run(job: Job) {
     try {
+      if (job.prepared) {
+        await this.onReady(job.prepared);
+        return this.set(job, "done");
+      }
       const photo = draw(job.photo, 0, 0, job.photo.width, job.photo.height, SEND_SIZE);
       const subjects = await lookAtPhoto(this.world, { photo: await jpeg(photo, 0.88), holiday: this.holiday(), artist: job.artist }).catch((err) => {
         if (isResting(err)) throw err;
@@ -233,20 +253,21 @@ export class MagicQueue {
       job.friends = subjects.length - 1;
       this.set(job, "lifting");
       // The star is what the child is waiting for; friends slip in behind it.
-      let starIn: () => void = () => {};
-      const afterStar = new Promise<void>((r) => (starIn = r));
+      let starIn: (ok: boolean) => void = () => {};
+      const afterStar = new Promise<boolean>((r) => (starIn = r));
       const friends = subjects.slice(1).map(async (s) => {
         const n = await wakeUp(this.world, job, s);
-        await afterStar;
-        if (n) await this.onReady(n);
+        if (n && await afterStar) await this.onReady(n);
       });
       void Promise.allSettled(friends);
+      let saved = false;
       try {
         const star = await wakeUp(this.world, job, job.star);
         if (!star) return this.set(job, "nothing");
         await this.onReady(star);
+        saved = true;
       } finally {
-        starIn();
+        starIn(saved);
       }
       this.set(job, "done");
     } catch (err) {

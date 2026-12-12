@@ -51,6 +51,7 @@ export class GrownUpGate {
   private closeBtn: HTMLButtonElement;
 
   private problem: MathProblem = makeProblem();
+  private onCancel?: () => void;
   private onPass: (() => void) | null = null;
   private returnFocus: HTMLElement | null = null;
   /** Wrong guesses in this session; each one pauses the choices for longer so a child can't guess through. */
@@ -112,7 +113,8 @@ export class GrownUpGate {
    * Opens the parental check before running a grown-up action.
    * The action only executes after the maths question is answered correctly.
    */
-  require(reason: string, onPass: () => void): void {
+  require(reason: string, onPass: () => void, onCancel?: () => void): void {
+    this.onCancel = onCancel;
     this.returnFocus = document.activeElement as HTMLElement | null;
     this.onPass = onPass;
     this.reasonEl.textContent = `Grown-ups, answer this to ${reason}.`;
@@ -127,11 +129,14 @@ export class GrownUpGate {
     this.el.classList.remove("open");
     this.onPass = null;
     this.returnFocus?.focus?.();
+    this.onCancel?.();
+    this.onCancel = undefined;
   }
 
   private pass(): void {
     this.misses = 0;
     const fn = this.onPass;
+    this.onCancel = undefined;
     this.onPass = null;
     pop();
     clearTimeout(this.refreshTimer);
@@ -403,9 +408,9 @@ export class PenguinDance {
     return this.timer > 0;
   }
 
-  trigger(): void {
+  trigger(withSound = true): void {
     this.timer = this.duration;
-    wiggleSound();
+    if (withSound) wiggleSound();
   }
 
   apply(
@@ -419,7 +424,9 @@ export class PenguinDance {
     const env = Math.sin(k * Math.PI);
     const wave = Math.sin(t * 20);
     penguin.body.rotation.z += wave * 0.26 * env;
-    penguin.body.position.y += Math.abs(Math.sin(t * 14)) * 0.22 * env;
+    const bounce = Math.abs(Math.sin(t * 14)) * 0.18 * env;
+    penguin.body.position.y += bounce;
+    for (const foot of penguin.feet) foot.position.y += bounce;
     penguin.flippers[0]!.rotation.z = -0.30 - (1.45 + wave * 0.45) * env;
     penguin.flippers[1]!.rotation.z = 0.30 + (1.45 - wave * 0.45) * env;
     penguin.flippers[0]!.rotation.x = 0;

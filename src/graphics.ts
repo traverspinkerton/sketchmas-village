@@ -71,7 +71,7 @@ export const PRESETS: Record<GraphicsStyle, StylePreset> = {
   storybook: {
     styleAmount: 1.0,
     rimStrength: 0.26,
-    grainStrength: 0.095,
+    grainStrength: 0.052,
     aoStrength: 0.34,
     wrapStrength: 0.24,
     windStrength: 0.9,
@@ -80,19 +80,19 @@ export const PRESETS: Record<GraphicsStyle, StylePreset> = {
     envIntensity: 0.16,
     exposure: 1.09,
     usePost: true,
-    bloomStrength: 0.22,
+    bloomStrength: 0.3,
     bloomRadius: 0.52,
     bloomThreshold: 1.38,
-    inkStrength: 0.82,
-    inkThickness: 1.25,
-    inkDetailStrength: 0.34,
+    inkStrength: 0.49,
+    inkThickness: 1.05,
+    inkDetailStrength: 0.18,
     tiltShiftStrength: 0.3,
     tiltShiftFocusY: 0.48,
     tiltShiftBand: 0.32,
     vignetteStrength: 0.26,
-    paperGrain: 0.058,
+    paperGrain: 0.022,
     saturation: 1.12,
-    warmth: 0.92,
+    warmth: 0.38,
     shadowLift: 0.032,
   },
   diorama: {
@@ -202,6 +202,10 @@ export function resolveInitialStyle(search = location.search): GraphicsStyle {
   if (param && (GRAPHICS_STYLE_IDS as readonly string[]).includes(param)) {
     return param as GraphicsStyle;
   }
+  try {
+    const saved = localStorage.getItem("village-look");
+    if (saved && GRAPHICS_STYLE_IDS.includes(saved as GraphicsStyle)) return saved as GraphicsStyle;
+  } catch {}
   return "storybook";
 }
 
@@ -266,7 +270,9 @@ export function createStyleController(theme: Theme, initialTier: GraphicsTier): 
   function setStyle(style: GraphicsStyle, persist = false) {
     if (!(GRAPHICS_STYLE_IDS as readonly string[]).includes(style)) return;
     currentStyle = style;
-    void persist;
+    if (persist) {
+      try { localStorage.setItem("village-look", style); } catch {}
+    }
     syncSettings();
     for (const fn of listeners) fn(currentStyle);
   }

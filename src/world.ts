@@ -1,5 +1,6 @@
 import * as THREE from "three";
-import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
+import { at, merged, paint, box, pineTier, star } from "./village-geometry.ts";
+import { mill, coloredPencils, plane, bunting } from "./landmarks.ts";
 import type { Theme } from "./theme.ts";
 import { graphicsUniforms } from "./graphics.ts";
 
@@ -18,7 +19,8 @@ export function groundHeight(x: number, z: number): number {
   const r = Math.hypot(x, z);
   const hills = Math.sin(x * 0.15) * Math.cos(z * 0.13) * 0.55 + Math.sin((x + z) * 0.07) * 0.45;
   const pond = smoothstep(POND.r + 1, POND.r + 5, Math.hypot(x - POND.x, z - POND.z));
-  const rim = smoothstep(44, 70, r) * (r - 44) * 0.55;
+  // Roll into low foothills beyond the playable area, keeping the skyline visible.
+  const rim = smoothstep(WORLD_RADIUS, 72, r) * 4.5;
   return hills * smoothstep(20, 30, r) * pond + rim;
 }
 
@@ -40,46 +42,8 @@ const _m4 = new THREE.Matrix4();
 const _v3 = new THREE.Vector3();
 const _s3 = new THREE.Vector3();
 const _q = new THREE.Quaternion();
-const _e = new THREE.Euler();
 const _yAxis = new THREE.Vector3(0, 1, 0);
 const _col = new THREE.Color();
-
-function paint(geo: THREE.BufferGeometry, color: THREE.ColorRepresentation): THREE.BufferGeometry {
-  let g = geo;
-  if (geo.index) {
-    g = geo.toNonIndexed();
-    geo.dispose();
-  }
-  _col.set(color);
-  const n = g.attributes.position!.count;
-  const arr = new Float32Array(n * 3);
-  const r = _col.r, gr = _col.g, b = _col.b;
-  for (let i = 0; i < n; i++) {
-    const k = i * 3;
-    arr[k] = r;
-    arr[k + 1] = gr;
-    arr[k + 2] = b;
-  }
-  g.setAttribute("color", new THREE.BufferAttribute(arr, 3));
-  g.deleteAttribute("uv");
-  return g;
-}
-
-function at(geo: THREE.BufferGeometry, x: number, y: number, z: number, ry = 0, rx = 0, rz = 0, s = 1) {
-  _v3.set(x, y, z);
-  _e.set(rx, ry, rz);
-  _q.setFromEuler(_e);
-  _s3.set(s, s, s);
-  _m4.compose(_v3, _q, _s3);
-  geo.applyMatrix4(_m4);
-  return geo;
-}
-
-function merged(parts: THREE.BufferGeometry[]) {
-  const out = mergeGeometries(parts, false)!;
-  for (let i = 0; i < parts.length; i++) parts[i]!.dispose();
-  return out;
-}
 
 function freezeStatic(obj: THREE.Object3D) {
   obj.matrixAutoUpdate = false;
@@ -430,17 +394,22 @@ function stripeTexture(a: string, b: string) {
 // ---------------------------------------------------------------------------
 // Props (split into trunk/caps + tintable foliage so all foliage colors share one InstancedMesh)
 
-function pineParts(theme: Theme): { fixed: THREE.BufferGeometry; foliage: THREE.BufferGeometry } {
-  const fixed: THREE.BufferGeometry[] = [paint(at(new THREE.CylinderGeometry(0.18, 0.25, 1, 6), 0, 0.5, 0), "#7a4b2a")];
+function pineParts(theme: Theme, distant = false): { fixed: THREE.BufferGeometry; foliage: THREE.BufferGeometry } {
+  const fixed: THREE.BufferGeometry[] = [paint(at(new THREE.CylinderGeometry(0.18, 0.25, 1, 6), 0, 0.5, 0), "#7a4b2a", true)];
   const foliage: THREE.BufferGeometry[] = [];
   const tiers = [
     [1.5, 1.6, 1.5],
     [1.15, 1.4, 2.4],
     [0.8, 1.2, 3.2],
   ] as const;
+  // Preserve indices for the many copies of these curved skirts. Distant trees
+  // have the same silhouette but skip the rolled lip, which is subpixel there.
+  const skirt = (r: number, h: number) => distant
+    ? new THREE.ConeGeometry(r, h, 7).translate(0, h / 2, 0)
+    : pineTier(r, h, 10);
   for (const [r, h, y] of tiers) {
-    foliage.push(paint(at(new THREE.ConeGeometry(r, h, 7), 0, y, 0), "#ffffff"));
-    if (theme.snowCaps) fixed.push(paint(at(new THREE.ConeGeometry(r * 0.55, h * 0.45, 7), 0, y + h * 0.3, 0), "#ffffff"));
+    foliage.push(paint(at(skirt(r, h), 0, y - 0.5 * h, 0), "#ffffff", true));
+    if (theme.snowCaps) fixed.push(paint(at(skirt(r * 0.87, h * 0.82), 0, y - h * 0.25, 0), "#f4faff", true));
   }
   return { fixed: merged(fixed), foliage: merged(foliage) };
 }
@@ -461,7 +430,7 @@ function roundTreeParts(lowDetail = false): { fixed: THREE.BufferGeometry; folia
   return { fixed, foliage: merged(foliage) };
 }
 
-function houseParts(theme: Theme, wall: string, roof: string, isXmas: boolean) {
+function houseParts(theme: Theme, wall: string, roof: string, clock: boolean) {
   const parts: THREE.BufferGeometry[] = [];
   // Cozy stone foundation plinth & front doorstep
   parts.push(paint(at(new THREE.BoxGeometry(4.24, 0.36, 3.84), 0, 0.18, 0), "#9e98a6"));
@@ -471,18 +440,64 @@ function houseParts(theme: Theme, wall: string, roof: string, isXmas: boolean) {
   for (const [cx, cz] of [[-2.0, -1.8], [2.0, -1.8], [-2.0, 1.8], [2.0, 1.8]] as const) {
     parts.push(paint(at(new THREE.BoxGeometry(0.18, 2.86, 0.18), cx, 1.58, cz), "#7a4e36"));
   }
-  // Roof eaves trim + pitched roof + snow cap
-  parts.push(paint(at(new THREE.BoxGeometry(4.36, 0.18, 3.96), 0, 3.02, 0), "#7a4e36"));
-  parts.push(paint(at(new THREE.ConeGeometry(3.48, 2.25, 4), 0, 4.14, 0, Math.PI / 4), roof));
-  if (theme.snowCaps) parts.push(paint(at(new THREE.ConeGeometry(2.7, 1.15, 4), 0, 4.78, 0, Math.PI / 4), "#ffffff"));
-  // Chimney + brick cap
-  parts.push(paint(at(new THREE.BoxGeometry(0.62, 1.65, 0.62), 1.1, 4.42, -0.6), "#b5654a"));
-  parts.push(paint(at(new THREE.BoxGeometry(0.76, 0.16, 0.76), 1.1, 5.2, -0.6), "#8c4a35"));
-  if (theme.snowCaps) parts.push(paint(at(new THREE.BoxGeometry(0.78, 0.16, 0.78), 1.1, 5.34, -0.6), "#ffffff"));
-  // Front door, trim & brass knob
-  parts.push(paint(at(new THREE.BoxGeometry(1.16, 1.82, 0.1), 0, 0.91, 1.8), "#543120"));
-  parts.push(paint(at(new THREE.BoxGeometry(0.98, 1.68, 0.14), 0, 0.86, 1.82), "#6b3f2a"));
-  parts.push(paint(at(new THREE.BoxGeometry(0.12, 0.12, 0.1), 0.32, 0.86, 1.9), "#f4c430"));
+  // A gabled roof. Its eaves and snow cover share the pitch of the triangular end walls.
+  const pitch = Math.atan(0.94);
+  const gable = new THREE.Shape();
+  gable.moveTo(-2, 0);
+  gable.lineTo(0, 1.88);
+  gable.lineTo(2, 0);
+  gable.closePath();
+  parts.push(
+    paint(at(new THREE.ExtrudeGeometry(gable, { depth: 3.6, bevelEnabled: false }), 0, 3, -1.8), wall),
+    box("#7a4e36", 4.36, 0.2, 3.96, 0, 2.94, 0),
+  );
+  for (const side of [-1, 1]) {
+    const slope = [
+      box(roof, 3.46, 0.33, 4.58, 0, 0, 0, 0.11),
+      box("#fff2d2", 3.44, 0.13, 0.1, 0, 0, 2.29),
+    ];
+    if (theme.snowCaps) {
+      slope.push(box("#ffffff", 3.54, 0.32, 4.66, 0, 0.26, 0, 0.15));
+    } else {
+      for (let j = 0; j < 5; j++) {
+        slope.push(box(roof, 0.13, 0.09, 4.48, (j - 2) * 0.68, 0.16, 0));
+      }
+    }
+    parts.push(merged(slope).rotateZ(-side * pitch).translate(side * 1.16, 3.8, 0));
+  }
+  // The village clock and little star medallions sit below the ridge.
+  const badge = [
+    paint(at(new THREE.CylinderGeometry(0.59, 0.59, 0.18, 20), 0, 3.67, 1.87, 0, Math.PI / 2), "#7c3b2b"),
+    paint(at(new THREE.CylinderGeometry(0.5, 0.5, 0.06, 20), 0, 3.67, 1.98, 0, Math.PI / 2), clock ? "#fff4cf" : roof),
+  ];
+  if (clock) {
+    for (let i = 0; i < 12; i++) {
+      badge.push(box("#663c35", 0.04, 0.09, 0.03, 0, 0.4, 0).rotateZ(i * Math.PI / 6).translate(0, 3.67, 2.02));
+    }
+    badge.push(
+      box("#382542", 0.066, 0.34, 0.05, 0, 0.14, 0).rotateZ(-1.02).translate(0, 3.67, 2.03),
+      box("#382542", 0.066, 0.26, 0.05, 0, 0.1, 0).rotateZ(1.04).translate(0, 3.67, 2.03),
+      paint(at(star(0.12, 0.06), 0, 3.67, 2.08), "#f5971d"),
+    );
+  } else {
+    badge.push(paint(at(star(0.37, 0.08), 0, 3.67, 2.04), "#ffcb48"));
+  }
+  parts.push(...badge);
+  // Chimney, front door with a striped awning, and a brass handle.
+  parts.push(
+    box("#b5654a", 0.62, 1.65, 0.62, 1.1, 4.42, -0.6),
+    box("#8c4a35", 0.76, 0.16, 0.76, 1.1, 5.2, -0.6),
+    box("#693624", 1.3, 2.28, 0.15, 0, 1.14, 1.82, 0.07),
+    box(roof, 1.08, 2.04, 0.14, 0, 1.1, 1.92, 0.07),
+    paint(at(new THREE.SphereGeometry(0.1, 8, 6), 0.37, 1.04, 2.01), "#ffc236"),
+  );
+  if (theme.snowCaps) parts.push(box("#ffffff", 0.78, 0.16, 0.78, 1.1, 5.34, -0.6, 0.08));
+  for (let i = -3; i <= 3; i++) {
+    const stripe = i % 2 ? roof : "#fff3cd";
+    const strip = box(stripe, 0.25, 0.11, 0.86, 0, 0, 0);
+    parts.push(at(strip, i * 0.25, 2.52, 2.17, 0, 0.29));
+    parts.push(box(stripe, 0.25, 0.22, 0.14, i * 0.25, 2.33, 2.54, 0.06));
+  }
   // Framed windows with cross mullions + little window sills
   const addWindowFrame = (x: number, y: number, z: number, ry: number) => {
     const f: THREE.BufferGeometry[] = [
@@ -500,9 +515,20 @@ function houseParts(theme: Theme, wall: string, roof: string, isXmas: boolean) {
   addWindowFrame(1.35, 1.7, 1.81, 0);
   addWindowFrame(2.01, 1.7, 0, Math.PI / 2);
   addWindowFrame(-2.01, 1.7, 0, -Math.PI / 2);
-  if (isXmas) {
-    parts.push(paint(at(new THREE.TorusGeometry(0.28, 0.09, 6, 12), 0, 1.4, 1.92), "#2e7d4f"));
-    parts.push(paint(at(new THREE.SphereGeometry(0.1, 6, 5), 0, 1.15, 1.98), "#e63946"));
+  // Planters underneath the front windows, with winter berry bushes or seasonal blooms.
+  for (const side of [-1, 1]) {
+    const x = side * 1.36;
+    parts.push(box("#ad5937", 1.04, 0.27, 0.44, x, 1.06, 1.94, 0.055));
+    for (let j = -1; j <= 1; j++) {
+      parts.push(
+        paint(at(new THREE.IcosahedronGeometry(0.21, 0), x + j * 0.32, 1.24, 2.0), "#339756"),
+        paint(at(new THREE.IcosahedronGeometry(0.1, 0), x + j * 0.32, 1.32, 2.14), theme.accents[j + 1]!),
+      );
+    }
+  }
+  if (theme.id === "christmas") {
+    parts.push(paint(at(new THREE.TorusGeometry(0.28, 0.09, 6, 12), 0, 1.49, 2.02), "#2e7d4f"));
+    parts.push(paint(at(new THREE.SphereGeometry(0.1, 6, 5), 0, 1.24, 2.1), "#e63946"));
   }
   return merged(parts);
 }
@@ -535,7 +561,8 @@ function snowmanGeometry() {
 
 function presentGeometry(color: string, ribbon: string, w: number, h: number, d: number) {
   return merged([
-    paint(at(new THREE.BoxGeometry(w, h, d), 0, h / 2, 0), color),
+    box(color, w, h, d, 0, h / 2, 0, 0.06),
+    box(color, w + 0.07, 0.15, d + 0.07, 0, h - 0.09, 0, 0.035),
     paint(at(new THREE.BoxGeometry(w + 0.02, h + 0.02, 0.12), 0, h / 2, 0), ribbon),
     paint(at(new THREE.BoxGeometry(0.12, h + 0.02, d + 0.02), 0, h / 2, 0), ribbon),
     paint(at(new THREE.TorusGeometry(0.13, 0.045, 5, 8), -0.1, h + 0.08, 0, 0, 0, 0.5), ribbon),
@@ -615,7 +642,7 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
   const flatToonMat = clayToonMat({ flatShading: true, roughness: 0.82, aoMode: "local" });
   const worldClayMat = clayToonMat({ flatShading: true, roughness: 0.82, aoMode: "world" });
   const smoothToonMat = clayToonMat({ flatShading: false, roughness: 0.72, aoMode: "local" });
-  const swayFoliageMat = clayToonMat({ flatShading: true, roughness: 0.85, sway: true, swayAmp: 0.08, aoMode: "local" });
+  const swayFoliageMat = clayToonMat({ flatShading: !theme.pines, roughness: 0.85, sway: true, swayAmp: 0.08, aoMode: "local" });
   const swayFlowerMat = clayToonMat({ flatShading: true, roughness: 0.78, sway: true, swayAmp: 0.06, aoMode: "local" });
   const mountainMat = clayToonMat({ flatShading: true, roughness: 0.9, aoMode: "none" });
 
@@ -737,11 +764,11 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
   sky.frustumCulled = false;
   sky.name = "sky"; // follows the player (native assets look it up by name)
   scene.add(sky);
-  const fogNear = 46, fogFar = 152;
+  const fogNear = 40, fogFar = 168;
   scene.fog = new THREE.Fog(theme.fog, fogNear, fogFar);
 
   // --- Cozy Three-Point Lighting (Hemi + Sun + Soft Bounce Rim) ------------
-  const hemi = new THREE.HemisphereLight(theme.hemi.sky, theme.hemi.ground, theme.hemi.intensity * 0.92);
+  const hemi = new THREE.HemisphereLight(theme.hemi.sky, theme.hemi.ground, theme.hemi.intensity * 1.05);
   scene.add(hemi);
   const sun = new THREE.DirectionalLight(theme.sun.color, theme.sun.intensity);
   sun.position.set(18, 30, 14);
@@ -756,10 +783,17 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
   // Subtle opposite-side pastel bounce light so shaded faces stay cozy without flattening snow shadows
   const bounceLight = new THREE.DirectionalLight(
     isSpooky ? "#a882e8" : theme.snowCaps ? "#9eb8ee" : "#ffdcb8",
-    0.24,
+    0.33,
   );
   bounceLight.position.set(-22, 14, -18);
   scene.add(bounceLight);
+
+  const houseAngles = [0.45, 1.95, 3.55, 5.05];
+  const millX = -19, millZ = -29;
+  const millAngle = Math.atan2(millZ, millX);
+  const trails = [...houseAngles, millAngle].map((a) => ({
+    dx: Math.cos(a), dz: Math.sin(a), end: a === millAngle ? Math.hypot(millX, millZ) : 28,
+  }));
 
   // --- Ground (center-weighted grid + sparkling snow / painterly meadow shader) -
   const size = 240;
@@ -778,8 +812,21 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
     pos.setXYZ(i, x, groundHeight(x, z), z);
     const n = Math.sin(x * 0.31 + Math.cos(z * 0.23) * 2) * 0.5 + 0.5;
     tmp.copy(cBase).lerp(cShade, n * 0.55);
-    const ring = Math.abs(Math.hypot(x, z) - RING_RADIUS);
+    const radius = Math.hypot(x, z);
+    const ring = Math.abs(radius - RING_RADIUS);
     tmp.lerp(cPath, 1 - smoothstep(1.4, 2.0, ring));
+    // Warm footpaths branch from the ring road to each doorstep.
+    if (radius > 5.4 && radius < 36) {
+      for (const trail of trails) {
+        const along = trail.dx * x + trail.dz * z;
+        if (along < 0 || along > trail.end) continue;
+        const across = Math.abs(trail.dz * x - trail.dx * z);
+        tmp.lerp(cPath, (1 - smoothstep(0.85, 2.12, across)) * (radius > RING_RADIUS ? 1 : 0.74));
+      }
+    }
+    if (radius < 12) {
+      tmp.lerp(cPath, 0.7 * (1 - smoothstep(5.4, 7.4, radius)));
+    }
     const k = i * 3;
     colors[k] = tmp.r;
     colors[k + 1] = tmp.g;
@@ -1053,10 +1100,25 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
     const tiers = 5;
     for (let i = 0; i < tiers; i++) {
       const r = 4.2 - i * 0.75, h = 3.2 - i * 0.3, y = 2.4 + i * 1.75;
-      parts.push(paint(at(new THREE.ConeGeometry(r, h, 10), 0, y + h / 2 - 0.4, 0), theme.foliage[i % 2]!));
-      if (theme.snowCaps) parts.push(paint(at(new THREE.ConeGeometry(r * 0.4, h * 0.3, 10), 0, y + h - 0.85, 0), "#ffffff"));
+      parts.push(paint(at(pineTier(r, h, 32), 0, y - 0.4, 0), theme.foliage[i % 2]!));
+      if (theme.snowCaps) parts.push(paint(at(pineTier(r * 0.86, h * 0.8, 32), 0, y + 0.38, 0), "#f6faff"));
+      // Gently sagging strings with solid bulbs remain visible in daylight.
+      const lights: THREE.Vector3[] = [];
+      for (let k = 0; k < 48; k++) {
+        const a = k * Math.PI / 24;
+        const yOffset = 0.14 * Math.sin(a * 6 + i);
+        const bulbR = r + 0.07;
+        const point = new THREE.Vector3(Math.sin(a) * bulbR, y - 0.28 + yOffset, Math.cos(a) * bulbR);
+        lights.push(point);
+        if (k % 2 === 0) {
+          const color = (k / 2 + i) % 2 ? "#ffc133" : theme.accents[(k / 2 + i) % theme.accents.length]!;
+          parts.push(paint(at(new THREE.SphereGeometry(0.105, 6, 4), point.x, point.y - 0.05, point.z), color));
+        }
+      }
+      const cable = new THREE.CatmullRomCurve3(lights, true);
+      parts.push(paint(new THREE.TubeGeometry(cable, 48, 0.033, 4, true), "#ffb32b"));
     }
-    const tree = new THREE.Mesh(merged(parts), flatToonMat);
+    const tree = new THREE.Mesh(merged(parts), smoothToonMat);
     tree.castShadow = tree.receiveShadow = true;
     freezeStatic(tree);
     center.add(tree);
@@ -1085,25 +1147,17 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
       freezeStatic(orn);
       center.add(orn);
       // Star
-      const shape = new THREE.Shape();
-      for (let i = 0; i < 10; i++) {
-        const a = (i / 10) * Math.PI * 2 + Math.PI / 2;
-        const r = i % 2 ? 0.45 : 1.0;
-        if (i === 0) shape.moveTo(Math.cos(a) * r, Math.sin(a) * r);
-        else shape.lineTo(Math.cos(a) * r, Math.sin(a) * r);
-      }
-      const starGeo = new THREE.ExtrudeGeometry(shape, { depth: 0.3, bevelEnabled: true, bevelSize: 0.08, bevelThickness: 0.08, bevelSegments: 1 });
-      starGeo.center();
-      const star = new THREE.Mesh(starGeo, new THREE.MeshStandardMaterial({ color: "#ffe066", emissive: "#ffbe26", emissiveIntensity: 2.5, roughness: 0.25, metalness: 0.35 }));
-      star.position.y = 11.5;
-      star.name = "treeStar"; // spun by an animator below
-      center.add(star);
+      const starGeo = star(1, 0.3);
+      const topper = new THREE.Mesh(starGeo, new THREE.MeshStandardMaterial({ color: "#ffe066", emissive: "#ffbe26", emissiveIntensity: 2.5, roughness: 0.25, metalness: 0.35 }));
+      topper.position.y = 11.5;
+      topper.name = "treeStar"; // spun by an animator below
+      center.add(topper);
       const starGlow = glowSprite("#ffe082", 6.2, 0.72);
       starGlow.position.y = 11.5;
       starGlow.name = "treeStarGlow";
       center.add(starGlow);
       animators.push((t) => {
-        star.rotation.y = t * 0.8;
+        topper.rotation.y = t * 0.8;
         starGlow.material.opacity = 0.58 + Math.sin(t * 2.2) * 0.14;
       });
       // Presents under the tree (merged into 1 draw call)
@@ -1130,7 +1184,7 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
       parts.push(paint(at(new THREE.IcosahedronGeometry(1.8 + rand() * 0.7, 1), Math.cos(a) * 2.2, 6 + rand() * 1.5, Math.sin(a) * 2.2), pick(theme.foliage)));
     }
     parts.push(paint(at(new THREE.IcosahedronGeometry(2.6, 1), 0, 8.2, 0), pick(theme.foliage)));
-    const tree = new THREE.Mesh(merged(parts), flatToonMat);
+    const tree = new THREE.Mesh(merged(parts), smoothToonMat);
     tree.castShadow = tree.receiveShadow = true;
     freezeStatic(tree);
     center.add(tree);
@@ -1193,15 +1247,15 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
   freezeStatic(center);
 
   // --- Houses (merged across all 4 cottages into 1 body + 1 windows + 1 bulbs + 1 smoke) ---
-  const walls = isXmas ? ["#f2d0a4", "#ffd6e0", "#cde7f0", "#e8f0c9"] : ["#fde2c4", "#ffd6e0", "#cde7f0", "#e8f0c9"];
-  const roofs = isXmas ? ["#c0392b", "#2e8b57", "#8e5cd9", "#c0392b"] : ["#e07a5f", "#81b29a", "#8e5cd9", "#3d5a80"];
+  const walls = ["#ffe3a6", "#ffaea3", "#ffd28a", "#9de0e0"];
+  const roofs = isSpooky ? ["#8044b6", "#ce4819", "#4d368d", "#a13a62"] : ["#e3373d", "#1f967a", "#2178b9", "#df3748"];
   const windowMat = new THREE.MeshStandardMaterial({
     color: "#fff2bd",
     emissive: "#ffb940",
     emissiveIntensity: 2.1,
     roughness: 0.25,
   });
-  const houseAngles = [0.45, 1.95, 3.55, 5.05];
+
   const houseBodyParts: THREE.BufferGeometry[] = [];
   const houseWindowParts: THREE.BufferGeometry[] = [];
   const allBulbPos: number[] = [];
@@ -1214,18 +1268,19 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
     const y = groundHeight(x, z) - 0.05;
     const ry = -a - Math.PI / 2; // front door faces the village centre
     const cosR = Math.cos(ry), sinR = Math.sin(ry);
-    houseBodyParts.push(at(houseParts(theme, walls[i]!, roofs[i]!, isXmas), x, y, z, ry));
-    houseWindowParts.push(at(windowGeometry(), x, y, z, ry));
+    const scale = i === 2 ? 1.4 : 1.2;
+    houseBodyParts.push(at(houseParts(theme, walls[i]!, roofs[i]!, i === 2), x, y, z, ry, 0, 0, scale));
+    houseWindowParts.push(at(windowGeometry(), x, y, z, ry, 0, 0, scale));
     // Track world-space chimney opening for cozy rising smoke puffs
-    const cx = 1.1, cy = 5.45, cz = -0.6;
+    const cx = 1.1 * scale, cy = 5.45 * scale, cz = -0.6 * scale;
     chimneyTops.push([x + cx * cosR + cz * sinR, y + cy, z - cx * sinR + cz * cosR]);
     if (isXmas) {
       for (let k = 0; k <= 14; k++) {
         const u = k / 14;
         for (const [x0, z0, x1, z1] of [[-2.05, 1.85, 2.05, 1.85], [-2.05, -1.85, 2.05, -1.85]] as const) {
-          const lx = x0 + (x1 - x0) * u;
-          const ly = 3.02 - Math.sin(u * Math.PI * 7) ** 2 * 0.12;
-          const lz = z0 + (z1 - z0) * u;
+          const lx = (x0 + (x1 - x0) * u) * scale;
+          const ly = (2.83 - Math.sin(u * Math.PI * 7) ** 2 * 0.12) * scale;
+          const lz = (z0 + (z1 - z0) * u) * scale;
           // Rotate local (lx, lz) by Y angle ry and translate to world (x, y, z)
           allBulbPos.push(x + lx * cosR + lz * sinR, y + ly, z - lx * sinR + lz * cosR);
           _col.set(theme.accents[k % theme.accents.length]!);
@@ -1233,8 +1288,46 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
         }
       }
     }
-    colliders.push({ x, z, r: 3, y, h: 5.5 });
+    colliders.push({ x, z, r: 2.63 * scale, y, h: 5.5 * scale });
   });
+
+  // The mill is oriented toward the square. Keep moving pieces separate from the
+  // static architecture so the renderer only updates two small transforms.
+  const millY = groundHeight(millX, millZ);
+  const millYaw = Math.atan2(-millX, -millZ);
+  const model = mill(theme);
+  houseBodyParts.push(at(model.body, millX, millY, millZ, millYaw));
+  colliders.push({ x: millX, z: millZ, r: 2.9, y: millY, h: 12 });
+  const sails = new THREE.Mesh(model.sails, smoothToonMat);
+  sails.name = "Paintbox windmill sails";
+  sails.position.set(millX + 2.96 * Math.sin(millYaw), millY + 7.14, millZ + 2.96 * Math.cos(millYaw));
+  sails.rotation.y = millYaw;
+  sails.castShadow = sails.receiveShadow = true;
+  scene.add(sails);
+
+  const glider = new THREE.Mesh(plane(), smoothToonMat);
+  glider.name = "Paper glider";
+  glider.castShadow = true;
+  scene.add(glider);
+  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const fly = (t: number) => {
+    sails.rotation.z = 0.38 - t * 0.43 - 0.16 * Math.sin(t * 0.7);
+    // Bank into the turn and follow the derivative of the gliding path.
+    const a = t * 0.32 - 2.4;
+    const height = 6.4 + 1.55 * Math.sin(3 * a);
+    glider.position.set(Math.cos(a) * 10, height, Math.sin(a) * 10);
+    glider.rotation.set(-Math.atan(0.465 * Math.cos(3 * a)), -a, -0.34 + 0.15 * Math.cos(a * 2), "YXZ");
+  };
+  fly(0);
+  if (!reducedMotion) animators.push(fly);
+
+  // Twin pencil pots make a recognizable entrance to the square. The tins and
+  // their stars face the starting point, outside both the road and gift circle.
+  for (const side of [-1, 1]) {
+    const x = side * 8.6, z = 5.1;
+    houseBodyParts.push(at(coloredPencils(theme.accents[0]!), x, groundHeight(x, z), z, -side * 0.62));
+    colliders.push({ x, z, r: 0.68, y: groundHeight(x, z), h: 2.7 });
+  }
 
   const housesMesh = new THREE.Mesh(merged(houseBodyParts), worldClayMat);
   housesMesh.castShadow = housesMesh.receiveShadow = true;
@@ -1339,7 +1432,7 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
 
   // --- Scattered trees (inner shadow-casters + outer low-cost ring) --------
   const innerTreeParts = theme.pines ? pineParts(theme) : roundTreeParts(false);
-  const outerTreeParts = theme.pines ? innerTreeParts : roundTreeParts(true);
+  const outerTreeParts = theme.pines ? pineParts(theme, true) : roundTreeParts(true);
   const innerPlacements: Array<{ x: number; z: number; s: number; ry: number; color: string }> = [];
   const outerPlacements: Array<{ x: number; z: number; s: number; ry: number; color: string }> = [];
   const pondBlockedR2 = (POND.r + 2) * (POND.r + 2);
@@ -1348,6 +1441,10 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
     if (pdx * pdx + pdz * pdz < pondBlockedR2) return true;
     const rr = Math.hypot(x, z);
     if (Math.abs(rr - RING_RADIUS) < 3) return true;
+    for (const trail of trails) {
+      const along = trail.dx * x + trail.dz * z;
+      if (along > 0 && along < trail.end && Math.abs(trail.dz * x - trail.dx * z) < 2.4) return true;
+    }
     for (let i = 0; i < colliders.length; i++) {
       const c = colliders[i]!;
       const dx = c.x - x, dz = c.z - z;
@@ -1381,8 +1478,9 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
     addOccluder: boolean,
   ) => {
     if (list.length === 0) return;
-    const fixedInst = new THREE.InstancedMesh(parts.fixed, flatToonMat, list.length);
-    const foliageInst = new THREE.InstancedMesh(parts.foliage, shadows ? swayFoliageMat : flatToonMat, list.length);
+    const treeMat = theme.pines ? smoothToonMat : flatToonMat;
+    const fixedInst = new THREE.InstancedMesh(parts.fixed, treeMat, list.length);
+    const foliageInst = new THREE.InstancedMesh(parts.foliage, shadows ? swayFoliageMat : treeMat, list.length);
     for (let k = 0; k < list.length; k++) {
       const p = list[k]!;
       _v3.set(p.x, groundHeight(p.x, p.z) - 0.1, p.z);
@@ -1426,7 +1524,10 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
   const poleBaseParts: THREE.BufferGeometry[] = [
     paint(at(new THREE.CylinderGeometry(0.09, 0.13, 3.2, 8), 0, 1.6, 0), "#24323f"),
     paint(at(new THREE.CylinderGeometry(0.25, 0.3, 0.2, 8), 0, 0.1, 0), "#24323f"),
-    paint(at(new THREE.ConeGeometry(0.38, 0.35, 8), 0, 3.75, 0), "#24323f"),
+    paint(at(new THREE.ConeGeometry(0.43, 0.35, 8), 0, 3.75, 0), "#24323f"),
+    paint(at(new THREE.SphereGeometry(0.105, 7, 5), 0, 3.96, 0), "#ffb428"),
+    paint(at(new THREE.CylinderGeometry(0.32, 0.17, 0.16, 8), 0, 3.13, 0), "#ffb428"),
+    paint(at(new THREE.CylinderGeometry(0.16, 0.16, 0.12, 8), 0, 0.44, 0), "#ffb428"),
   ];
   if (isXmas) {
     poleBaseParts.push(
@@ -1455,13 +1556,26 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
     polygonOffsetFactor: -1,
   });
 
+  // Connect alternating streetlights with flags. Five spans share one mesh.
+  const flags: THREE.BufferGeometry[] = [];
+  const lampRadius = RING_RADIUS + 2.6;
+  const halfAngle = Math.PI / lampCount;
+  const span = 2 * lampRadius * Math.sin(halfAngle);
+  for (let i = 0; i < lampCount; i += 2) {
+    const a = (2 * i + 1) * halfAngle + 0.31;
+    const radius = lampRadius * Math.cos(halfAngle);
+    flags.push(at(bunting(span, theme.accents[0]!), Math.cos(a) * radius, 3.98, Math.sin(a) * radius, -a - Math.PI / 2));
+  }
+  const flagMesh = new THREE.Mesh(merged(flags), smoothToonMat);
+  freezeStatic(flagMesh);
+  scene.add(flagMesh);
   const polesInst = new THREE.InstancedMesh(poleUnitGeo, flatToonMat, lampCount);
   const lampsInst = new THREE.InstancedMesh(lampUnitGeo, lampMat, lampCount);
   const lampPoolsInst = new THREE.InstancedMesh(lampPoolGeo, lampPoolMat, lampCount);
   const lampGlowPositions: Array<[number, number, number]> = [];
   for (let i = 0; i < lampCount; i++) {
     const a = (i / lampCount) * Math.PI * 2 + 0.31;
-    const r = RING_RADIUS + 2.6;
+    const r = lampRadius;
     const x = Math.cos(a) * r, z = Math.sin(a) * r;
     const y = groundHeight(x, z);
     const ry = -a + Math.PI / 2;
@@ -1545,6 +1659,9 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
         paint(at(new THREE.CylinderGeometry(0.08, 0.11, 2.2, 6), 0, 1.1, 0, 0, 0, 0.04), woodDark),
         paint(at(new THREE.BoxGeometry(1.15, 0.34, 0.09), 0.22, 1.78, 0.06, 0.12, 0, 0.05), "#d9a96e"),
         paint(at(new THREE.BoxGeometry(0.98, 0.3, 0.09), -0.18, 1.36, -0.06, -0.35, 0, -0.06), "#c9945a"),
+        paint(at(star(0.14, 0.05), -0.1, 1.77, 0.16), "#ffe252"),
+        box("#ae372e", 0.47, 0.055, 0.04, 0.36, 1.8, 0.101),
+        paint(at(new THREE.ConeGeometry(0.11, 0.16, 3), 0.63, 1.8, 0.11, 0, 0, -Math.PI / 2), "#ae372e"),
       ];
       if (theme.snowCaps) {
         sp.push(paint(at(new THREE.BoxGeometry(1.1, 0.08, 0.12), 0.22, 1.97, 0.06, 0.12, 0, 0.05), "#ffffff"));
@@ -1552,7 +1669,7 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
       return merged(sp);
     };
     const signCoords: ReadonlyArray<[number, number, number]> = [
-      [3.8, RING_RADIUS - 3.6, 0.45],
+      [8.4, RING_RADIUS - 6.3, -1.77],
       [POND.x + POND.r + 2.1, POND.z - 2.4, -0.9],
     ];
     const signParts: THREE.BufferGeometry[] = [];
@@ -1671,16 +1788,16 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
   // --- GPU-animated falling particles (zero CPU per-frame loop/upload) -----
   const showParticles = theme.particles !== "none" && theme.particleColors.length > 0;
   const count = !showParticles ? 16 : theme.particles === "fireflies" ? 160 : 1600;
-  const box = { w: 70, h: 26 };
+  const particleBox = { w: 70, h: 26 };
   const pPos = new Float32Array(count * 3);
   const pSpeed = new Float32Array(count);
   const pPhase = new Float32Array(count);
   const pCol = new Float32Array(count * 3);
   for (let i = 0; i < count; i++) {
     const k = i * 3;
-    pPos[k] = (rand() - 0.5) * box.w;
-    pPos[k + 1] = rand() * box.h;
-    pPos[k + 2] = (rand() - 0.5) * box.w;
+    pPos[k] = (rand() - 0.5) * particleBox.w;
+    pPos[k + 1] = rand() * particleBox.h;
+    pPos[k + 2] = (rand() - 0.5) * particleBox.w;
     pSpeed[i] = 0.6 + rand() * 1.0;
     pPhase[i] = i;
     _col.set(pick(theme.particleColors.length ? theme.particleColors : ["#ffffff"]));
@@ -1703,7 +1820,7 @@ export function buildWorld(scene: THREE.Scene, theme: Theme): WorldHandle {
     uniforms: {
       uTime: uTimeUniform,
       uFocus: uFocusUniform,
-      uBoxSize: { value: new THREE.Vector2(box.w, box.h) },
+      uBoxSize: { value: new THREE.Vector2(particleBox.w, particleBox.h) },
       uFall: { value: fall },
       uGlowy: { value: glowy ? 1.0 : 0.0 },
       uSize: { value: glowy ? 0.5 : theme.particles === "snow" ? 0.28 : 0.35 },

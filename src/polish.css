@@ -178,20 +178,6 @@ input:focus-visible.hint-input { outline: none; }
 .world-chip { max-width: none; }
 .world-chip b { flex: 0 1 auto; min-width: 0; white-space: nowrap; }
 
-/* ---------- Home card: fits a 13" laptop screen without scrolling ---------- */
-@media (min-width: 561px) and (max-height: 880px) {
-  .welcome-home { padding-top: 18px; padding-bottom: 20px; }
-  .welcome-home .snowglobe-sm { width: 64px; height: 64px; margin: -2px auto 0; }
-  .welcome-home h2 { margin-top: 2px; }
-  .welcome-home .tagline { margin-bottom: 12px; }
-  .welcome-home .continue-bar { margin-bottom: 12px; padding-block: 8px; }
-  .welcome-home .mode-tabs { margin-bottom: 12px; }
-  .welcome-home .village-form { gap: 12px; }
-  .welcome-home .theme-card { min-height: 64px; }
-  .welcome-home .theme-swatch { height: 34px; }
-  .welcome-home .big-btn.kid-primary { min-height: 60px; padding-block: 12px; }
-}
-
 /* ---------- Grown-up gate: no dead space under the answers ---------- */
 .gate-feedback:empty { display: none; }
 .gate-badge { font-size: 36px; }
@@ -228,7 +214,6 @@ input:focus-visible.hint-input { outline: none; }
 
 /* ---------- Icons inside text buttons ---------- */
 .btn-icon { flex: none; width: 1.1em; height: 1.1em; }
-#continue-btn { display: inline-flex; align-items: center; gap: 6px; padding-inline: 18px 22px; }
 .nowrap { white-space: nowrap; }
 
 /* ---------- Scarf colours: always one even row ---------- */
@@ -251,17 +236,4 @@ input:focus-visible.hint-input { outline: none; }
 
 @media (prefers-reduced-motion: reduce) {
   .form-error:not([hidden]) { animation: none; }
-}
-
-/* ---------- Home card: tabs stay put when switching New Village ⇄ Join ----------
-   Centring the card made it jump whenever the form below the tabs changed height.
-   Anchor it from the top instead, offset so the tall New Village form still sits
-   centred on large screens; the short Join form just ends higher. */
-.welcome[data-mode="home"] .welcome-home {
-  margin-top: max(0px, calc((100dvh - 860px) / 2));
-  margin-bottom: auto;
-}
-.welcome-home .village-form:not([hidden]) { animation: sv-reveal var(--dur) var(--ease-out); }
-@media (prefers-reduced-motion: reduce) {
-  .welcome-home .village-form:not([hidden]) { animation: none; }
 }

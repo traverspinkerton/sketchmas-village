@@ -23,18 +23,18 @@ export const FESTIVE_NAMES = [
 ];
 
 const GREETINGS = [
-  "Merry Christmas! Thanks for drawing me!",
-  "Brrr! I love the snow!",
-  "Hello friend! Want to build a snowman?",
-  "Ho ho ho! Look how puffy I am!",
+  "One minute I was on paper, now I’m here!",
+  "Can you draw me a friend?",
+  "Hello! Let’s explore the village!",
+  "Look how puffy I am!",
   "I'm so happy to be here!",
 ];
 
 const KEYWORDS: Array<[RegExp, Behavior]> = [
-  [/bird|robin|owl|angel|star|snowflake|butterfly|bee|plane|jet|rocket|dragon|fairy|bat|ghost|balloon|cloud|ufo|helicopter|kite|moon|sun|fly|wing|cardinal|dove|parrot/i, "flyer"],
-  [/bunny|rabbit|frog|kangaroo|grasshopper|cricket|bouncy|ball|elf|jelly/i, "hopper"],
-  [/car|truck|train|bus|sleigh|sled|bike|bicycle|tractor|boat|ship|vehicle|scooter|race|taxi/i, "vehicle"],
-  [/tree|house|home|castle|present|gift|flower|candy ?cane|ornament|stocking|wreath|bell|candle|cake|cookie|building|tower|plant|mountain|rainbow|heart|snow ?globe|gingerbread house/i, "still"],
+  [/\b(?:bird|robin|owl|angel|star|snowflake|butterfly|bee|plane|jet|rocket|dragon|fairy|bat|ghost|balloon|cloud|ufo|helicopter|kite|moon|sun|fly|wing|cardinal|dove|parrot|airplane|spaceship)s?\b/i, "flyer"],
+  [/\b(?:bunny|rabbit|frog|kangaroo|grasshopper|cricket|bouncy|ball|elf|jelly|present|gift|cake|cookie|cupcake|pumpkin)s?\b/i, "hopper"],
+  [/\b(?:car|truck|train|bus|sleigh|sled|bike|bicycle|tractor|boat|ship|vehicle|scooter|race|taxi|racecar|motorcycle|sailboat)s?\b/i, "vehicle"],
+  [/\b(?:tree|house|home|castle|flower|candy ?cane|ornament|stocking|wreath|bell|candle|building|tower|plant|mountain|rainbow|heart|snow ?globe|gingerbread house)s?\b/i, "still"],
 ];
 
 export function guessBehavior(text: string): Behavior {
@@ -124,6 +124,7 @@ export async function identifyDrawing(
   jpeg: Uint8Array,
   opts: { hint: string; holiday: string; artist: string },
 ): Promise<Identity> {
+  if (!ai?.run) return fallback(opts.hint, opts.artist);
   const hintLine = opts.hint ? `The young artist says this is: "${clean(opts.hint, 60)}". Trust them.` : "";
   const artistLine = opts.artist ? `The artist's name is ${opts.artist}.` : "";
   const prompt = `You are the friendly spirit of a cozy ${opts.holiday} village made of children's drawings.
