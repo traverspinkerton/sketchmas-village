@@ -27,7 +27,9 @@ cd android
 ./gradlew assembleRelease           # talks to production, signed with the debug key
 ```
 
-The APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
+For a Play upload, set `SV_UPLOAD_KEYSTORE` to the absolute keystore path, and supply `SV_UPLOAD_STORE_PASSWORD`, `SV_UPLOAD_ALIAS` and `SV_UPLOAD_KEY_PASSWORD` in the build environment. Run `./gradlew bundleRelease`. Without a keystore the APK and bundle use the local debug key and are suitable only for testing. Keep credentials outside Git.
+
+The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
 
 The shared assets are **not copied**. `app/build.gradle.kts` adds `../shared/materials/android` and
 `../shared/assets` as asset source dirs, so after re-exporting them (see `../shared/README.md`), rebuild the app to pick
@@ -58,14 +60,15 @@ Deep links work for `https://<prod host>/w/<code>` and `sketchvillage://w/<code>
 
 ## Using the app
 
-- **Home screen.** It has a slowly orbiting 3D village behind a card. You can continue to recent villages, create a
+- **Home screen.** The illustrated title has Continue, New Village and Join Village. You can create a
   village (name, theme and optional password), or join one by its code or invite link.
 - **Village screen.**
-  - The HUD is laid out like the mobile web app: the brand row, then pills for character, friends (♥), invite and
-    settings.
+  - Open **Trail** to walk to five stops. Jump and wave at the marked stars to unlock a companion and timed runs. Progress stays on this device per village. Meet nearby players from the same map.
+  - Open **☰** for music, effects, postcards, invites and settings. Postcards capture the rendered world without the HUD. Other players and drawings may be visible. A grown-up check precedes export.
   - Drag anywhere to steer (the joystick appears under your thumb), or tap the ground to walk there.
-  - Tap a creature to meet it. Wave and Jump are in the dock.
-- **Drawing.** The **Draw** button opens the camera (CameraX) or the multi-photo picker, with an optional
+  - Tap a walking or hopping drawing to invite it along for 15 seconds. Wave and Jump are in the dock.
+- **Drawing.** Choose **Draw!** for the touch sketchpad with adjustable pen size, fill, eraser, undo and redo. Customize the movement, eyes and name before sending the finished cutout and rig to the village. Sketches bypass the photo AI pipeline.
+- **Paper drawings.** Tap **Photo** for the camera (CameraX) or the multi-photo picker, with an optional
   **"Who drew it?"** field.
   - There are no review, eraser, polish or split steps. After taking or picking photo(s), the app calls
     `/api/worlds/<code>/look` and `/lift` (running up to 3 lifts at once), keys the lifted drawing, builds a soft
@@ -76,7 +79,7 @@ Deep links work for `https://<prod host>/w/<code>` and `sketchvillage://w/<code>
     eyes and a talking mouth. Creations without a `rig` keep using the legacy cartoon path.
   - HTTP 429 stops with *"The magic is resting, come back tomorrow"*; if the AI models are unavailable for other
     reasons, the queue falls back to a local cutout.
-- **Live updates.** A WebSocket (`/api/worlds/<code>/live`) shows other players as walking characters. New
+- **Live updates.** A WebSocket (`/api/worlds/<code>/ws`) shows other players as walking characters. New
   drawings, removals, renames, theme changes and password changes arrive live. It reconnects with backoff from 500ms
   to 10s.
 - **Grown-up gate.** Settings, removing drawings and unlocking ask a quick multiplication question first, as on the
@@ -113,6 +116,7 @@ app/src/main/java/app/sketchvillage/android/
 
 `./gradlew test` runs JVM tests against the real exported assets:
 
+- **AdventureTest** covers the five guided routes in all six themes, ink at a page edge and best-time persistence.
 - **GlbTest:** the GLB format, clay defaults, instance expansion, loading every exported asset, the character rig and
   the scarf.
 - **GameMathTest:** terrain height against values computed from the web code, the ground raycast, the scarf colour,
@@ -124,11 +128,10 @@ app/src/main/java/app/sketchvillage/android/
 
 ## Known limitations
 
-- No audio (greeting chimes, music).
-- No share-card image export.
+- Native postcards use the system share sheet. Public drawing cards and share landing pages are web features.
 - Per-village colour overrides in `ThemeSettings` (sky and ground colours) are not applied. The world is baked
   per theme preset in `shared/assets`, so only the preset is honoured.
 - Tap picking uses a bounding sphere per creature, not a mesh raycast.
 - Camera occlusion is approximate, so the camera can occasionally clip into a tree canopy.
 - Greeting bubbles near the screen edge can be clipped.
-- The release build is signed with the debug key and not minified.
+- Release minification is off.

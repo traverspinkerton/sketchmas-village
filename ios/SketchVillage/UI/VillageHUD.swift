@@ -69,8 +69,8 @@ struct VillageHUD: View {
                 switch p {
                 case .character: CharacterSheet()
                 case .friends: FriendsSheet(onVisit: { panel = nil })
-                case .invite: InviteSheet()
-                case .settings: SettingsSheet()
+                case .invite: GrownUpSheet(reason: "invite a friend") { InviteSheet() }
+                case .settings: GrownUpSheet(reason: "open village settings") { SettingsSheet() }
                 case .debug: DebugMenu()
                 case .sketch: SketchPad(model: model)
                 case .trail:
@@ -406,8 +406,13 @@ struct FriendsSheet: View {
             }
             .navigationTitle("Friends (\(model.creations.count))")
             .navigationBarTitleDisplayMode(.inline)
-            .confirmationDialog("Grown-ups: remove \(confirm?.name ?? "") from the village?", isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }), titleVisibility: .visible) {
-                Button("Remove", role: .destructive) { if let c = confirm { Task { await model.delete(c) } } }
+            .sheet(item: $confirm) { drawing in
+                ScrollView {
+                    GrownUpCheck(reason: "remove \(drawing.name) from the village", cancel: { confirm = nil }) {
+                        confirm = nil
+                        Task { await model.delete(drawing) }
+                    }
+                }
             }
         }
         .presentationDetents([.medium, .large])
@@ -430,7 +435,7 @@ struct InviteSheet: View {
                 .buttonStyle(.borderedProminent).tint(SV.pine)
         }
         .padding(24)
-        .presentationDetents([.medium])
+        .presentationDetents([.large])
     }
 
     private func qr(_ s: String) -> UIImage? {

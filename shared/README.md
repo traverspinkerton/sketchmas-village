@@ -15,7 +15,8 @@ shared/
 Everything here is generated. Don't edit it by hand:
 
 - **Materials:** `./scripts/build-filament.sh` (or `… ios` / `… android`) after changing `filament/materials/*.mat`.
-- **Assets:** with `pnpm dev` running, open `http://localhost:1337/?exportAssets`. The page goes through every theme (one reload each) and writes `shared/assets/` through a dev-only Vite endpoint (`vite.config.ts`). The code is in `src/filament/export-assets.ts`, which uses `Bridge.collectExport()` in `src/filament/bridge.ts`. Re-export after changing `world.ts`, `characters.ts`, a theme, or how the bridge maps materials.
+- **Native audio** ships in `assets/audio/`. Run `node scripts/mobile-score.mjs` on macOS to regenerate the three loops and short cues from the score in `src/audio.ts`.
+- **Assets** can be regenerated with `pnpm exec playwright install chromium` followed by `node scripts/export-mobile.mjs` from the repository root. For manual export, with `pnpm dev` running, open `http://localhost:1337/?exportAssets`. The page goes through every theme (one reload each) and writes `shared/assets/` through a dev-only Vite endpoint (`vite.config.ts`). The code is in `src/filament/export-assets.ts`, which uses `Bridge.collectExport()` in `src/filament/bridge.ts`. Re-export after changing `world.ts`, `characters.ts`, a theme, or how the bridge maps materials.
 
 The `.glb` files contain exactly what the web bridge uploads to Filament: the same vertex streams, the same `sv_*` material for each object and the same parameter values. A native app that follows this spec draws the same pixels as the web app, without porting `world.ts`.
 
@@ -29,6 +30,8 @@ These are standard glTF 2.0 binary files, so any glTF parser can read the contai
   - `sky`: move it to the player's position each frame (`world.ts` does `sky.position.copy(focus)`).
   - `treeStar` (Christmas only): rotation.y = t × 0.8.
   - `treeStarGlow`: its tint alpha = 0.58 + sin(t × 2.2) × 0.14.
+- `Paintbox windmill sails` and `Paper glider` are animated independently of the baked village.
+- Articulated character joints include `head`, `eyes`, `scarfEnd` and, for some animals, `tail`.
 - Character files: `root` → `body` → `bodyMesh`, `armL`, `armR`, plus `footL` and `footR` under `root`. Animate these as `waddle()` in `src/characters.ts` does.
 
 ### Primitives

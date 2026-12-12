@@ -28,17 +28,19 @@ struct PostcardButton: View {
         let token = UUID()
         captureID = token
         renderer.capturePostcard { data, w, h in
-            guard captureID == token else { return }
-            captureID = nil
-            guard let data, let provider = CGDataProvider(data: data as CFData),
-                  let pixels = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32,
-                     bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
-                     bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
-                     provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
-            else { model.flash("Couldn't take a picture. Try again."); return }
-            guard model.screen == .village && !model.sheetOpen && !model.drawSheetOpen else { return }
-            model.sheetOpen = true
-            picture = Picture(image: UIImage(cgImage: pixels))
+            Task { @MainActor in
+                guard captureID == token else { return }
+                captureID = nil
+                guard let data, let provider = CGDataProvider(data: data as CFData),
+                      let pixels = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32,
+                         bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
+                         bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+                         provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+                else { model.flash("Couldn't take a picture. Try again."); return }
+                guard model.screen == .village && !model.sheetOpen && !model.drawSheetOpen else { return }
+                model.sheetOpen = true
+                picture = Picture(image: UIImage(cgImage: pixels))
+            }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
             if captureID == token { captureID = nil; model.flash("Try again when the village is ready.") }
@@ -52,10 +54,6 @@ private struct PostcardPreview: View {
     @State private var frame = 1
     @State private var sharing = false
     @State private var check = false
-    @State private var left = Int.random(in: 3...9)
-    @State private var right = Int.random(in: 3...9)
-    @State private var answer = ""
-    @State private var wrong = false
     private var border: UIColor {
         frame == 1 ? UIColor(red: 1, green: 0.98, blue: 0.95, alpha: 1) : UIColor(SV.pine)
     }
@@ -73,19 +71,13 @@ private struct PostcardPreview: View {
                     }.pickerStyle(.segmented)
                     Text("Other visitors and drawings may appear in your picture.").font(.footnote)
                     if check {
-                        Text("Grown-ups, what is \(left) × \(right)?")
-                        TextField("Answer", text: $answer).keyboardType(.numberPad).textFieldStyle(.roundedBorder)
-                        if wrong { Text("Try again").foregroundStyle(.red) }
-                        Button("Cancel") { check = false; answer = ""; wrong = false }
+                        GrownUpCheck(reason: "export this postcard", cancel: { check = false }) {
+                            check = false
+                            sharing = true
+                        }
+                    } else {
+                        Button("Save or share") { check = true }.buttonStyle(.borderedProminent).tint(SV.pine)
                     }
-                    Button(check ? "Continue" : "Save or share") {
-                        guard check else { check = true; return }
-                        guard Int(answer) == left * right else { wrong = true; return }
-                        answer = ""
-                        check = false
-                        wrong = false
-                        sharing = true
-                    }.buttonStyle(.borderedProminent).tint(SV.pine)
                 }.padding()
             }
             .navigationTitle("Your postcard")

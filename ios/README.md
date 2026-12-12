@@ -1,6 +1,6 @@
 # Sketch Village for iOS
 
-A native iOS app for Sketch Village, written in SwiftUI with Google Filament v1.81.1 on Metal. Kids draw on paper and photograph the drawing. The drawing is spotted, lifted off the paper, and steps out of its paper in the shared village as a soft puppet with moving parts (eyes, mouth, head, arms, legs, wings, tails, floppy bits). Older creations without a rig continue to render through the classic puffy plush path. The player walks around it as a penguin, bunny, bear, fox, cat or frog.
+A native iOS app for Sketch Village, written in SwiftUI with Google Filament v1.81.1 on Metal. Kids can draw with a finger or photograph a drawing on paper. The drawing is spotted, lifted off the paper, and steps out of its paper in the shared village as a soft puppet with moving parts (eyes, mouth, head, arms, legs, wings, tails, floppy bits). Older creations without a rig continue to render through the classic puffy plush path. The player walks around it as a penguin, bunny, bear, fox, cat or frog.
 
 The app talks to the same Worker API as the web app and draws the same scene with the same compiled materials. Those materials and the exported village and characters come from `../shared/`.
 
@@ -54,7 +54,7 @@ To build for a real device, open the project in Xcode, choose a signing team and
 | Release | the production Worker URL |
 
 The value comes from `SV_API_BASE_URL` in `project.yml` and is written into Info.plist. You can override it at runtime from the Debug menu:
-- Long-press the snow-globe icon on the home screen, or
+- Long-press the Sketch Village logo on the home screen, or
 - Open Settings, then "Debug menu…".
 
 ### Launch arguments for automation
@@ -172,10 +172,14 @@ Material mapping for the native runtime objects (`Cartoon.swift`):
   - Village card and buttons for character, friends, invite QR and settings.
   - Find Friend pill with a direction arrow, plus a floating magic-progress pill when jobs are running in the background.
   - Native speech bubbles while creations are talking, positioned by projecting 3D points.
-  - Floating joystick, Draw!, Wave! and Jump.
+  - Floating joystick, Draw!, Photo, Wave and Jump. Tap a walking or hopping drawing to invite it on a 15-second walk.
+  - Star Trail guides players to five stops, unlocks a star buddy and tracks timed replays. Progress is local to this device and village. Use the map to invite visitors to meet or walk to them.
+  - The camera icon captures a private postcard from the Metal scene without the HUD. Other visitors and drawings can appear. Export goes through a grown-up check and the system share sheet.
+  - Music and sound effects have separate switches in Settings.
   - Toasts, the "Meet …" celebration and the welcome card.
 - Sheets:
-  - Draw: two-step flow matching `index.html #capture` / `src/capture.ts` — camera or multi-photo picker (up to 60 photos) with optional "Who drew it?", followed by the magic progress view (tilted paper card, spotlight box, sweep shimmer, rotating lift lines, multi-photo thumbnail strip, "Keep playing while I work"). Auto-dismisses when a drawing steps out of its paper in the village.
+  - **Draw!** opens a finger sketchpad with adjustable brush size, fill, eraser and undo/redo. Customize a friend's movement, eyes and name. Sketches send a local cutout and rig directly to the village.
+  - **Photo** opens a two-step flow matching `index.html #capture` / `src/capture.ts` — camera or multi-photo picker (up to 60 photos) with optional "Who drew it?", followed by the magic progress view (tilted paper card, spotlight box, sweep shimmer, rotating lift lines, multi-photo thumbnail strip, "Keep playing while I work"). Auto-dismisses when a drawing steps out of its paper in the village.
   - Character and scarf picker.
   - Friends list with "Go see!" and swipe-to-remove.
   - Invite: QR code and share link.
@@ -213,8 +217,7 @@ The simulator cannot inject touches from the command line, and it has no camera.
 ### Not done
 
 - The share card and the share landing page.
-- Audio and music.
-- Grown-up gate puzzles. Grown-up actions are simply placed in Settings or behind swipe actions.
+- Browser-style camera posing and zoom inside the postcard preview. Frame the scene before tapping the camera.
 - Village theme overrides (sky, ground, accent and particle colours from village settings). The exported world `.glb` is per preset, so overrides cannot be applied natively.
 
 ### Screenshots

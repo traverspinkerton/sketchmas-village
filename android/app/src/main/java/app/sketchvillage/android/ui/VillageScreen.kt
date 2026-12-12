@@ -32,7 +32,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.shape.CircleShape
@@ -583,7 +584,7 @@ private fun DebugPanel(deps: AppDeps, scene: VillageScene) {
 @Composable
 private fun WelcomeOverlay(deps: AppDeps, session: VillageSession, scene: VillageScene?, onPlay: () -> Unit, onHome: () -> Unit) {
     val theme = scene?.theme
-    val compact = LocalConfiguration.current.screenHeightDp < 500
+    val compact = LocalWindowInfo.current.containerSize.height < with(LocalDensity.current) { 500.dp.roundToPx() }
     var current by remember { mutableStateOf(deps.prefs.character) }
     Box(Modifier.fillMaxSize().background(WelcomeScrim).clickable(remember { MutableInteractionSource() }, null) {}, contentAlignment = Alignment.Center) {
         Column(
