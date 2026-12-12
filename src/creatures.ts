@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { CSS2DObject } from "three/examples/jsm/renderers/CSS2DRenderer.js";
+import { WalkRoute, type Waypoint } from "./walk-route.ts";
 import { Actor } from "./actor.ts";
 import { imageUrl, type Creation } from "./shared.ts";
 import { cutoutTexture, inflate } from "./inflate.ts";
@@ -204,6 +205,8 @@ export class Creatures {
   private _meshesDirty = true;
   private tier: CreatureQualityTier;
   private coarse: boolean;
+  private navigator?: WalkRoute;
+  private companion?: { friend: Creature; time: number; nextPlan: number; route: Waypoint[] };
 
   constructor(
     private scene: THREE.Scene,
@@ -384,6 +387,7 @@ export class Creatures {
       this._meshesDirty = true;
     }
     this.list.delete(id);
+    if (this.companion?.friend === c) this.companion = undefined;
   }
 
   meshes(): THREE.Object3D[] {
@@ -400,6 +404,48 @@ export class Creatures {
   /** Where everyone is standing, so newcomers don't land on a friend. */
   footprints(): Array<{ x: number; z: number; r: number }> {
     return [...this.list.values()].map((c) => ({ x: c.root.position.x, z: c.root.position.z, r: c.data.size * 0.35 }));
+  }
+
+  /** Only a direct invitation on this device starts a walk. Remote greetings stay social. */
+  inviteAlong(id: string) {
+    const friend = this.list.get(id);
+    if (!friend || friend.arrival || !["walker", "hopper"].includes(friend.data.behavior)) return false;
+    if (this.companion) this.companion.friend.wait = 0.5;
+    this.companion = { friend, time: 15, nextPlan: 0, route: [] };
+    return true;
+  }
+
+  private follow(c: Creature, player: THREE.Vector3, dt: number) {
+    const trip = this.companion;
+    if (!trip || trip.friend !== c) return false;
+    trip.time -= dt;
+    if (trip.time <= 0) {
+      this.companion = undefined;
+      c.wait = 1;
+      c.greetT = 1;
+      return false;
+    }
+    const here = c.root.position;
+    const gap = Math.hypot(player.x - here.x, player.z - here.z);
+    if (gap < 1.6 + c.data.size * 0.38 || c.reactT > 0.4) {
+      c.wait = 0.2;
+      trip.nextPlan = 0;
+      return true;
+    }
+    trip.nextPlan -= dt;
+    if (trip.nextPlan <= 0) {
+      this.navigator ??= new WalkRoute([...this.colliders, POND]);
+      trip.route = this.navigator.find(here, player);
+      trip.nextPlan = 0.55;
+    }
+    while (trip.route.length && Math.hypot(trip.route[0]!.x - here.x, trip.route[0]!.z - here.z) < 0.36) trip.route.shift();
+    const next = trip.route[0];
+    if (next) {
+      c.target.set(next.x, 0, next.z);
+      c.wait = c.walked = 0;
+      c.lookAt = 0;
+    } else c.wait = 0.2;
+    return true;
   }
 
   react(id: string) {
@@ -628,6 +674,7 @@ export class Creatures {
       let groundY = c.groundY;
 
       if (d.behavior === "walker" || d.behavior === "hopper") {
+        const following = this.follow(c, player, dt);
         if (c.wait > 0) {
           c.wait -= dt;
           if (c.wait <= 0) this.pickTarget(c);
@@ -641,11 +688,11 @@ export class Creatures {
             c.wait = rand(1, 4);
           } else {
             const hopping = hops;
-            const sp = c.speed * (hopping ? 1.6 : 1) * Math.max(0.7, Math.min(1.6, d.size));
+            const sp = following ? (hopping ? 8.4 : 6.8) : c.speed * (hopping ? 1.6 : 1) * Math.max(0.7, Math.min(1.6, d.size));
             const step = hopping ? (c.hopT > 0 ? sp * dt : 0) : sp * dt;
             // Walk around the tree, houses and pond, not through them.
             let toward = Math.atan2(dx, dz);
-            if (c.actor && !blockedPoint(root.position.x, root.position.z, this.colliders)) {
+            if (!following && c.actor && !blockedPoint(root.position.x, root.position.z, this.colliders)) {
               for (const turn of AROUND) {
                 const a = toward + turn * c.side;
                 if (blockedPoint(root.position.x + Math.sin(a) * 0.4, root.position.z + Math.cos(a) * 0.4, this.colliders)) continue;
@@ -777,15 +824,25 @@ export class Creatures {
         p.rotation.z += Math.sin(k * Math.PI * 4) * 0.14 * (1 - k);
       }
 
-      // Tap reaction: juicy jelly wobble + happy jump & spin.
+      // Drawings say hello with a swoop, a wheelie, a bow or a jump.
       if (c.reactT > 0) {
         c.reactT = Math.max(0, c.reactT - dt * 1.25);
         const k = 1 - c.reactT;
         const decay = 1 - k;
-        p.position.y += Math.sin(k * Math.PI) * 1.05;
-        const smoothK = k * k * (3 - 2 * k);
-        p.rotation.y += smoothK * Math.PI * 2;
-        p.rotation.z += Math.sin(k * Math.PI * 4) * decay * 0.24;
+        const arc = Math.sin(k * Math.PI);
+        if (d.behavior === "flyer") {
+          p.position.y -= arc * 0.92;
+          p.rotation.z += Math.sin(k * Math.PI * 2) * 0.68;
+        } else if (d.behavior === "vehicle") {
+          p.position.y += arc * 0.32;
+          p.rotation.x -= arc * 0.4;
+        } else if (d.behavior === "still") {
+          p.rotation.x += arc * 0.3;
+        } else {
+          p.position.y += arc * (hops ? 1.25 : 0.75);
+          p.rotation.y += k * k * (3 - 2 * k) * Math.PI * 2;
+          p.rotation.z += Math.sin(k * Math.PI * 4) * decay * 0.24;
+        }
         const wobble = Math.sin(k * Math.PI * 5) * decay * 0.22;
         sy *= 1 + wobble;
         sx *= 1 - wobble * 0.7;

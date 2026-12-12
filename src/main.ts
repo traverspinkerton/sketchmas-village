@@ -764,7 +764,8 @@ async function bootVillage(world: string) {
     live?.send({ t: "gesture", gesture: { action: "greet", drawing: id } });
     sparkle();
     const c = creationsById.get(id);
-    if (c) toast(`<b>${esc(c.name)}</b>: “${esc(c.greeting)}”`);
+    if (c && creatures.inviteAlong(id)) toast(`<b>${esc(c.name)}</b> is coming for a walk!`, 2400);
+    else if (c) toast(`<b>${esc(c.name)}</b>: “${esc(c.greeting)}”`);
     if (c) sharing.offer(c); // [share]
   });
   $("jump").addEventListener("pointerdown", (e) => {
