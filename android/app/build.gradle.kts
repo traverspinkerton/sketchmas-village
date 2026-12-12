@@ -8,7 +8,7 @@ plugins {
 // release talks to the production deployment (README.md "Deploy").
 // Override with -PsvApiBase=http://192.168.x.x:1337 (e.g. for a physical phone on the LAN).
 val devApiBase = (project.findProperty("svApiBase") as String?) ?: "http://10.0.2.2:1337"
-val prodApiBase = "https://sketchmasvillage-website-prod-lgjnpndyjpwuhqkf.traversp.workers.dev"
+val prodApiBase = "https://sketchvillage.app"
 
 android {
     namespace = "app.sketchvillage.android"

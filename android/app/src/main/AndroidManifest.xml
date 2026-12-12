@@ -31,6 +31,8 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="sketchvillage.app" android:pathPrefix="/w/" />
+                <data android:scheme="https" android:host="www.sketchvillage.app" android:pathPrefix="/w/" />
                 <data android:scheme="https" android:host="sketchmasvillage-website-prod-lgjnpndyjpwuhqkf.traversp.workers.dev" android:pathPrefix="/w/" />
             </intent-filter>
             <intent-filter>

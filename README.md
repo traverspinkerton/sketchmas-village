@@ -1,18 +1,58 @@
-# Sketch Village
+<div align="center">
 
-Sketch a friend on screen or photograph a paper drawing. Explore the village together as a penguin, bunny, bear, fox, cat or frog.
+# ⭐ Sketch Village
 
-On the web, choose **New Village**, **Join Village**, or **Continue** to return to your last village. Tap **Draw!** to open the sketchpad. Choose ink and brush size, draw with a pointer or finger, then tap **Bring to life!** Undo works on strokes and on Clear. Camera access starts only when you choose **Camera**. **Pick photo** and drag-and-drop also work without camera access.
+**Draw on screen or on paper. Watch it come to life.**
 
-Create a named village with your choice of theme (**Christmas** by default, plus **Winter**, **Spring**, **Summer**, **Autumn**, or **Halloween**) and optional colour, weather, and password settings. To preview any preset theme on the fly, add `?theme=spring` (or `winter`, `summer`, `autumn`, `halloween`, `christmas`) to the URL.
+Hold a drawing up to your phone or laptop camera and it hops out of the page into a cozy 3D village you can walk around in, together with friends and family.
 
-## Playing on the web
+**[▶ Try it live](https://sketchvillage.app)** · [How it works](#how-it-works) · [Run it locally](#run-it-locally) · [iOS](./ios) · [Android](./android)
+
+<img src="public/og-default.png" alt="A paper drawing of a star becoming a 3D character" width="720">
+
+</div>
+
+---
+
+## What is it?
+
+Sketch Village is a drawing toy for kids and the grown-ups around them. A child draws a creature, a house, a car, anything, on a sheet of paper. You snap a photo, and a little later the drawing steps out of the paper as a soft, puppet-like 3D character that walks, hops, flies or drives around a shared village. It keeps the child's own strokes, blinks with its own drawn eyes, and says hello.
+
+<p align="center">
+  <img src="android/docs/screenshots/draw-review.png" alt="Reviewing a drawing before bringing it to life" width="220">
+  &nbsp;
+  <img src="ios/docs/screenshots/web-village-christmas.png" alt="Walking around a Christmas village" width="220">
+  &nbsp;
+  <img src="android/docs/screenshots/web-sees-android-visitor.png" alt="Visitors and drawings in a shared village" width="220">
+</p>
+
+- **Draw on real paper.** No drawing app needed: use crayons, markers, whatever is to hand. Drop in up to 60 photos at once.
+- **It really comes alive.** Each drawing gets a name, a greeting, a size and a way of moving (walker, hopper, flyer, vehicle or still). Friends drawn on the same sheet come along too.
+- **Shared villages.** Every village has its own link (like `/w/maple-street-a4k9`). Everyone who opens it sees new drawings and each other's characters live. Use **Invite** to scan a QR code: draw on a phone and watch it pop up on the laptop.
+- **Six seasons.** Christmas, Winter, Spring, Summer, Autumn and Halloween, with your own colours, weather and an optional password.
+- **Share the magic.** Make a share card or short video of any drawing for messages and social media, with no third-party scripts.
+- **Made for families.** Only first names are ever shown, password-protected villages stay private, and AI use has daily limits.
+- **Web, iOS and Android.** All three use the same renderer and materials, so they look the same everywhere.
+
+### Playing on the web
+
+Choose **New Village**, **Join Village** or **Continue**. Explore as a penguin, bunny, bear, fox, cat or frog. Tap **Draw!** to sketch with a finger or pointer. Choose **Bring to life!** when you’re ready. For paper drawings, use **Camera**, **Pick photo** or drag and drop a photo.
 
 - **Draw!** Fill a closed shape with a tap, undo or redo edits, and use **Customize** to name a friend, preview movement or add googly eyes. Walking is available when the sketch has legs. Tap a walking or hopping drawing to take it along for a short walk.
 - **Star Trail** opens a map of the village. Select a star and choose **Walk there**, or find your own way. Walk, jump or wave at each stop to earn a star buddy. Finish all five to unlock timed runs. The map can put your companion to rest, bring it back or end a trial. Progress and best times stay in this browser for each village.
 - **Play together** with **Menu → Invite**. Join with a QR code or link. Visitors appear on the map. Select a visitor to walk over, or tap **Meet here** to invite others. Web visitors can see each other wave, jump and greet drawings.
 - **Postcard camera** captures the game world. Drag to frame the shot, zoom or strike a pose. Pick a border or save the plain picture. A grown-up can save the PNG or open the system share sheet on supported devices. The picture can include visible drawings and other characters. It leaves out the controls, room code and speech bubbles. Making a postcard does not publish a link.
 - **Menu** has separate music and sound effect switches, plus Storybook, Diorama, Plush Clay and Classic rendering. These preferences are local to this browser. A style in the URL overrides the saved look.
+
+| | Keyboard and mouse | Touch |
+|---|---|---|
+| Walk | WASD or arrow keys (Shift to run) | Drag on the left side |
+| Look | Drag | Drag on the right side |
+| Jump | Space | Jump button |
+| Zoom | Scroll | Pinch |
+| Make a drawing hop | Click it | Tap it |
+
+Tip: add `?theme=spring` (or `winter`, `summer`, `autumn`, `halloween`, `christmas`) to any URL to preview a season.
 
 ## How it works
 
@@ -26,50 +66,51 @@ The web sketchpad extracts the original ink and estimates eyes, mouth and legs i
                                                  └─► POST /creations ──► R2 + World Durable Object ──► everyone in the world
 ```
 
-Take a photo or drop in up to 60. If recognition misses a drawing or the daily allowance runs out, **Try my original** can open a local preview of the detected ink before saving.
+1. **Look** (`lookAtPhoto` in [`worker/magic.ts`](./worker/magic.ts)). A Workers AI vision model finds the drawing in the photo, ignoring tape, walls and neighbouring sheets. It describes the drawing and picks a name, greeting, size and movement style.
+2. **Lift** (`liftDrawing`). An image-editing model lifts the child's own drawing off the paper and finishes any covered parts in the same style. The vision model checks it against the photo and tries again if it isn't faithful enough. The same check marks the eyes, mouth, arms, legs, wings and tail, which become the **rig**.
+3. **Cut out** ([`src/lift.ts`](./src/lift.ts)). The browser removes the background. If the lift drifted too far, or the AI is unavailable, it cuts the original photo out instead ([`src/cutout.ts`](./src/cutout.ts)), so it always works.
+4. **Puppet** ([`src/puppet.ts`](./src/puppet.ts), [`src/actor.ts`](./src/actor.ts)). The figure is puffed into a soft body with bones from the rig, so it can walk, wave, blink and talk.
+5. **Share** ([`worker/world.ts`](./worker/world.ts)). Each village is a SQLite-backed Durable Object holding its drawings and settings. Updates and visitors are pushed live over WebSockets.
 
-1. **Look** (`lookAtPhoto` in `worker/magic.ts`). A Workers AI vision model (`inkling-2-small`, backup `llama-4-scout`) finds the drawing in the photo, ignoring tape, walls and neighbouring sheets. It describes every part and colour, lists what is hidden, and picks a name, greeting, size and how it moves: `walker`, `hopper`, `flyer` (circles overhead), `vehicle` (drives the ring road) or `still`. Other characters on the same sheet come along as friends.
-2. **Lift** (`liftDrawing` in `worker/magic.ts`). An image-editing model (`flux-2-klein-9b`, backup `flux-2-dev`) lifts the child's own drawing off the paper onto flat gray, without tape or shadows, and finishes covered parts in the same style. The vision model then compares it with the photo and scores how faithful it is. Below 7 out of 10 it says what is wrong and the picture is drawn again. The same check marks the eyes, mouth, arms, legs, wings, tail and loose bits: the **rig**.
-3. **Cut out** (`src/lift.ts`). The browser removes the gray. If the lift is too different from the drawing, or the models are down, it cuts the original photo out instead (`src/cutout.ts`). Wild scribbles always keep the child's real strokes.
-4. **Puppet** (`src/puppet.ts`, `src/actor.ts`). The figure is puffed into a soft body with bones from the rig, so it walks, waves, blinks with its own drawn eyes and moves its own mouth. Googly eyes are only added when a living thing has none. Drawings made before rigs existed still use `src/inflate.ts` and `src/cartoon.ts`.
-   You can add the **artist's first name** ("Who drew it?"). It shows in the ♥ list, the drawing may thank the child by name, and the name is remembered on that device for next time. Everyone with the world's link can see it, so first names only.
-5. **Shared villages**. Each village code (`/w/maple-street-a4k9`) is one SQLite-backed Durable Object storing its drawings, name, theme, and optional password hash. New drawings, settings updates, and other visitors' characters are pushed live over hibernatable WebSockets. Use **Menu → Invite** to scan a QR code on a phone: draw on the phone and the drawing pops up on the laptop. Use **Menu → Settings** to rename the village, change its theme, or manage its password.
+AI usage has daily caps per visitor, per village and overall ([`worker/limits.ts`](./worker/limits.ts)). See [`docs/ai-costs.md`](./docs/ai-costs.md) for what a drawing costs (about 3 cents).
 
-AI work has daily caps per visitor, per village and overall (`worker/limits.ts`). Past them, `/look` and `/lift` answer 429 and the app says the magic is resting until tomorrow.
+## Tech stack
 
-The native apps use the same flow. `POST /polish` stays for copies installed before that. Costs: [`docs/ai-costs.md`](./docs/ai-costs.md).
+| Layer | What |
+|---|---|
+| Client | TypeScript, Vite, [three.js](https://threejs.org) as the scene graph |
+| Renderer | [Google Filament](https://github.com/google/filament) (WebAssembly + WebGL 2 on the web, Metal on iOS, Vulkan/GLES on Android) |
+| Backend | One Cloudflare Worker, Durable Objects (SQLite), R2, Workers AI |
+| Infrastructure | [Alchemy](https://alchemy.run), declared in [`alchemy.run.ts`](./alchemy.run.ts) |
+| Native apps | SwiftUI ([`ios/`](./ios)), Kotlin + Jetpack Compose ([`android/`](./android)) |
 
-### Sharing
+## Run it locally
 
-**Menu → Share** shares the village. To share one drawing, tap it and choose **Share**, or select **Share** in the ♥ list. The app draws a share card in the browser (the flat drawing next to its 3D self, plus its name and an invitation to make your own village) and can record a few seconds of video of it hopping. Phones get the system share sheet; elsewhere there's copy link, X, Facebook, WhatsApp, Reddit, email and image/video download (for Instagram and TikTok). No third-party scripts are loaded.
-
-When you share, the card is uploaded to R2 and the link points at `/s/<world>/<id>` (a drawing) or `/w/<world>` (a village). The Worker injects Open Graph and Twitter tags into those pages so link previews show the card; villages without a card fall back to `public/og-default.png`. Someone opening a drawing's link is greeted by it, with buttons to visit the village or start their own. Only the drawing you chose becomes public, the artist's first name is left out unless you tick the box, and deleting a drawing removes its public card too.
-
-**Password-protected villages** stay private: their `/w/` link gets the generic preview (no name, no card), there is no public village card, and uploading a share card needs the village's access token. You can still share a single drawing from a locked village; its `/s/` page shows only that drawing, and "Visit this village" asks for the password. "Make my own Sketch Village" opens the create-village screen (`/#create`). The village name on cards and previews always comes from the village's settings, never from the client.
-
-See `worker/share.ts` and `src/share.ts`.
-
-Click or tap the ground to walk around obstacles. Use WASD or arrow keys to walk, Shift to run, Space to jump, E to wave and M for the map. Drag to look and scroll to zoom. On touch screens, drag the left side to walk and the right side to look.
-
-## Infrastructure (Alchemy)
-
-Everything is declared in [`alchemy.run.ts`](./alchemy.run.ts):
-
-- `Cloudflare.Website.Vite`: serves the Vite-built client as static assets and runs [`worker/index.ts`](./worker/index.ts) for `/api/*`.
-- `Cloudflare.R2.Bucket("Drawings")`: stores the drawing cutouts.
-- `Cloudflare.DurableObject("World")`: [`worker/world.ts`](./worker/world.ts) holds each world's creations and live presence.
-- `Cloudflare.Workers.AI()`: looks at photos, lifts drawings off the paper and names them.
-
-## Run it
+You need [Node.js](https://nodejs.org) 24+ and [pnpm](https://pnpm.io).
 
 ```bash
+git clone https://github.com/traverspinkerton/sketchmas-village.git
+cd sketchmas-village
 pnpm install
-pnpm dev            # alchemy dev → http://localhost:1337
+pnpm dev            # → http://localhost:1337
 ```
 
-Local dev runs workerd, the Durable Object and R2 on your machine. Workers AI always runs on Cloudflare, so until you connect a Cloudflare account, drawings are cut straight out of the photo and get friendly default names.
+Local dev runs the Worker, Durable Object and R2 storage on your machine. **No Cloudflare account is needed to start.** Workers AI only runs on Cloudflare, so without an account drawings are cut straight out of the photo and get friendly default names. To turn on the full AI magic, connect an account:
 
-Phones only allow camera access over HTTPS, so test on a phone with the deployed URL, or use **Pick photo**.
+```bash
+pnpm exec alchemy profile edit --add Cloudflare
+```
+
+Phones only allow camera access over HTTPS. To test on a phone, deploy (below) or use **Pick photo**.
+
+Other useful commands:
+
+```bash
+pnpm typecheck                  # type-check client + worker
+./scripts/build-filament.sh     # recompile filament/materials/*.mat after editing them
+```
+
+Add `?stats` to the URL for a small renderer badge with per-frame CPU time.
 
 ### Checks
 
@@ -85,29 +126,47 @@ pnpm test:village
 
 Set `VILLAGE_TEST_URL` to use another local port. The test needs the Worker and its storage bindings. A standalone Vite server only serves the client.
 
-## Rendering (Filament)
+## Deploy your own
 
-The village is drawn by [Google Filament](https://github.com/google/filament) (WebAssembly + WebGL 2). three.js is still the scene graph, so world building, characters, creatures, animation and labels all live in three.js objects. Each frame, [`src/filament/bridge.ts`](./src/filament/bridge.ts) copies the visible scene into Filament. The look (clay/toon lighting, ground, sky, pond, particles, and the Storybook post chain of bloom, ACES, ink outlines, grading, paper grain, vignette and FXAA) is defined as Filament materials in [`filament/materials/`](./filament/materials). The native iOS (Metal) and Android (Vulkan/GLES) apps compile the same sources, so all platforms look the same.
-
-Until December 2026 three.js rendered the village. [`docs/renderer-migration.md`](./docs/renderer-migration.md) explains the switch, gives before/after performance numbers, and shows how to find the old renderer in git (tag `threejs-renderer-final`).
-
-After editing a `.mat` file, run `./scripts/build-filament.sh`. It downloads the pinned Filament release into `.filament/` on first run, compiles the materials into `public/filament/`, and copies the matching `filament.js`/`filament.wasm` there. `?stats` shows a small renderer badge with per-frame CPU time.
-
-## Deploy
-
-Live at **https://sketchmasvillage-website-prod-lgjnpndyjpwuhqkf.traversp.workers.dev** (stage `prod`).
-
-**Every push to `main` deploys automatically.** [`.github/workflows/deploy.yml`](./.github/workflows/deploy.yml) installs dependencies, type-checks, then runs `alchemy deploy --stage prod`. It uses the repo secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. The token needs Workers Scripts, Workers R2 Storage, Workers AI and Secrets Store edit permissions. You can also start a deploy by hand from the Actions tab ("Run workflow").
-
-Deploy state is kept in Cloudflare (`Cloudflare.state()`, a small `alchemy-state-store` Worker in your account), so CI and every laptop see the same deployment. To deploy from your own machine instead:
+Sketch Village runs entirely on Cloudflare. Before deploying, open [`alchemy.run.ts`](./alchemy.run.ts) and change `domain` to a domain in your own Cloudflare account, or delete it to use the free `workers.dev` URL Cloudflare gives you.
 
 ```bash
-pnpm exec alchemy profile edit --add Cloudflare   # one-time: connect your Cloudflare account
-pnpm deploy                                       # alchemy deploy --stage prod → prints the URL
+pnpm exec alchemy profile edit --add Cloudflare   # one-time: connect your account
+pnpm deploy                                       # prints your URL
+pnpm destroy                                      # tear it all down
 ```
 
-To tear it down: `pnpm destroy`.
+To deploy from GitHub Actions instead, [`.github/workflows/deploy.yml`](./.github/workflows/deploy.yml) deploys every push to `main`. Add two repository secrets: `CLOUDFLARE_API_TOKEN` (with Workers Scripts, Workers R2 Storage, Workers AI and Secrets Store edit permissions, plus Zone Read, DNS Edit, Workers Routes Edit and Dynamic Redirect Edit if you use a custom domain) and `CLOUDFLARE_ACCOUNT_ID`. Deploy state is stored in your Cloudflare account, so CI and laptops share one deployment.
 
-```bash
-pnpm typecheck      # client + worker
+## Project layout
+
 ```
+src/                 Web client: world, characters, drawing flow, sharing, UI
+  filament/          Bridge that copies the three.js scene into Filament each frame
+worker/              Cloudflare Worker: API, AI "magic", village Durable Object, link previews
+filament/materials/  Shared material sources (clay, sky, pond, post-processing)
+public/              Static assets, including compiled Filament materials and wasm
+shared/              Baked village, characters and themes used by the native apps
+ios/                 Native iOS app (SwiftUI + Filament on Metal)
+android/             Native Android app (Kotlin + Filament on Vulkan/GLES)
+docs/                Design notes: AI costs, renderer migration
+```
+
+## Learn more
+
+- [`docs/renderer-migration.md`](./docs/renderer-migration.md): why the renderer moved from three.js to Filament, with before/after numbers. The old renderer is tagged `threejs-renderer-final`.
+- [`docs/ai-costs.md`](./docs/ai-costs.md): cost per drawing and per AI call.
+- [`ios/README.md`](./ios/README.md) and [`android/README.md`](./android/README.md): building the native apps.
+- [`shared/README.md`](./shared/README.md): how the shared assets are exported.
+
+### Sharing and privacy details
+
+Sharing a village or drawing uploads a share card, and the link (`/w/<village>` or `/s/<village>/<id>`) gets Open Graph tags so previews show the card. Only the drawing you chose becomes public, the artist's first name is left out unless you tick the box, and deleting a drawing removes its public card. Password-protected villages get a generic preview with no name or card. See [`worker/share.ts`](./worker/share.ts) and [`src/share.ts`](./src/share.ts).
+
+## Credits
+
+The [Fredoka](https://fonts.google.com/specimen/Fredoka) font is used under the [SIL Open Font License](./android/licenses/Fredoka-OFL.txt).
+
+## License
+
+[MIT](./LICENSE). Have fun with it!

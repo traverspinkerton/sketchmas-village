@@ -15,6 +15,12 @@ export const Drawings = Cloudflare.R2.Bucket("Drawings", { forceDestroy: true })
  */
 export class Website extends Cloudflare.Website.Vite<Website>()("Website", {
   main: "./worker/index.ts",
+  // https://sketchvillage.app is the canonical address; www redirects to it.
+  // The workers.dev URL stays enabled so app builds that still call it keep working.
+  domain: {
+    name: "sketchvillage.app",
+    redirects: ["www.sketchvillage.app"],
+  },
   assets: {
     // "/", "/s/*", "/w/*": the Worker injects Open Graph meta for link previews (worker/share.ts).
     runWorkerFirst: ["/api/*", "/", "/s/*", "/w/*"],
