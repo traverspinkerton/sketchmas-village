@@ -1,4 +1,5 @@
 import Combine
+import simd
 import Foundation
 import SwiftUI
 import UIKit
@@ -22,6 +23,9 @@ final class AppModel: ObservableObject {
     @Published var character = "penguin"
     @Published var scarf = "#e63946"
     @Published var visitors = 0
+    @Published var meetInvitation: String?
+    private var meetExpiry: Task<Void, Never>?
+    private var destination: SIMD2<Float>?
     @Published var engineError: String?
     @Published var showWelcome = false
     @Published var sheetOpen = false { didSet { syncInput() } }
@@ -40,7 +44,6 @@ final class AppModel: ObservableObject {
     private var live: LiveSocket?
     private var toastTask: Task<Void, Never>?
     private var homeTheme = ThemeAsset.load("christmas")
-    private var worldReady = false
 
     // Upload / entrance serialization (matching saving / ownIds / entrance in src/main.ts).
     private var ownIds = Set<String>()
@@ -62,15 +65,22 @@ final class AppModel: ObservableObject {
             e.onLabels = { [weak self] l in self?.labels = l }
             e.onStats = { [weak self] s in self?.stats = s }
             e.onGreet = { _ in }
+            e.onJump = { [weak self] in
+                self?.gesture(.jump)
+                VillageAudio.cue("jump")
+            }
+            e.onStar = { [weak self] message in
+                self?.gesture(.star)
+                VillageAudio.cue("star")
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                self?.flash(message, seconds: 2.2)
+            }
             e.onMove = { [weak self] m in self?.live?.send(m) }
             v.onTap = { [weak self] p in self?.handleTap(p) }
             v.onJoystick = { [weak self] o, k in self?.joystick = o.map { ($0, k) } }
-            Task {
-                do {
-                    try await e.loadWorld(theme: homeTheme)
-                    worldReady = true
-                    if let pending = pendingVillage { pendingVillage = nil; await open(pending) }
-                } catch { engineError = "Could not load the village: \(error.localizedDescription)" }
+            if let pending = pendingVillage {
+                pendingVillage = nil
+                Task { await open(pending) }
             }
         } catch {
             engineError = error.localizedDescription
@@ -80,17 +90,27 @@ final class AppModel: ObservableObject {
     private var pendingVillage: String?
 
     private func syncInput() {
-        engine?.inputEnabled = screen == .village && !sheetOpen && !drawSheetOpen && !needsUnlock && !showWelcome
+        let active = screen == .village && !sheetOpen && !drawSheetOpen && !needsUnlock && !showWelcome
+        engine?.inputEnabled = active
+        if !active {
+            view?.resetTouches()
+        } else if let destination {
+            engine?.player.setWalkTarget(x: destination.x, z: destination.y)
+            self.destination = nil
+        }
     }
 
     // MARK: Navigation
 
     /// Enter a village by code (bootVillage).
     func open(_ code: String) async {
-        guard let engine, worldReady else { pendingVillage = code; screen = .loading(code); return }
+        guard let engine else { pendingVillage = code; screen = .loading(code); return }
         screen = .loading(code)
         live?.close()
         live = nil
+        destination = nil
+        meetInvitation = nil
+        visitors = 0
         resetMagicQueue()
         var w: WorldInfo
         do { w = try await API.shared.getWorldInfo(code) } catch {
@@ -99,8 +119,13 @@ final class AppModel: ObservableObject {
         }
         info = w
         let t = ThemeAsset.load(w.theme.preset)
-        if t.id != engine.theme.id {
-            do { try await engine.loadWorld(theme: t) } catch { engineError = error.localizedDescription }
+        do {
+            try await engine.loadWorld(theme: t)
+            engineError = nil
+        } catch {
+            screen = .home
+            engineError = error.localizedDescription
+            return
         }
         engine.enterVillage(code)
         creations = []
@@ -123,6 +148,9 @@ final class AppModel: ObservableObject {
     func goHome() {
         live?.close()
         live = nil
+        destination = nil
+        meetInvitation = nil
+        visitors = 0
         resetMagicQueue()
         drawSheetOpen = false
         engine?.enterHome()
@@ -132,9 +160,6 @@ final class AppModel: ObservableObject {
         showWelcome = false
         needsUnlock = false
         screen = .home
-        if let engine, engine.theme.id != homeTheme.id {
-            Task { try? await engine.loadWorld(theme: homeTheme) }
-        }
         syncInput()
     }
 
@@ -203,7 +228,22 @@ final class AppModel: ObservableObject {
     private func handle(_ m: ServerMessage) {
         guard let engine else { return }
         switch m {
+        case .gesture(let id, let gesture):
+            guard let visitor = engine.visitors[id] else { return }
+            engine.receiveGesture(id: id, gesture: gesture)
+            if gesture.action == .rally {
+                meetInvitation = id
+                meetExpiry?.cancel()
+                meetExpiry = Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(10))
+                    if !Task.isCancelled { self?.meetInvitation = nil }
+                }
+            } else if gesture.action == .wave, simd_distance(visitor.pos, engine.player.pos) < 10 {
+                flash("\(CharacterMeta.of(visitor.character).emoji) waved hello!", seconds: 1.5)
+            }
         case .hello(_, _, let players):
+            engine.removeAllVisitors()
+            meetInvitation = nil
             players.forEach { engine.upsertVisitor($0) }
             visitors = engine.visitorCount
             engine.forceSendPosition()
@@ -224,6 +264,7 @@ final class AppModel: ObservableObject {
             engine.upsertVisitor(p)
             visitors = engine.visitorCount
         case .left(let id):
+            if id == meetInvitation { meetInvitation = nil }
             engine.removeVisitor(id)
             visitors = engine.visitorCount
         case .settings(let name, let theme, let locked, let themeChanged, let authChanged):
@@ -322,7 +363,7 @@ final class AppModel: ObservableObject {
     }
 
     /// Saves a finished drawing, then lets it step out of its paper in front of the player (welcome() in src/main.ts).
-    private func welcome(_ n: Newcomer) async throws {
+    func welcome(_ n: Newcomer) async throws {
         guard let code = info?.id, let engine else { throw APIError.transport("Not in a village") }
         let blobs = try await Task.detached(priority: .userInitiated) {
             try Cutout.encode(image: n.cutout.image, preview: n.cutout.preview)
@@ -423,12 +464,14 @@ final class AppModel: ObservableObject {
 
     func visit(_ c: Creation) {
         engine?.visit(c.id)
+        gesture(.greet, drawing: c.id)
         findFriendId = c.id
         flash("🧭 Saying hello to \(c.name)!")
     }
 
     private func handleTap(_ p: CGPoint) {
         guard let c = engine?.tap(at: p) else { return }
+        gesture(.greet, drawing: c.id)
         flash("\(c.name): “\(c.greeting)”")
     }
 
@@ -445,9 +488,30 @@ final class AppModel: ObservableObject {
         scarf = engine?.scarf ?? hex
     }
 
+    private func gesture(_ action: VisitorGesture.Action, drawing: String? = nil) {
+        var body = ["action": action.rawValue]
+        body["drawing"] = drawing
+        live?.send(["t": "gesture", "gesture": body])
+    }
+
+    func rally() {
+        engine?.forceSendPosition()
+        gesture(.rally)
+        engine?.dance()
+        flash("📍 Invited everyone to meet here!")
+    }
+
+    func guide(to point: SIMD2<Float>) {
+        destination = point
+        meetInvitation = nil
+        syncInput()
+    }
+
     func jump() { engine?.controls.jumpRequested = true }
 
     func wave() {
+        gesture(.wave)
+        VillageAudio.cue("wave")
         let n = engine?.waveAtFriends() ?? 0
         flash(n > 0 ? "👋 Yay! Your friends waved back!" : CharacterMeta.of(character).danceToast)
     }

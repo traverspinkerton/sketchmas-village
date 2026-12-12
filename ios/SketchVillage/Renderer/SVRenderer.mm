@@ -93,6 +93,7 @@ mat4f toMat4f(simd_float4x4 m) {
 } // namespace
 
 @implementation SVRenderer {
+    void (^_postcard)(NSData *, NSInteger, NSInteger);
     Engine* _engine;
     SwapChain* _swapChain;
     Renderer* _renderer;
@@ -297,9 +298,11 @@ mat4f toMat4f(simd_float4x4 m) {
     Target t;
     t.w = w;
     t.h = h;
+    auto usage = Texture::Usage::COLOR_ATTACHMENT | Texture::Usage::SAMPLEABLE;
+    if (name == "ldr") usage |= Texture::Usage::BLIT_SRC;
     t.color = Texture::Builder().width(w).height(h).levels(1).sampler(Texture::Sampler::SAMPLER_2D)
                   .format(hdr ? Texture::InternalFormat::RGBA16F : Texture::InternalFormat::RGBA8)
-                  .usage(Texture::Usage::COLOR_ATTACHMENT | Texture::Usage::SAMPLEABLE)
+                  .usage(usage)
                   .build(*_engine);
     auto b = RenderTarget::Builder().texture(RenderTarget::AttachmentPoint::COLOR, t.color);
     if (withDepth) {
@@ -751,6 +754,30 @@ mat4f toMat4f(simd_float4x4 m) {
     _bright.mi->setParameter("threshold", p.bloomThreshold);
 }
 
+- (void)capturePostcard:(void (^)(NSData *, NSInteger, NSInteger))completion {
+    if (!_postReady || _postcard) { completion(nil, 0, 0); return; }
+    _postcard = [completion copy];
+}
+
+- (void)readPostcard {
+    auto completion = _postcard;
+    _postcard = nil;
+    auto& target = _targets.at("ldr");
+    const int w = target.w, h = target.h;
+    const size_t size = size_t(w) * h * 4;
+    void *pixels = malloc(size);
+    if (!pixels) { completion(nil, 0, 0); return; }
+    // Keep the callback independent of the renderer lifetime.
+    void (^done)(NSData *) = ^(NSData *data) { completion(data, w, h); };
+    Texture::PixelBufferDescriptor buffer(pixels, size, Texture::Format::RGBA, Texture::Type::UBYTE,
+        [](void *bytes, size_t length, void *user) {
+            void (^callback)(NSData *) = (__bridge_transfer void (^)(NSData *))user;
+            NSData *image = [NSData dataWithBytesNoCopy:bytes length:length freeWhenDone:YES];
+            dispatch_async(dispatch_get_main_queue(), ^{ callback(image); });
+        }, (__bridge_retained void *)[done copy]);
+    _renderer->readPixels(target.rt, 0, 0, w, h, std::move(buffer));
+}
+
 - (BOOL)renderFrame {
     if (!_postReady) return NO;
     bool drew = _renderer->beginFrame(_swapChain);
@@ -766,6 +793,7 @@ mat4f toMat4f(simd_float4x4 m) {
         }
         _renderer->render(_final.view);
         _renderer->render(_fxaa.view);
+        if (_postcard) [self readPostcard];
         _renderer->endFrame();
     }
     return drew;

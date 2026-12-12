@@ -24,6 +24,8 @@ struct SketchVillageApp: App {
 
 struct RootView: View {
     @EnvironmentObject var model: AppModel
+    @Environment(\.scenePhase) private var phase
+    private var soundtrack: String? { phase == .active && model.screen == .village ? model.theme.music : nil }
 
     var body: some View {
         ZStack {
@@ -40,6 +42,9 @@ struct RootView: View {
             if let err = model.engineError {
                 Text(err).font(SV.font(15)).padding().frosted().padding()
             }
+        }
+        .onChange(of: soundtrack, initial: true) { _, tune in
+            if let tune { VillageAudio.start(tune) } else { VillageAudio.stop() }
         }
         .animation(.easeInOut(duration: 0.25), value: model.screen)
     }

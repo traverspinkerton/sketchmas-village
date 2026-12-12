@@ -346,7 +346,14 @@ struct PlayerState: Codable, Equatable {
     var moving: Bool
 }
 
+struct VisitorGesture: Decodable {
+    enum Action: String, Decodable { case jump, wave, rally, star, greet }
+    let action: Action
+    let drawing: String?
+}
+
 enum ServerMessage {
+    case gesture(id: String, gesture: VisitorGesture)
     case hello(you: String, color: String, players: [PlayerState])
     case creation(Creation)
     case removed(id: String)
@@ -368,6 +375,10 @@ enum ServerMessage {
             return sub("creation", Creation.self).map { .creation($0) }
         case "removed":
             return (obj["id"] as? String).map { .removed(id: $0) }
+        case "gesture":
+            guard let id = obj["id"] as? String, let gesture = sub("gesture", VisitorGesture.self),
+                  gesture.action != .greet || gesture.drawing != nil else { return nil }
+            return .gesture(id: id, gesture: gesture)
         case "player":
             return sub("p", PlayerState.self).map { .player($0) }
         case "left":

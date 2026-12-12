@@ -8,6 +8,8 @@ final class WorldScene {
     private let model: UploadedModel
     private let renderer: SVRenderer
     let nodeIds: [Int32]
+    private var sails: (id: Int32, center: SIMD3<Float>)?
+    private var glider: Int32 = -1
     private var skyNode: Int32 = -1
     private var starNode: Int32 = -1
     private var starBase: (t: SIMD3<Float>, s: SIMD3<Float>) = (.zero, .one)
@@ -27,6 +29,8 @@ final class WorldScene {
         nodeIds = model.instantiate(parent: -1)
         for (i, spec) in prepared.nodes.enumerated() {
             switch spec.name {
+            case "Paintbox windmill sails": sails = (nodeIds[i], spec.matrix.columns.3.xyz)
+            case "Paper glider": glider = nodeIds[i]
             case "sky": skyNode = nodeIds[i]
             case "treeStar":
                 starNode = nodeIds[i]
@@ -52,6 +56,19 @@ final class WorldScene {
 
     /// env.update(t, dt, focus)
     func update(time t: Float, focus: SIMD3<Float>) {
+        if let sails {
+            let angle = 0.38 - t * 0.43 - 0.16 * sin(t * 0.7)
+            renderer.setNode(sails.id, localTransform: M.compose(position: sails.center, rotation: SIMD3(0, atan2(19, 29), angle)))
+        }
+        if glider >= 0 {
+            let a = t * 0.32 - 2.4
+            let height = 6.4 + 1.55 * sin(3 * a)
+            let center = SIMD3<Float>(cos(a) * 10, height, sin(a) * 10)
+            let pitch = -atan(0.465 * cos(3 * a))
+            let bank = -0.34 + 0.15 * cos(2 * a)
+            let turn = M.rotationY(-a) * M.rotationX(pitch) * M.rotationZ(bank)
+            renderer.setNode(glider, localTransform: M.translation(center) * turn)
+        }
         if skyNode >= 0 { renderer.setNode(skyNode, localTransform: M.translation(focus)) }
         if starNode >= 0 {
             renderer.setNode(starNode, localTransform: M.compose(position: starBase.t, rotation: SIMD3(0, t * 0.8, 0), scale: starBase.s))

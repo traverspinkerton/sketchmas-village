@@ -43,23 +43,38 @@ final class Player {
     var speed: Float = 0
     private var vy: Float = 0
     private(set) var airborne = false
-    var walkTarget: SIMD3<Float>?
+    private var route = ArraySlice<SIMD2<Float>>()
+    private var walkTarget: SIMD2<Float>? { route.first }
+    var routes: WalkRoutes?
     private var walkStuckTime: Float = 0
     var showcase: (target: SIMD3<Float>, height: Float, until: Double)?
 
     var cameraPos = SIMD3<Float>(0, 4, 20)
     var cameraLook = SIMD3<Float>(0, 1.1, 11)
 
+    func reset() {
+        clearWalkTarget()
+        pos = SIMD3(0, 0, 11)
+        vel = .zero
+        vy = 0
+        speed = 0
+        airborne = false
+        heading = .pi
+        showcase = nil
+    }
+
     func setWalkTarget(x: Float, z: Float) {
         var x = x, z = z
         let r = hypotf(x, z), maxR = WorldLayout.worldRadius - 1
         if r > maxR { x = x / r * maxR; z = z / r * maxR }
-        walkTarget = SIMD3(x, WorldLayout.groundHeight(x, z), z)
+        let goal = SIMD2(x, z)
+        route = ArraySlice(routes?.path(from: SIMD2(pos.x, pos.z), to: goal) ?? [goal])
+        showcase = nil
         walkStuckTime = 0
     }
 
     func clearWalkTarget() {
-        walkTarget = nil
+        route = []
         walkStuckTime = 0
     }
 
@@ -81,10 +96,11 @@ final class Player {
         var targetZ = (fwdZ * iy + rightZ * ix) * maxSpeed
 
         if allowInput, let wt = walkTarget {
-            let dx = wt.x - pos.x, dz = wt.z - pos.z
+            let dx = wt.x - pos.x, dz = wt.y - pos.z
             let dist = hypotf(dx, dz)
-            if dist < 0.65 {
-                clearWalkTarget()
+            if dist < (route.count == 1 ? 0.65 : 0.24) {
+                route.removeFirst()
+                walkStuckTime = 0
             } else {
                 let sp = min(maxSpeed, max(2.2, dist * 2.2))
                 targetX = dx / dist * sp

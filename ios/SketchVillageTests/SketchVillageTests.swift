@@ -504,3 +504,53 @@ final class PuppetBuildTests: XCTestCase {
         XCTAssertGreaterThan(simd_distance(SIMD2(h1.x, h1.z), SIMD2(0, 5)), 1.5)
     }
 }
+
+final class AdventureTests: XCTestCase {
+    func testBlankPaperAndSingleDot() {
+        var paper = RGBAImage(width: 96, height: 96, fill: 255)
+        XCTAssertNil(Lift.cutoutFromSketch(paper))
+        paper.pixels[0] = 0
+        XCTAssertNotNil(Lift.cutoutFromSketch(paper))
+    }
+
+    func testEveryRouteAndTimedReplay() throws {
+        let suite = UUID().uuidString
+        let store = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        for theme in ThemeAsset.ids {
+            let props = ThemeAsset.load(theme).colliders
+            XCTAssertFalse(props.isEmpty)
+            let trail = StarTrail(world: theme, props: props, store: store)
+            let player = Player()
+            let controls = Controls()
+            player.routes = WalkRoutes(props: props)
+            for (i, stop) in trail.stops.enumerated() {
+                player.setWalkTarget(x: stop.point.x, z: stop.point.y)
+                for frame in 1...1200 {
+                    player.update(dt: 1 / 60, t: Float(frame) / 60, now: Double(frame) / 60,
+                                  controls: controls, colliders: props, allowInput: true)
+                    if trail.nearby(player.pos) == i { break }
+                }
+                XCTAssertEqual(trail.nearby(player.pos), i, theme)
+                if stop.action != .visit {
+                    XCTAssertNil(trail.collect(pos: player.pos, jumping: false, waving: false, now: 0))
+                }
+                XCTAssertNotNil(trail.collect(pos: player.pos, jumping: stop.action == .jump,
+                                              waving: stop.action == .wave, now: 0))
+            }
+            XCTAssertTrue(trail.buddy)
+            trail.toggleTrial(now: 0)
+            trail.toggleTrial(now: 1)
+            XCTAssertTrue(trail.complete)
+            for time in [8.8, 13.5] {
+                trail.toggleTrial(now: 0)
+                for s in trail.stops {
+                    _ = trail.collect(pos: SIMD3(s.point.x, 0, s.point.y), jumping: true, waving: true, now: time)
+                }
+            }
+            let restored = StarTrail(world: theme, props: props, store: store)
+            XCTAssertTrue(restored.buddy)
+            XCTAssertEqual(restored.best, 8.8, accuracy: 0.01)
+        }
+    }
+}

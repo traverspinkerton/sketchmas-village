@@ -135,6 +135,9 @@ typedef NS_ENUM(NSInteger, SVCulling) {
 - (void)setPostParams:(SVPostParams)params;
 /// Returns YES if a frame was submitted.
 - (BOOL)renderFrame;
+/// Capture the graded scene on the next successful frame, without UI overlays.
+- (void)capturePostcard:(void (^)(NSData * _Nullable, NSInteger, NSInteger))completion
+    NS_SWIFT_NAME(capturePostcard(_:));
 
 @property (nonatomic, readonly) int renderableCount;
 

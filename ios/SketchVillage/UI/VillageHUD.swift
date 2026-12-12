@@ -5,17 +5,29 @@ import SwiftUI
 /// name labels, joystick, Draw!/Wave!/Jump and the panels.
 struct VillageHUD: View {
     @EnvironmentObject var model: AppModel
-    enum Panel: String, Identifiable { case character, friends, invite, settings, debug; var id: String { rawValue } }
+    enum Panel: String, Identifiable { case character, friends, invite, settings, debug, trail, sketch; var id: String { rawValue } }
     @State private var panel: Panel?
     @State private var hintGone = false
+    @Environment(\.verticalSizeClass) private var verticalSize
+    private var compact: Bool { verticalSize == .compact }
 
     var body: some View {
         ZStack {
+            if !model.showWelcome && !model.needsUnlock && !model.sheetOpen && !model.drawSheetOpen,
+               let engine = model.engine, let trail = engine.trail {
+                TrailMarkers(engine: engine, trail: trail)
+            }
             LabelsLayer(labels: model.labels).allowsHitTesting(false)
             JoystickLayer().allowsHitTesting(false)
             VStack(spacing: 10) {
                 topBar
-                HStack { findFriend; Spacer() }
+                HStack {
+                    if !compact { findFriend }
+                    Spacer()
+                    if let engine = model.engine, let trail = engine.trail {
+                        TrailTip(engine: engine, trail: trail)
+                    }
+                }
                 Spacer()
                 batchPill
                 bottomBar
@@ -42,7 +54,13 @@ struct VillageHUD: View {
                 .transition(.scale.combined(with: .opacity))
                 .allowsHitTesting(false)
             }
-            if model.showWelcome && !model.needsUnlock { WelcomeCard() }
+            if model.showWelcome && !model.needsUnlock {
+                Color.black.opacity(0.24).ignoresSafeArea().onTapGesture {}
+                ViewThatFits(in: .vertical) {
+                    WelcomeCard().fixedSize(horizontal: false, vertical: true)
+                    ScrollView { WelcomeCard() }
+                }
+            }
         }
         .animation(.spring(response: 0.35, dampingFraction: 0.75), value: model.toast)
         .animation(.spring(response: 0.4, dampingFraction: 0.7), value: model.celebration?.id)
@@ -54,6 +72,11 @@ struct VillageHUD: View {
                 case .invite: InviteSheet()
                 case .settings: SettingsSheet()
                 case .debug: DebugMenu()
+                case .sketch: SketchPad(model: model)
+                case .trail:
+                    if let engine = model.engine, let trail = engine.trail {
+                        TrailMap(engine: engine, trail: trail)
+                    }
                 }
             }
             .environmentObject(model)
@@ -72,36 +95,43 @@ struct VillageHUD: View {
     }
 
     private var topBar: some View {
-        VStack(alignment: .trailing, spacing: 8) {
-            HStack(spacing: 10) {
+        let layout = compact ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(VStackLayout(spacing: 8))
+        return layout {
+            HStack(spacing: 5) {
                 Button { model.goHome() } label: {
-                    Text("⭐️").font(.system(size: 24)).frame(width: 40, height: 40)
+                    Image(systemName: "house.fill").font(.system(size: 20)).foregroundStyle(SV.pine)
+                        .frame(width: 44, height: 44)
                 }
                 .accessibilityLabel("Leave village")
                 VStack(alignment: .leading, spacing: 1) {
-                    HStack(spacing: 4) {
-                        Text(model.info?.name ?? "Village").font(SV.font(18, .heavy)).foregroundStyle(SV.ink).lineLimit(1)
-                        if model.info?.locked == true { Text("🔒").font(.system(size: 13)) }
-                    }
-                    (Text("village · ").foregroundStyle(SV.inkSoft) + Text(model.info?.id ?? "").foregroundStyle(SV.pine))
-                        .font(SV.font(13)).lineLimit(1)
+                    Text(model.info?.name ?? "Village").font(SV.font(17, .heavy)).foregroundStyle(SV.ink).lineLimit(1)
+                    Text(model.info?.id ?? "").foregroundStyle(SV.pine).font(SV.font(12)).lineLimit(1)
                 }
-                Spacer()
+                Spacer(minLength: 0)
+                PostcardButton(model: model)
+                roundButton("⚙️", "settings") { open(.settings) }
             }
-            .padding(.horizontal, 12).padding(.vertical, 8)
+            .padding(4)
             .frosted(26)
-            HStack(spacing: 8) {
-                Spacer()
+            HStack(spacing: 5) {
+                if let engine = model.engine, let trail = engine.trail {
+                    TrailButton(engine: engine, trail: trail) { open(.trail) }
+                }
+                if !compact { Spacer(minLength: 0) }
                 roundButton(CharacterMeta.of(model.character).emoji, "character") { open(.character) }
                 Button { open(.friends) } label: {
-                    HStack(spacing: 4) { Text("❤️"); Text("\(model.creations.count)").font(SV.font(16, .heavy)) }
-                        .padding(.horizontal, 12).frame(height: 44)
+                    HStack(spacing: 2) { Text("❤️"); Text("\(model.creations.count)").font(SV.font(14, .heavy)) }
+                        .padding(.horizontal, 6).frame(minWidth: 44, minHeight: 44)
                 }
                 .buttonStyle(PillButtonStyle())
-                Button { open(.invite) } label: { Image(systemName: "qrcode").font(.system(size: 19, weight: .bold)).frame(width: 44, height: 44) }
+                .accessibilityLabel("Drawings")
+                Button { open(.invite) } label: { Image(systemName: "qrcode").font(.system(size: 20, weight: .bold)).frame(width: 44, height: 44) }
                     .buttonStyle(PillButtonStyle())
                     .accessibilityLabel("Invite")
-                roundButton("⚙️", "settings") { open(.settings) }
+                Button { model.openDraw() } label: { Image(systemName: "photo.on.rectangle.angled").font(.system(size: 19)).frame(width: 44, height: 44) }
+                    .buttonStyle(PillButtonStyle())
+                    .accessibilityLabel("Photograph or choose a drawing")
+                    .accessibilityIdentifier("btn-camera")
             }
         }
     }
@@ -109,6 +139,7 @@ struct VillageHUD: View {
     private func roundButton(_ label: String, _ id: String, action: @escaping () -> Void) -> some View {
         Button(action: action) { Text(label).font(.system(size: 20)).frame(width: 44, height: 44) }
             .buttonStyle(PillButtonStyle())
+            .accessibilityLabel(id.capitalized)
             .accessibilityIdentifier("btn-\(id)")
     }
 
@@ -172,16 +203,16 @@ struct VillageHUD: View {
     private var bottomBar: some View {
         ZStack(alignment: .bottom) {
             VStack(spacing: 10) {
-                if !hintGone {
+                if !hintGone && !compact {
                     Text("👈 Drag left to walk • 👆 Tap a friend!")
                         .font(SV.font(13)).foregroundStyle(.white)
                         .padding(.horizontal, 14).padding(.vertical, 8)
                         .background(SV.ink.opacity(0.7), in: Capsule())
                         .task { try? await Task.sleep(nanoseconds: 9_000_000_000); withAnimation { hintGone = true } }
                 }
-                Button { model.openDraw() } label: {
-                    Label("Draw!", systemImage: "camera.fill").font(SV.font(24, .heavy))
-                        .padding(.horizontal, 34).padding(.vertical, 16)
+                Button { open(.sketch) } label: {
+                    Label("Draw!", systemImage: "pencil.tip").font(SV.font(24, .heavy))
+                        .padding(.horizontal, 20).padding(.vertical, 16)
                 }
                 .buttonStyle(ChunkyButtonStyle(color: SV.berry, base: Color(hex: "#a31f2c"), radius: 32))
                 .accessibilityIdentifier("btn-draw")
@@ -276,7 +307,7 @@ struct WelcomeCard: View {
             Text(model.info?.name ?? "Sketch Village").font(SV.font(26, .heavy)).foregroundStyle(SV.berry).multilineTextAlignment(.center)
             Text(model.theme.tagline).font(SV.font(15, .medium)).foregroundStyle(SV.ink).multilineTextAlignment(.center)
             Text("Pick your buddy").font(SV.font(13)).foregroundStyle(SV.inkSoft)
-            HStack(spacing: 6) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 6), spacing: 2) {
                 ForEach(CharacterMeta.all) { c in
                     Button { model.setCharacter(c.id) } label: {
                         Text(c.emoji).font(.system(size: 26)).frame(width: 44, height: 44)
@@ -284,6 +315,8 @@ struct WelcomeCard: View {
                             .overlay(Circle().stroke(model.character == c.id ? SV.pine : .clear, lineWidth: 3))
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(c.label)
+                    .accessibilityAddTraits(model.character == c.id ? .isSelected : [])
                 }
             }
             Button { model.startPlaying() } label: {
@@ -292,10 +325,10 @@ struct WelcomeCard: View {
             .buttonStyle(ChunkyButtonStyle(color: SV.pine, base: Color(hex: "#1f5e44"), radius: 22))
             .accessibilityIdentifier("btn-start")
         }
-        .padding(22)
+        .padding(14)
         .background(SV.cream.opacity(0.97), in: RoundedRectangle(cornerRadius: 28, style: .continuous))
         .shadow(color: SV.ink.opacity(0.25), radius: 20, y: 8)
-        .padding(.horizontal, 22)
+        .padding(.horizontal, 8)
         .frame(maxWidth: 460)
     }
 }
@@ -421,6 +454,7 @@ struct SettingsSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section("Sound") { AudioControls() }
                 Section("Village name") { TextField("Name", text: $name) }
                 Section("Password") {
                     SecureField(model.info?.locked == true ? "New password" : "Add a password", text: $password)

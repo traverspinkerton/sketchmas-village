@@ -36,6 +36,8 @@ final class GameEngine {
         var target: PlayerState
         var pos: SIMD3<Float>
         var heading: Float
+        var jumping: Float = 0
+        var waving: Float = 0
     }
 
     let renderer: SVRenderer
@@ -52,7 +54,11 @@ final class GameEngine {
     private var me: CharacterInstance?
     private(set) var character: String
     private(set) var scarf: String
-    private var visitors: [String: Visitor] = [:]
+    private(set) var visitors: [String: Visitor] = [:]
+    private(set) var trail: StarTrail?
+    private var waveTime: Float = 0
+    var onStar: ((String) -> Void)?
+    var onJump: (() -> Void)?
     private var cartoon: CartoonResources?
     private(set) var creatures: Creatures?
     private var worldId: String?
@@ -109,6 +115,7 @@ final class GameEngine {
 
     /// Loads the theme's village (parsing off the main thread) and the player's character.
     func loadWorld(theme newTheme: ThemeAsset) async throws {
+        if newTheme.id == theme.id && world != nil { return }
         let prepared = try await Task.detached(priority: .userInitiated) { try WorldScene.prepare(theme: newTheme) }.value
         if newTheme.id != theme.id || world == nil {
             clearScene()
@@ -141,6 +148,8 @@ final class GameEngine {
         mode = .home
         inputEnabled = false
         worldId = nil
+        trail = nil
+        player.routes = nil
         creatures?.destroy()
         creatures = nil
         visitors.values.forEach { $0.instance.destroy() }
@@ -154,6 +163,10 @@ final class GameEngine {
     func enterVillage(_ id: String) {
         mode = .village
         worldId = id
+        removeAllVisitors()
+        player.routes = WalkRoutes(props: theme.colliders)
+        trail = StarTrail(world: id, props: theme.colliders)
+        resetPlayer()
         guard let cartoon else { return }
         creatures?.destroy()
         let c = Creatures(renderer: renderer, resources: cartoon, colliders: theme.colliders) { data in
@@ -189,6 +202,33 @@ final class GameEngine {
     }
 
     func dance() { danceTimer = 1.7 }
+
+    func resetPlayer() {
+        controls.reset()
+        controls.jumpRequested = false
+        controls.yaw = 0
+        player.reset()
+        waveTime = 0
+        danceTimer = 0
+    }
+
+    func receiveGesture(id: String, gesture: VisitorGesture) {
+        guard var visitor = visitors[id] else { return }
+        switch gesture.action {
+        case .jump: visitor.jumping = 0.62
+        case .greet:
+            if let drawing = gesture.drawing { creatures?.react(drawing, now: CACurrentMediaTime()) }
+        case .star:
+            visitor.jumping = 0.62
+            visitor.waving = 1.7
+        case .wave: visitor.instance.greet()
+        case .rally: visitor.waving = 1.7
+        }
+        visitors[id] = visitor
+    }
+
+    /// Convert world space to the full-screen overlay, in points.
+    func trailPoint(_ point: SIMD3<Float>) -> (CGPoint, Float)? { project(point) }
 
     // MARK: Visitors
 
@@ -312,6 +352,7 @@ final class GameEngine {
         if let id = creatures?.pick(origin: r.origin, direction: r.dir), let c = creatures?.list[id] {
             player.clearWalkTarget()
             creatures?.react(id, now: CACurrentMediaTime())
+            creatures?.inviteAlong(id)
             return c.data
         }
         if let g = raycastGround(origin: r.origin, direction: r.dir) { player.setWalkTarget(x: g.x, z: g.y) }
@@ -362,7 +403,8 @@ final class GameEngine {
     }
 
     func waveAtFriends() -> Int {
-        dance()
+        waveTime = 1.7
+        me?.greet()
         guard let creatures else { return 0 }
         var n = 0
         let now = CACurrentMediaTime()
@@ -396,8 +438,16 @@ final class GameEngine {
         }
         let interactive = mode == .village && inputEnabled
         if !interactive { controls.yaw += dt * 0.08 }
+        let wasAirborne = player.airborne
         player.update(dt: dt, t: t, now: now, controls: controls, colliders: theme.colliders, allowInput: interactive)
 
+        waveTime = max(0, waveTime - dt)
+        if interactive {
+            if !wasAirborne && player.airborne { onJump?() }
+            if let message = trail?.collect(pos: player.pos, jumping: player.airborne, waving: waveTime > 0, now: now) {
+                onStar?(message)
+            }
+        }
         if let me {
             me.place(position: player.pos, heading: player.heading)
             var danceEnv: Float = 0
@@ -411,10 +461,12 @@ final class GameEngine {
         for (id, var v) in visitors {
             v.pos.x += (v.target.x - v.pos.x) * k
             v.pos.z += (v.target.z - v.pos.z) * k
-            v.pos.y = WorldLayout.groundHeight(v.pos.x, v.pos.z)
+            v.jumping = max(0, v.jumping - dt)
+            v.waving = max(0, v.waving - dt)
+            v.pos.y = WorldLayout.groundHeight(v.pos.x, v.pos.z) + 10.5 * v.jumping * (0.62 - v.jumping)
             v.heading = angleLerp(v.heading, v.target.ry, k)
             v.instance.place(position: v.pos, heading: v.heading)
-            v.instance.waddle(t: t, moving: v.target.moving ? 1 : 0, airborne: false)
+            v.instance.waddle(t: t, moving: v.target.moving ? 1 : 0, airborne: v.jumping > 0, dance: sin(v.waving / 1.7 * .pi))
             visitors[id] = v
         }
         let camFwd = simd_normalize(player.cameraLook - player.cameraPos)

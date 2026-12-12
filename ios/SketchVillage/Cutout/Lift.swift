@@ -516,4 +516,86 @@ enum Lift {
         guard let packed = pack(rgb, mask, w, h, nil) else { return nil }
         return (packed.cutout, .empty)
     }
+
+    /// Direct ink already has a white background. Preserve disconnected marks, including
+    /// those right on the edge, and turn enclosed white regions into solid paper.
+    static func cutoutFromSketch(_ src: RGBAImage) -> (cutout: CutoutImage, rig: Rig)? {
+        let pad = 12, w = src.width + 24, h = src.height + 24
+        var ink = [UInt8](repeating: 0, count: w * h)
+        var rgb = [Float](repeating: 255, count: w * h * 3)
+        var x0 = w, y0 = h, x1 = -1, y1 = -1
+        for i in 0..<(src.width * src.height) {
+            let p = 4 * i
+            if src.pixels[p + 3] == 0 || min(src.pixels[p], src.pixels[p + 1], src.pixels[p + 2]) >= 235 { continue }
+            let x = i % src.width, y = i / src.width, j = (y + pad) * w + x + pad
+            x0 = min(x0, x); y0 = min(y0, y); x1 = max(x1, x); y1 = max(y1, y)
+            ink[j] = 1
+            for c in 0..<3 { rgb[3 * j + c] = Float(src.pixels[p + c]) }
+        }
+        guard x1 >= 0 else { return nil }
+        let rim = max(4, min(10, Float(max(x1 - x0, y1 - y0)) * 0.015))
+        let mask = invert(floodFromEdge(invert(dilate(ink, w, h, rim)), w, h))
+        guard let cut = pack(rgb, mask, w, h, nil)?.cutout else { return nil }
+        return (cut, sketchRig(cut.image))
+    }
+
+    /// Match the web's normalized 0–1000 eye, mouth and leg coordinates on the trimmed image.
+    private static func sketchRig(_ image: RGBAImage) -> Rig {
+        let mini = image.scaled(max: 224)
+        let w = mini.width, h = mini.height
+        let sx = 1000 / Float(w), sy = 1000 / Float(h)
+        var dark = [UInt8](repeating: 0, count: w * h)
+        for i in 0..<(w * h) {
+            let p = i * 4
+            if mini.pixels[p + 3] > 200 && max(mini.pixels[p], mini.pixels[p + 1], mini.pixels[p + 2]) < 116 {
+                dark[i] = 1
+            }
+        }
+        var rig = Rig.empty
+        let blobs = components(dark, w, h).blobs.filter { $0.area >= 4 && !$0.touchesEdge }
+        let marks: [RigSpot] = blobs.sorted { $0.area > $1.area }.prefix(36).map { b in
+            let x = Float(b.x0 + b.x1 + 1) * sx / 2
+            let y = Float(b.y0 + b.y1 + 1) * sy / 2
+            return RigSpot(c: RigPoint(x, y), w: Float(b.x1 - b.x0 + 1) * sx, h: Float(b.y1 - b.y0 + 1) * sy)
+        }
+        let dots = marks.filter { e in
+            e.c.y >= 100 && e.c.y <= 630 && e.c.x >= 90 && e.c.x <= 910 &&
+            e.w <= 175 && e.h <= 210 && e.w / e.h >= 0.34 && e.w / e.h <= 2.2
+        }
+        var best = Float.infinity
+        for a in dots {
+            for b in dots {
+                let dx = b.c.x - a.c.x, dy = abs(b.c.y - a.c.y), ratio = a.w * a.h / (b.w * b.h)
+                if dx < 105 || dx > 610 || dy > min(80, dx * 0.25) || ratio < 0.33 || ratio > 3 { continue }
+                let score = dy + abs(a.w - b.w) + abs(a.h - b.h) + abs(500 - (a.c.x + b.c.x) / 2) * 0.4
+                if score < best { best = score; rig.eyes = [a, b] }
+            }
+        }
+        if rig.eyes.count == 2 {
+            let l = rig.eyes[0], r = rig.eyes[1], mid = (l.c.x + r.c.x) / 2, span = r.c.x - l.c.x
+            let below = max(l.c.y + l.h / 2, r.c.y + r.h / 2)
+            if let s = marks.first(where: { m in
+                abs(mid - m.c.x) < span * 0.32 && m.c.y - m.h / 2 > below && m.c.y - below < 245 &&
+                m.w >= span * 0.35 && m.w < span * 1.6 && m.h < 190 && m.w > m.h * 1.3
+            }) {
+                rig.mouth = RigMouth(c: s.c, w: s.w, h: s.h, open: false)
+            }
+        }
+        func runs(_ y: Int) -> [Float] {
+            var out = [Float](), x = 0
+            while x < w {
+                if mini.pixels[(y * w + x) * 4 + 3] < 150 { x += 1; continue }
+                let start = x
+                while x < w && mini.pixels[(y * w + x) * 4 + 3] >= 150 { x += 1 }
+                if x - start >= 3 { out.append(Float(start + x) * sx / 2) }
+            }
+            return out
+        }
+        let feet = runs(h * 89 / 100), shins = runs(h * 79 / 100)
+        if feet.count == 2 && shins.count == 2 && feet[1] - feet[0] > 120 &&
+            (0..<2).allSatisfy({ abs(feet[$0] - shins[$0]) < 125 }) {
+            rig.legs = (0..<2).map { RigBone(from: RigPoint(shins[$0], 695), to: RigPoint(feet[$0], 932)) }
+        }
+        return rig
+    }
 }

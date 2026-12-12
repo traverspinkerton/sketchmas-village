@@ -19,13 +19,24 @@
 	<key>CFBundleShortVersionString</key>
 	<string>1.0</string>
 	<key>CFBundleVersion</key>
-	<string>1</string>
+	<string>2</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>app.sketchvillage.ios</string>
+			<key>CFBundleURLSchemes</key>
+			<array><string>sketchvillage</string></array>
+		</dict>
+	</array>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>SVAPIBaseURL</key>
 	<string>$(SV_API_BASE_URL)</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Sketch Village uses the camera to take a photo of your drawing so it can come to life.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Save your village postcard to Photos when you choose Save Image.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Choose a photo of a drawing to bring into your village.</string>
 	<key>NSAppTransportSecurity</key>

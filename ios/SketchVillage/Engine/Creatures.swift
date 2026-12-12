@@ -342,6 +342,16 @@ final class Creatures {
         list.values.map { Collider(x: $0.pos.x, z: $0.pos.z, r: $0.data.size * 0.35) }
     }
 
+    private var walkingFriend: String?
+    private var remaining: Float = 0
+
+    func inviteAlong(_ id: String) {
+        guard let behavior = list[id]?.data.behavior, behavior == "walker" || behavior == "hopper" else { return }
+        if let previous = walkingFriend { list[previous]?.wait = 0.5 }
+        walkingFriend = id
+        remaining = 15
+    }
+
     func react(_ id: String, now: Double) {
         guard let c = list[id] else { return }
         c.reactT = 1
@@ -651,6 +661,11 @@ final class Creatures {
 
     func update(dt: Float, t: Float, now: Double, player: SIMD3<Float>, cameraPos: SIMD3<Float>, cameraForward: SIMD3<Float>, focus: SIMD3<Float>) {
         let cfg = CreatureTierConfig.of(tier)
+        remaining -= dt
+        if remaining <= 0, let previous = walkingFriend {
+            list[previous]?.wait = 0.5
+            walkingFriend = nil
+        }
         giveSpace(dt: dt, player: player, cameraPos: cameraPos, focus: focus)
         for c in list.values {
             let d = c.data
@@ -661,6 +676,12 @@ final class Creatures {
 
             switch d.behavior {
             case "walker", "hopper":
+                let following = d.id == walkingFriend
+                if following {
+                    c.target = player
+                    c.wait = 0
+                    c.walked = 0
+                }
                 if c.wait > 0 {
                     c.wait -= dt
                     if c.wait <= 0 { pickTarget(c) }
@@ -668,15 +689,15 @@ final class Creatures {
                     let dx = c.target.x - c.pos.x, dz = c.target.z - c.pos.z
                     let dist = hypotf(dx, dz)
                     c.walked += dt
-                    if dist < 0.3 || c.walked > 25 {
+                    if dist < (following ? 2.1 : 0.3) || c.walked > 25 {
                         c.walked = 0
                         c.wait = Float.random(in: 1..<4)
                     } else {
                         let hopping = hops
-                        let sp = c.speed * (hopping ? 1.6 : 1) * max(0.7, min(1.6, d.size))
+                        let sp = following ? min(7, dist * 1.45) : c.speed * (hopping ? 1.6 : 1) * max(0.7, min(1.6, d.size))
                         let step = hopping ? (c.hopT > 0 ? sp * dt : 0) : sp * dt
                         var toward = atan2f(dx, dz)
-                        if c.actor != nil && !blocked(c.pos.x, c.pos.z) {
+                        if (following || c.actor != nil) && !blocked(c.pos.x, c.pos.z) {
                             for turn in Creatures.aroundTurns {
                                 let a = toward + turn * c.side
                                 if blocked(c.pos.x + sinf(a) * 0.4, c.pos.z + cosf(a) * 0.4) { continue }
