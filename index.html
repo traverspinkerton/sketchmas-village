@@ -44,23 +44,76 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-7-4.4-9.3-8.6C.9 8.9 3 5 6.6 5c2.1 0 3.6 1.2 5.4 3.1C13.8 6.2 15.3 5 17.4 5 21 5 23.1 8.9 21.3 12.4 19 16.6 12 21 12 21z" fill="currentColor"/></svg>
           <span id="count">0</span>
         </button>
-        <button id="btn-music" class="pill icon kid-audio-pill" aria-pressed="false" title="Music" aria-label="Toggle music">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18.5a2.5 2.5 0 1 1-2.5-2.5c.5 0 1 .1 1.5.4V5l11-2v12.5a2.5 2.5 0 1 1-2.5-2.5c.5 0 1 .1 1.5.4V6.2L9 7.8z" fill="currentColor"/></svg>
+        <button id="btn-photo" class="pill icon" title="Take a postcard" aria-label="Postcard camera">
+          <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linejoin="round">
+            <path d="M4 7h3l2-3h6l2 3h3a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z"/><circle cx="12" cy="13" r="4"/>
+          </svg>
         </button>
-        <button id="btn-invite" class="pill grownup-pill" title="Grown-ups: Invite from another phone" aria-label="Grown-ups: Invite">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h3v3h-3zM18 18h3v3h-3zM18 14h3v2h-3zM14 18h2v3h-2z" fill="currentColor"/></svg>
-          <span class="hide-sm">Invite</span>
-        </button>
-        <!-- [share] -->
-        <button id="btn-share" class="pill grownup-pill" title="Grown-ups: Share this village" aria-label="Grown-ups: Share this village">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l4.5 4.5-1.4 1.4L13 6.8V15h-2V6.8L8.9 8.9 7.5 7.5zM5 12h2v7h10v-7h2v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2z" fill="currentColor"/></svg>
-          <span class="hide-sm">Share</span>
-        </button>
-        <button id="btn-settings" class="pill icon grownup-pill" title="Grown-ups: Village settings" aria-label="Grown-ups: Village settings">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.14 12.94a7.9 7.9 0 0 0 .06-.94c0-.32-.02-.64-.06-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96a7.3 7.3 0 0 0-1.62-.94l-.36-2.54A.48.48 0 0 0 13.93 2h-3.84a.48.48 0 0 0-.48.41l-.36 2.54a7.3 7.3 0 0 0-1.62.94l-2.39-.96a.49.49 0 0 0-.59.22L2.73 8.47a.48.48 0 0 0 .12.61l2.03 1.58c-.04.3-.06.62-.06.94s.02.64.06.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.3.59.22l2.39-.96c.5.38 1.04.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.48-.41l.36-2.54c.58-.24 1.12-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.49.49 0 0 0-.12-.61zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z" fill="currentColor"/></svg>
+        <button id="btn-menu" class="pill" title="Village menu" aria-haspopup="dialog" aria-label="Village menu">
+          <svg viewBox="0 0 24 24" aria-hidden="true" stroke="currentColor" stroke-width="3" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+          <span class="hide-sm">Menu</span>
         </button>
       </nav>
     </header>
+
+    <dialog id="game-menu" class="game-book" aria-labelledby="menu-title">
+      <button class="book-close" aria-label="Close menu">×</button>
+      <h2 id="menu-title">Village menu</h2>
+      <div class="sound-options">
+        <button id="btn-music" class="pill icon kid-audio-pill" aria-pressed="false" title="Music" aria-label="Toggle music">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18.5a2.5 2.5 0 1 1-2.5-2.5c.5 0 1 .1 1.5.4V5l11-2v12.5a2.5 2.5 0 1 1-2.5-2.5c.5 0 1 .1 1.5.4V6.2L9 7.8z" fill="currentColor"/></svg>
+          Music
+        </button>
+        <button id="btn-effects" class="pill" aria-pressed="true">Sound effects</button>
+      </div>
+      <div class="looks">
+        <label for="art-style">Village look</label>
+        <select id="art-style"></select>
+      </div>
+      <p class="menu-hint">Open Star Trail to find stars and meet other players. Tap a walking or hopping drawing to take it for a walk.</p>
+      <h3>For grown-ups</h3>
+      <div class="adult-actions">
+        <button id="btn-invite" class="pill grownup-pill" title="Grown-ups: Invite from another phone" aria-label="Grown-ups: Invite">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h3v3h-3zM18 18h3v3h-3zM18 14h3v2h-3zM14 18h2v3h-2z" fill="currentColor"/></svg>
+          <span>Invite</span>
+        </button>
+        <button id="btn-share" class="pill grownup-pill" title="Grown-ups: Share this village" aria-label="Grown-ups: Share this village">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l4.5 4.5-1.4 1.4L13 6.8V15h-2V6.8L8.9 8.9 7.5 7.5zM5 12h2v7h10v-7h2v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2z" fill="currentColor"/></svg>
+          <span>Share</span>
+        </button>
+        <button id="btn-settings" class="pill icon grownup-pill" title="Grown-ups: Village settings" aria-label="Grown-ups: Village settings">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.14 12.94a7.9 7.9 0 0 0 .06-.94c0-.32-.02-.64-.06-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96a7.3 7.3 0 0 0-1.62-.94l-.36-2.54A.48.48 0 0 0 13.93 2h-3.84a.48.48 0 0 0-.48.41l-.36 2.54a7.3 7.3 0 0 0-1.62.94l-2.39-.96a.49.49 0 0 0-.59.22L2.73 8.47a.48.48 0 0 0 .12.61l2.03 1.58c-.04.3-.06.62-.06.94s.02.64.06.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.3.59.22l2.39-.96c.5.38 1.04.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.48-.41l.36-2.54c.58-.24 1.12-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.49.49 0 0 0-.12-.61zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z" fill="currentColor"/></svg>
+          <span>Settings</span>
+        </button>
+      </div>
+      <button id="leave-world" class="link-btn">Back to title screen</button>
+    </dialog>
+
+    <div id="viewfinder" hidden>
+      <button class="exit-photo" aria-label="Leave postcard camera">×</button>
+      <div class="frame-guide" aria-hidden="true"></div>
+      <div class="photo-controls">
+        <button id="pose">Pose</button>
+        <button id="shutter" aria-label="Take photo"></button>
+        <button id="zoom-photo">Zoom</button>
+      </div>
+      <p>Drag to look around</p>
+    </div>
+    <dialog id="postcard" class="game-book" aria-labelledby="photo-title">
+      <button class="book-close" aria-label="Back to village">×</button>
+      <h2 id="photo-title">Village postcard</h2>
+      <canvas aria-label="A picture of your village"></canvas>
+      <div class="frame-picker" aria-label="Postcard frame">
+        <button>Sunny</button><button>Berry</button><button>Plain</button>
+      </div>
+      <p>Saved photos stay on your device unless you share them.</p>
+      <div class="post-actions">
+        <button id="retake">Retake</button>
+        <button id="save-photo" class="book-action">Save</button>
+        <button id="send-photo" class="book-action" hidden>Share</button>
+      </div>
+      <p role="status" hidden></p>
+    </dialog>
 
     <button id="add" class="add-btn" aria-label="Draw! Add a drawing">
       <svg viewBox="0 0 32 32" aria-hidden="true">
@@ -126,8 +179,9 @@
           <ol class="steps">
             <li><span>1</span>Start a village, or join a friend with their code or link.</li>
             <li><span>2</span>Tap Draw! Sketch on screen, pick a photo, or use the camera.</li>
-            <li><span>3</span>Watch your drawing spring to life. Tap it to say hello!</li>
+            <li><span>3</span>Tap a walking or hopping drawing to go for a walk together!</li>
           </ol>
+          <p>Open Star Trail to collect five stars and earn a buddy. Choose a star on the map to walk there.</p>
           <p>Walk with the arrow keys or WASD. Drag to look around and press Space to jump.</p>
           <p>On touchscreens, drag on the left to walk and on the right to look.</p>
         </div>
@@ -350,14 +404,14 @@
     <!-- Invite panel -->
     <aside id="invite" class="panel invite" aria-label="Invite">
       <div class="panel-head">
-        <h3>🧑‍🤝‍🧑 Invite from a phone</h3>
+        <h3>Play together</h3>
         <button class="close kid-close" data-close="invite" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.8" stroke-linecap="round"/></svg></button>
       </div>
-      <p class="tip">Grown-ups: scan with a phone to add drawings from there. They pop up here straight away!</p>
+      <p class="tip">Scan with a phone or copy the link to join. Open Star Trail and choose Meet here to gather everyone.</p>
       <p id="invite-lock-note" class="tip lock-note" hidden>🔒 This village has a password — visitors will be asked for it.</p>
       <canvas id="qr"></canvas>
       <button id="copy-link" class="big-btn small">Copy link</button>
-      <button id="new-world" class="ghost-btn">Start a brand-new village</button>
+      <button id="new-world" class="ghost-btn">Switch village</button>
     </aside>
 
     <!-- Village settings panel -->

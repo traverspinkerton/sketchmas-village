@@ -202,6 +202,10 @@ export function resolveInitialStyle(search = location.search): GraphicsStyle {
   if (param && (GRAPHICS_STYLE_IDS as readonly string[]).includes(param)) {
     return param as GraphicsStyle;
   }
+  try {
+    const saved = localStorage.getItem("village-look");
+    if (saved && GRAPHICS_STYLE_IDS.includes(saved as GraphicsStyle)) return saved as GraphicsStyle;
+  } catch {}
   return "storybook";
 }
 
@@ -266,7 +270,9 @@ export function createStyleController(theme: Theme, initialTier: GraphicsTier): 
   function setStyle(style: GraphicsStyle, persist = false) {
     if (!(GRAPHICS_STYLE_IDS as readonly string[]).includes(style)) return;
     currentStyle = style;
-    void persist;
+    if (persist) {
+      try { localStorage.setItem("village-look", style); } catch {}
+    }
     syncSettings();
     for (const fn of listeners) fn(currentStyle);
   }

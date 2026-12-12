@@ -260,3 +260,83 @@
   body:has(.celebrate-banner.show) #friend-finder { visibility: hidden; }
   #celebrate-banner { width: max-content; }
 }
+
+/* The village menu keeps the drawing tools and world in reach on small screens. */
+#btn-menu { color: white; background: linear-gradient(#289ef4,#0b75cd); box-shadow: 0 4px #18519a, 0 6px 12px #12457b44; }
+#game-menu { padding: 24px 22px; }
+.sound-options, .adult-actions, .looks, .post-actions, .frame-picker {
+  display: flex; align-items: center; justify-content: center; gap: 10px;
+}
+.sound-options { margin: 20px 0 12px; }
+#game-menu .pill {
+  flex: 1; width: auto; justify-content: center; height: 48px; min-width: 0; padding: 4px;
+  background: white; color: #184173; box-shadow: 0 3px #ccdae9, inset 0 0 0 2px #e2ebf3;
+}
+#game-menu .pill[aria-pressed=true] { background: #147ece; color: white; box-shadow: 0 3px #104785; }
+#game-menu .pill[aria-pressed]::after { content: ""; width: 8px; height: 8px; background: #c7d6e6; border-radius: 50%; }
+#game-menu .pill[aria-pressed=true]::after { background: #91ffb1; }
+.looks { justify-content: space-between; padding: 12px; font-weight: 600; background: #e3f1f9; border-radius: 20px; }
+.looks select { font: inherit; color: inherit; border: 0; background: white; border-radius: 14px; padding: 10px; }
+.menu-hint, #postcard p { font-size: 15px; color: #4c6483; line-height: 1.35; }
+#game-menu h3 { margin: 20px 0 12px; font-size: 18px; }
+#game-menu .adult-actions button { flex-direction: column; gap: 4px; height: 68px; font-size: 15px; border-radius: 19px; }
+#leave-world { margin-top: 22px; }
+@media (max-width: 760px) {
+  .hud-top { flex-wrap: nowrap; gap: 6px; }
+  .hud-top .brand { max-width: none; min-width: 0; flex: 1 1 auto; padding: 7px 9px; gap: 4px; }
+  .hud-actions { flex-wrap: nowrap; gap: 5px; }
+  .hud-actions .pill { padding: 0; min-width: 42px; justify-content: center; height: 44px; }
+  #btn-friends { gap: 2px; padding-inline: 6px; }
+  .hud-actions .hide-sm, .brand .brand-mark { display: none; }
+  .brand h1 { font-size: 16px; }
+  .brand .world-chip { display: flex; font-size: 11px; white-space: nowrap; }
+  #friend-finder { top: calc(77px + var(--safe-t)); }
+  .meet-tip { top: calc(135px + var(--safe-t)); }
+}
+@media (max-width: 370px) {
+  #game-menu { padding-inline: 12px; }
+  #game-menu .pill { font-size: 14px; }
+  .looks { font-size: 14px; padding: 8px; }
+  .looks select { max-width: 60%; }
+  .world-chip { font-size: 0 !important; }
+  .world-chip b { font-size: 10px; }
+  #add { padding-inline: 12px; gap: 4px; font-size: 19px; }
+}
+body.taking-photo > :is(.hud-top, .kid-dock, #add, #hint, #labels, #friend-finder, .trail-ui, .share-chip, #batch-pill, #celebrate-banner, #confetti-canvas) {
+  visibility: hidden;
+}
+#viewfinder:not([hidden]) {
+  position: fixed; inset: 0; color: #163f75; z-index: 9; pointer-events: none;
+  display: flex; align-items: center; flex-direction: column; justify-content: flex-end;
+  padding: 18px 20px calc(12px + var(--safe-b)); background: linear-gradient(transparent 73%, #05234a65);
+}
+#viewfinder button {
+  background: white; box-shadow: 0 4px #afcce5, 0 6px 14px #0d35504d; border-radius: 30px;
+  min-width: 78px; height: 44px; pointer-events: auto; font-weight: 600;
+}
+#viewfinder .exit-photo { position: absolute; top: calc(15px + var(--safe-t)); right: 22px; min-width: 44px; font-size: 27px; }
+#viewfinder #shutter {
+  height: 74px; width: 74px; min-width: 74px; background: #ff4a58; border: 5px solid white;
+  box-shadow: inset 0 0 0 4px #a82540, 0 4px #accce9; border-radius: 50%;
+}
+#viewfinder button:active { transform: translateY(3px); }
+#viewfinder #shutter:disabled { opacity: .65; }
+#viewfinder p { color: white; text-shadow: 0 1px 4px #17223e; margin: 10px 0 0; font-weight: 600; }
+.photo-controls { display: flex; align-items: center; gap: 22px; }
+.frame-guide { position: absolute; inset: 12% 10% 23%; border: 3px solid #fff; border-radius: 22px; opacity: .86; mask: linear-gradient(black,black) top left/44px 44px no-repeat,linear-gradient(black,black) top right/44px 44px no-repeat,linear-gradient(black,black) bottom left/44px 44px no-repeat,linear-gradient(black,black) bottom right/44px 44px no-repeat; }
+#postcard { width: min(94vw,650px); }
+#postcard canvas { display: block; margin: 16px auto; max-height: 48dvh; max-width: 100%; box-shadow: 0 3px 12px #342a1940; }
+.frame-picker button, #retake { padding: 10px 14px; font-weight: 600; font-size: 16px; border-radius: 24px; background: #e1edfa; }
+.frame-picker [aria-pressed=true] { background: #ffda65; box-shadow: inset 0 0 0 2px #e6a31c; color: #60320d; }
+#postcard .book-action { flex: 0 1 140px; }
+#postcard .post-actions { margin-bottom: 9px; }
+#postcard [hidden] { display: none; }
+.compact-hint { display: none; }
+.full-hint { display: contents; }
+@media (max-width: 570px) {
+  .compact-hint { display: block; }
+  .full-hint { display: none; }
+  #postcard h2 { font-size: 23px; margin-inline: 25px; }
+  #postcard { padding-inline: 12px; }
+  #postcard .book-close { right: 7px; top: 8px; }
+}

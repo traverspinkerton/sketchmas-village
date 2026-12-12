@@ -3,7 +3,8 @@ import * as THREE from "three";
 import { CSS2DRenderer } from "three/examples/jsm/renderers/CSS2DRenderer.js";
 import { resolveTheme } from "./theme.ts";
 import { buildWorld, groundHeight, POND, RING_RADIUS, WORLD_RADIUS } from "./world.ts";
-import { createStyleController } from "./graphics.ts";
+import { setupPostcard } from "./postcard.ts";
+import { createStyleController, GRAPHICS_STYLES, type GraphicsStyle } from "./graphics.ts";
 import { createFilamentGraphics } from "./filament/bridge.ts";
 import { loadFilament } from "./filament/loader.ts";
 import { Controls, makeCharacter, Player, waddle, angleLerp, raycastGround, type CharacterModel } from "./player.ts";
@@ -31,7 +32,7 @@ import {
   uploadCreation,
 } from "./net.ts";
 import { createTrail } from "./trail.ts";
-import { babble, boing, footfall, setStride, pop, sparkle, startMusic, stopMusic, tap } from "./audio.ts";
+import { babble, boing, footfall, effectsOn, setEffects, setStride, pop, sparkle, startMusic, stopMusic, tap } from "./audio.ts";
 import {
   DEFAULT_CHARACTER_ID,
   DEFAULT_THEME_SETTINGS,
@@ -355,8 +356,16 @@ async function bootVillage(world: string) {
 
   const hint = $("hint");
   hint.innerHTML = coarse
-    ? "Left to walk <i>·</i> Right to look"
+    ? "Tap to walk · Drag right side to look"
     : "<kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> walk <i>·</i> <kbd>Space</kbd> jump <i>·</i> Drag to look";
+
+  const shortHint = document.createElement("span");
+  shortHint.className = "compact-hint";
+  shortHint.textContent = coarse ? "Tap to walk" : "Click to walk";
+  const fullHint = document.createElement("span");
+  fullHint.className = "full-hint";
+  fullHint.append(...hint.childNodes);
+  hint.append(shortHint, fullHint);
 
   // [kids] Kid-friendly controllers (grown-up gate, celebrations, dance, friend compass)
   const gate = new GrownUpGate();
@@ -561,6 +570,38 @@ async function bootVillage(world: string) {
     },
   });
 
+  const menu = $<HTMLDialogElement>("game-menu");
+  const postcard = setupPostcard({
+    controls, player, graphics, closePanels, toast,
+    guard: (reason, proceed, cancel) => gate.require(reason, proceed, cancel),
+    pose: () => { player.greet(); dance.trigger(); },
+  });
+  $("btn-menu").onclick = () => {
+    closePanels();
+    tap();
+    controls.reset();
+    menu.showModal();
+  };
+  menu.querySelector<HTMLButtonElement>(".book-close")!.onclick = () => menu.close();
+  menu.querySelectorAll(".adult-actions button, #leave-world").forEach(btn => {
+    btn.addEventListener("click", () => menu.close(), { capture: true });
+  });
+  $("leave-world").onclick = () => $("enter-home").click();
+  const effects = $("btn-effects");
+  effects.setAttribute("aria-pressed", String(effectsOn));
+  effects.onclick = () => {
+    setEffects(!effectsOn);
+    effects.setAttribute("aria-pressed", String(effectsOn));
+    tap();
+  };
+  const stylePicker = $<HTMLSelectElement>("art-style");
+  for (const style of GRAPHICS_STYLES) stylePicker.add(new Option(style.label, style.id));
+  stylePicker.value = graphics.style;
+  stylePicker.onchange = () => {
+    graphics.setStyle(stylePicker.value as GraphicsStyle, true);
+    tap();
+  };
+
   function clearVisitors() {
     for (const v of visitors.values()) scene.remove(v.penguin.root);
     visitors.clear();
@@ -572,6 +613,8 @@ async function bootVillage(world: string) {
     live?.close();
     live = null;
     clearVisitors();
+    postcard.exit();
+    gate.close();
     document.querySelectorAll<HTMLDialogElement>("dialog[open]").forEach(d => d.close());
     captureInstance?.close();
     // [share] Don't stack the password prompt under the share landing; "Visit this village" asks instead.
@@ -747,7 +790,7 @@ async function bootVillage(world: string) {
 
   const raycaster = new THREE.Raycaster();
   canvas.addEventListener("pointerup", (e) => {
-    if (controls.dragged || e.button !== 0) return;
+    if (postcard.active || menu.open || gate.isOpen || controls.dragged || e.button !== 0) return;
     const ndc = new THREE.Vector2((e.clientX / window.innerWidth) * 2 - 1, -(e.clientY / window.innerHeight) * 2 + 1);
     raycaster.setFromCamera(ndc, camera);
     const hit = raycaster.intersectObjects(creatures.meshes(), false)[0];
@@ -1217,7 +1260,7 @@ async function bootVillage(world: string) {
   }
   window.addEventListener("keydown", e => {
     if (e.repeat || e.altKey || e.ctrlKey || e.metaKey || (e.target as Element)?.closest?.("input,textarea,dialog")) return;
-    if (!welcomeEl.classList.contains("gone") || gate.isOpen || isCaptureOpen() || sharing.isOpen || sharing.landingOpen || document.querySelector("dialog[open]")) return;
+    if (postcard.active || !welcomeEl.classList.contains("gone") || gate.isOpen || isCaptureOpen() || sharing.isOpen || sharing.landingOpen || document.querySelector("dialog[open]")) return;
     if (e.key.toLowerCase() === "m") trail.open();
     if (e.key.toLowerCase() === "e") $("btn-dance").click();
   });
@@ -1225,7 +1268,7 @@ async function bootVillage(world: string) {
   const settingsEl = $("settings");
   runLoop(
     (dt, t, now) => {
-      const blocked = trail.isOpen || sharing.isOpen || isCaptureOpen() || !welcomeEl.classList.contains("gone") || settingsEl.classList.contains("open") || sharing.landingOpen || gate.isOpen; // [kids]
+      const blocked = menu.open || postcard.active || trail.isOpen || sharing.isOpen || isCaptureOpen() || !welcomeEl.classList.contains("gone") || settingsEl.classList.contains("open") || sharing.landingOpen || gate.isOpen; // [kids]
       if (!blocked) {
         player.update(dt, t, controls, env.colliders, camera, true, now);
         if (!hintGone && player.speed > 1) {

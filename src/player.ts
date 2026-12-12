@@ -53,6 +53,7 @@ export function raycastGround(ray: THREE.Ray, maxDist = 55): { x: number; z: num
 }
 
 export class Controls {
+  photoMode = false;
   keys = new Set<string>();
   joy = { x: 0, y: 0, active: false };
   yaw = 0;
@@ -78,7 +79,7 @@ export class Controls {
     el.style.touchAction = "none";
     window.addEventListener("keydown", (e) => {
       if ((e.target as HTMLElement)?.closest?.("input,textarea,select,dialog[open],[contenteditable=true]")) return;
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (this.photoMode || e.ctrlKey || e.metaKey || e.altKey) return;
       this.keys.add(e.key.toLowerCase());
       if (e.key === " ") {
         if (!e.repeat) this.jumpRequested = true;
@@ -144,7 +145,7 @@ export class Controls {
     // Touch on the left zone prepares the floating virtual joystick (appears once thumb moves past tap slop
     // so tapping characters or ground on the left side never flashes the joystick).
     const leftCutoff = window.innerWidth * 0.44;
-    if (e.pointerType === "touch" && e.clientX < leftCutoff && this.joyId === null && !this.pinch) {
+    if (!this.photoMode && e.pointerType === "touch" && e.clientX < leftCutoff && this.joyId === null && !this.pinch) {
       this.joyId = e.pointerId;
       this.joyMoved = false;
       this.joyOrigin = this.clampJoyOrigin(e.clientX, e.clientY);
@@ -517,6 +518,7 @@ export class Player {
     root.rotation.y = this.heading;
     const previousSteps = motion.steps;
     waddle(this.penguin, t, this.speed / 4.6, this.airborne, dt);
+    if (controls.photoMode) this.penguin.eyes.scale.y = 1;
     this.steps += motion.steps - previousSteps;
 
     // Third-person orbit camera.
