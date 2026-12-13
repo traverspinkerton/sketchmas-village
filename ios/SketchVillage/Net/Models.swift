@@ -414,15 +414,8 @@ enum VillageCode {
     }
 
     /// makeVillageCode() in shared.ts.
-    static func make(from name: String) -> String {
-        var slug = name.lowercased().folding(options: .diacriticInsensitive, locale: .init(identifier: "en_US_POSIX"))
-        slug = slug.replacingOccurrences(of: "[^a-z0-9]+", with: "-", options: .regularExpression)
-        slug = slug.replacingOccurrences(of: "^-+|-+$", with: "", options: .regularExpression)
-        slug = String(slug.prefix(28)).replacingOccurrences(of: "-+$", with: "", options: .regularExpression)
-        let base = slug.count >= 2 ? slug : "village"
-        var suffix = ""
-        for _ in 0..<4 { suffix.append(chars[Int(UInt8.random(in: 0...255)) % chars.count]) }
-        return "\(base)-\(suffix)"
+    static func make() -> String {
+        String((0..<16).map { _ in chars.randomElement()! })
     }
 
     /// cleanName() in shared.ts.

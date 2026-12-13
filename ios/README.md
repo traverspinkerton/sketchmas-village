@@ -70,7 +70,7 @@ Arguments go into the `NSUserDefaults` argument domain.
 | `-sv.simShadows YES` | Forces sun shadows on in the Simulator (see Known differences). |
 | `-sv.logStats YES` | Logs FPS, frame time, quality tier, and renderable count every second. |
 | `-sv.visit <id\|name\|index>` | Moves the player to visit a specific creation once loaded. |
-| `-sv.ingestPhoto <path>` | Feeds a local image file directly through the Draw/magic upload flow (`-sv.ingestArtist <name>` sets the optional artist, `-sv.ingestCopies <n>` queues it n times). |
+| `-sv.ingestPhoto <path>` | Feeds a local image file directly through the Draw/magic upload flow (`-sv.ingestCopies <n>` queues it n times). |
 | `-sv.saveMagicFixtures <dir>` | (Debug) Saves raw `/look` and `/lift` JSON responses to `<dir>`. |
 | `-sv.replayMagicFixtures <dir>` | (Debug) Replays saved `/look` and `/lift` JSON responses from `<dir>` without calling the AI endpoints. |
 
@@ -167,7 +167,7 @@ Material mapping for the native runtime objects (`Cartoon.swift`):
   - `move` messages are throttled to 100 ms, as on the web.
 
 **`UI/`** contains:
-- Home: continue the last village, create a village with a world picker and optional password, join by code or link, recent villages.
+- Home: continue the last village, create a village with a world picker and a required guest password, join by code or link and password, recent villages.
 - Village HUD:
   - Village card and buttons for character, friends, invite QR and settings.
   - Find Friend pill with a direction arrow, plus a floating magic-progress pill when jobs are running in the background.
@@ -179,11 +179,12 @@ Material mapping for the native runtime objects (`Cartoon.swift`):
   - Toasts, the "Meet …" celebration and the welcome card.
 - Sheets:
   - **Draw!** opens a finger sketchpad with adjustable brush size, fill, eraser and undo/redo. Customize a friend's movement, eyes and name. Sketches send a local cutout and rig directly to the village.
-  - **Photo** opens a two-step flow matching `index.html #capture` / `src/capture.ts` — camera or multi-photo picker (up to 60 photos) with optional "Who drew it?", followed by the magic progress view (tilted paper card, spotlight box, sweep shimmer, rotating lift lines, multi-photo thumbnail strip, "Keep playing while I work"). Auto-dismisses when a drawing steps out of its paper in the village.
+  - **Photo** opens a two-step flow matching `index.html #capture` / `src/capture.ts` — camera or multi-photo picker (up to 60 photos) with a cloud AI disclosure, followed by the magic progress view (tilted paper card, spotlight box, sweep shimmer, rotating lift lines, multi-photo thumbnail strip, "Keep playing while I work"). Auto-dismisses when a drawing steps out of its paper in the village.
   - Character and scarf picker.
-  - Friends list with "Go see!" and swipe-to-remove.
-  - Invite: QR code and share link.
-  - Grown-up settings: rename, password, graphics style.
+  - Friends list with "Go see!" and owner-only swipe-to-remove. Up to 150 drawings can appear at once. Adding or restoring another friend moves the longest-active drawing to Saved drawings, preserving its original creation date.
+  - **Friends → Saved drawings** opens a grown-up check on the creator device. Browse 24 drawings at a time, pull down to refresh, restore a friend, or confirm permanent deletion. Archived deletion uses `?archived=1` to avoid accidentally deleting a friend restored in another session. Guest devices cannot open the archive.
+  - The creator device can show an invite QR code or share a link. Visitors need the guest password.
+  - Grown-up settings include local sound and graphics. Only the creator device can rename the village or change its guest password. A password change signs out guests and keeps the owner connected.
   - Unlock and Debug (style, tier, FPS, API URL).
 
 Touch controls match `Controls` in `player.ts`:

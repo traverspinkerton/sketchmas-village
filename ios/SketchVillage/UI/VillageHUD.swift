@@ -105,7 +105,7 @@ struct VillageHUD: View {
                 .accessibilityLabel("Leave village")
                 VStack(alignment: .leading, spacing: 1) {
                     Text(model.info?.name ?? "Village").font(SV.font(17, .heavy)).foregroundStyle(SV.ink).lineLimit(1)
-                    Text(model.info?.id ?? "").foregroundStyle(SV.pine).font(SV.font(12)).lineLimit(1)
+                    Text(model.isVillageOwner ? "Village owner" : "Guest").foregroundStyle(SV.pine).font(SV.font(12)).lineLimit(1)
                 }
                 Spacer(minLength: 0)
                 PostcardButton(model: model)
@@ -125,9 +125,11 @@ struct VillageHUD: View {
                 }
                 .buttonStyle(PillButtonStyle())
                 .accessibilityLabel("Drawings")
-                Button { open(.invite) } label: { Image(systemName: "qrcode").font(.system(size: 20, weight: .bold)).frame(width: 44, height: 44) }
-                    .buttonStyle(PillButtonStyle())
-                    .accessibilityLabel("Invite")
+                if model.isVillageOwner {
+                    Button { open(.invite) } label: { Image(systemName: "qrcode").font(.system(size: 20, weight: .bold)).frame(width: 44, height: 44) }
+                        .buttonStyle(PillButtonStyle())
+                        .accessibilityLabel("Invite")
+                }
                 Button { model.openDraw() } label: { Image(systemName: "photo.on.rectangle.angled").font(.system(size: 19)).frame(width: 44, height: 44) }
                     .buttonStyle(PillButtonStyle())
                     .accessibilityLabel("Photograph or choose a drawing")
@@ -381,9 +383,15 @@ struct FriendsSheet: View {
     @EnvironmentObject var model: AppModel
     var onVisit: () -> Void
     @State private var confirm: Creation?
+    @State private var showSaved = false
     var body: some View {
         NavigationStack {
             List {
+                if model.isVillageOwner {
+                    Button { showSaved = true } label: {
+                        Label("Saved drawings", systemImage: "archivebox")
+                    }
+                }
                 if model.creations.isEmpty {
                     Text("No drawings yet. Tap Draw! to add the first friend.").font(SV.font(15, .medium)).foregroundStyle(SV.inkSoft)
                 }
@@ -401,11 +409,20 @@ struct FriendsSheet: View {
                                 .padding(.horizontal, 10).padding(.vertical, 6).background(SV.pine, in: Capsule())
                         }
                     }
-                    .swipeActions { Button("Remove", role: .destructive) { confirm = c } }
+                    .swipeActions {
+                        if model.isVillageOwner { Button("Remove", role: .destructive) { confirm = c } }
+                    }
                 }
             }
             .navigationTitle("Friends (\(model.creations.count))")
             .navigationBarTitleDisplayMode(.inline)
+            .sheet(isPresented: $showSaved) {
+                if model.isVillageOwner, let world = model.info?.id {
+                    GrownUpSheet(reason: "manage saved drawings") {
+                        SavedDrawings(world: world)
+                    }
+                }
+            }
             .sheet(item: $confirm) { drawing in
                 ScrollView {
                     GrownUpCheck(reason: "remove \(drawing.name) from the village", cancel: { confirm = nil }) {
@@ -416,6 +433,125 @@ struct FriendsSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
+    }
+}
+
+private struct SavedDrawings: View {
+    @EnvironmentObject private var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    let world: String
+    @State private var items: [Creation] = []
+    @State private var next: String?
+    @State private var pending: Creation?
+    @State private var busy = false
+    @State private var loaded = false
+    @State private var message: String?
+    @State private var issue: String?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Text("Up to 150 friends can play at once. When the village is full, adding or restoring a friend saves the one who has been playing longest here.")
+                    if let message { Text(message).foregroundStyle(SV.pine) }
+                    if let issue {
+                        Text(issue).foregroundStyle(SV.berry)
+                        Button("Refresh") { Task { await refresh() } }
+                    }
+                    if busy { ProgressView("Updating…") }
+                    if loaded && items.isEmpty && !busy && issue == nil {
+                        Text("No saved drawings yet.").foregroundStyle(.secondary)
+                    }
+                }
+                ForEach(items) { c in
+                    HStack {
+                        AsyncImage(url: API.shared.imageURL(world: world, id: c.id)) {
+                            $0.resizable().scaledToFit()
+                        } placeholder: { Image(systemName: "photo") }
+                        .frame(width: 52, height: 52)
+                        Text(c.name).font(SV.font(17, .heavy))
+                        Spacer()
+                        Button("Restore") { Task { await change(c, deleting: false) } }
+                            .buttonStyle(.bordered).tint(SV.pine)
+                        Button(role: .destructive) { pending = c } label: {
+                            Image(systemName: "trash").frame(width: 44, height: 44)
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Delete \(c.name)")
+                    }
+                }
+                if let next {
+                    Button("Load more") { Task { await refresh(before: next) } }
+                }
+            }
+            .disabled(busy)
+            .refreshable { await refresh() }
+            .navigationTitle("Saved drawings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            }
+            .alert("Delete this drawing?", isPresented: Binding(
+                get: { pending != nil }, set: { if !$0 { pending = nil } }
+            ), presenting: pending) { drawing in
+                Button("Delete", role: .destructive) { Task { await change(drawing, deleting: true) } }
+                Button("Cancel", role: .cancel) {}
+            } message: { drawing in
+                Text("This permanently deletes \(drawing.name). You can’t undo it.")
+            }
+            .task { await refresh() }
+            .onChange(of: model.creations.map(\.id)) { _, ids in
+                guard !busy else { return }
+                let active = Set(ids)
+                items.removeAll { active.contains($0.id) }
+                message = "The village changed. Pull down to refresh saved drawings."
+            }
+        }
+    }
+
+    private func refresh(before: String? = nil) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        message = nil
+        await load(before: before)
+        if before == nil { await model.refreshActiveDrawings(world: world) }
+    }
+
+    private func load(before: String? = nil) async {
+        issue = nil
+        do {
+            let page = try await API.shared.listArchive(world, before: before)
+            if before == nil { items = [] }
+            var seen = Set(items.map(\.id))
+            items.append(contentsOf: page.creations.filter { seen.insert($0.id).inserted })
+            next = page.next
+            loaded = true
+        } catch {
+            issue = "Couldn’t load saved drawings. Check your connection and refresh."
+        }
+    }
+
+    private func change(_ c: Creation, deleting: Bool) async {
+        guard !busy, model.isVillageOwner, model.info?.id == world else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            if deleting {
+                try await API.shared.deleteCreation(world, id: c.id, archived: true)
+                message = "Deleted \(c.name)."
+            } else {
+                let swapped = try await model.restoreSaved(c, world: world)
+                message = swapped ? "\(c.name) is back! Another friend moved here." : "\(c.name) is back in the village!"
+            }
+            items.removeAll { $0.id == c.id }
+        } catch {
+            message = "Couldn’t complete that change. Check the latest drawings before trying again."
+            await model.refreshActiveDrawings(world: world)
+        }
+        // A restore can put a different drawing at the front of the archive.
+        // Always refresh, including when server state changed under us.
+        await load()
     }
 }
 
@@ -453,17 +589,20 @@ struct SettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var password = ""
-    @State private var removePassword = false
     @State private var error: String?
     @State private var showDebug = false
     var body: some View {
         NavigationStack {
             Form {
                 Section("Sound") { AudioControls() }
-                Section("Village name") { TextField("Name", text: $name) }
-                Section("Password") {
-                    SecureField(model.info?.locked == true ? "New password" : "Add a password", text: $password)
-                    if model.info?.locked == true { Toggle("Remove password", isOn: $removePassword) }
+                if model.isVillageOwner {
+                    Section("Village name") { TextField("Name", text: $name) }
+                    Section("Guest password") {
+                        SecureField("New password (8–128 characters)", text: $password)
+                        Text("Changing the password signs out all guests.").font(.footnote)
+                    }
+                } else {
+                    Section("Guest access") { Text("You can visit and draw. Use the device that created this village to invite guests, change settings or remove drawings.") }
                 }
                 if let error { Text(error).foregroundStyle(SV.berry) }
                 Section("Graphics") {
@@ -478,9 +617,10 @@ struct SettingsSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
+                    Button(model.isVillageOwner ? "Save" : "Done") {
+                        guard model.isVillageOwner else { dismiss(); return }
                         Task {
-                            let pw: String?? = removePassword ? .some(nil) : (password.isEmpty ? nil : .some(password))
+                            let pw = password.isEmpty ? nil : password
                             let n = VillageCode.cleanName(name, max: 40)
                             error = await model.saveSettings(name: n.isEmpty || n == model.info?.name ? nil : n, password: pw)
                             if error == nil { dismiss() }

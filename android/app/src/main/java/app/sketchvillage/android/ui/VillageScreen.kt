@@ -86,7 +86,7 @@ val CHARACTERS = listOf(
 
 fun characterMeta(id: String) = CHARACTERS.firstOrNull { it.id == id } ?: CHARACTERS[0]
 
-private enum class Panel { None, Menu, Trail, Sketch, Character, Friends, Invite, Settings, Debug }
+private enum class Panel { None, Menu, Trail, Sketch, Character, Friends, Archive, Invite, Settings, Debug }
 
 @Composable
 fun VillageScreen(deps: AppDeps, code: String, justEntered: Boolean, onLeave: () -> Unit) {
@@ -112,6 +112,7 @@ fun VillageScreen(deps: AppDeps, code: String, justEntered: Boolean, onLeave: ()
         when {
             gate != null -> gate = null
             drawStep != null -> drawStep = null
+            panel == Panel.Archive -> panel = Panel.Friends
             else -> panel = Panel.None
         }
     }
@@ -142,7 +143,6 @@ fun VillageScreen(deps: AppDeps, code: String, justEntered: Boolean, onLeave: ()
             Hud(
                 session, scene,
                 onPanel = { p -> panel = if (panel == p) Panel.None else p },
-                onGate = { reason, run -> gate = reason to run },
             )
             // Background magic progress pill (#batch-pill)
             val mq = session.magicQueue
@@ -267,24 +267,37 @@ fun VillageScreen(deps: AppDeps, code: String, justEntered: Boolean, onLeave: ()
                         Text("Village menu", style = svText(23, 700))
                         AudioControls()
                         PostcardButton(scene)
-                        GhostButton("Invite a friend", Modifier.fillMaxWidth()) {
-                            gate = "invite from another phone" to { panel = Panel.Invite }
-                        }
-                        GhostButton("Village settings", Modifier.fillMaxWidth()) {
-                            gate = "open Village Settings" to { panel = Panel.Settings }
+                        if (session.isOwner) {
+                            GhostButton("Invite a friend", Modifier.fillMaxWidth()) {
+                                gate = "invite from another phone" to { panel = Panel.Invite }
+                            }
+                            GhostButton("Village settings", Modifier.fillMaxWidth()) {
+                                gate = "open Village Settings" to { panel = Panel.Settings }
+                            }
+                        } else {
+                            Text("You can visit and draw. Use the device that created this village to invite guests, change settings or remove drawings.", style = svText(15, 500, Sv.InkSoft))
                         }
                         GhostButton("Return home", Modifier.fillMaxWidth()) { panel = Panel.None; onLeave() }
                     }
                 }
                 Panel.Character -> Sheet(onClose = { panel = Panel.None }) { CharacterPanel(deps, scene, session) }
                 Panel.Friends -> Sheet(onClose = { panel = Panel.None }) {
-                    FriendsPanel(session, onVisit = { c ->
+                    FriendsPanel(session, onArchive = {
+                        gate = "manage saved drawings" to { panel = Panel.Archive }
+                    }, onVisit = { c ->
                         panel = Panel.None
                         scene.visit(c.id)
                         session.showToast("🧭 Saying hello to ${c.name}!")
                     }, onRemove = { c ->
                         gate = "remove ${c.name} from the village" to { scope.launch { session.deleteCreation(c) } }
                     })
+                }
+                Panel.Archive -> {
+                    if (session.isOwner && !session.needsUnlock) {
+                        Sheet(onClose = { panel = Panel.Friends }) { ArchivePanel(session) }
+                    } else {
+                        LaunchedEffect(Unit) { panel = Panel.None }
+                    }
                 }
                 Panel.Invite -> Sheet(onClose = { panel = Panel.None }) {
                     InvitePanel(session, onShare = {
@@ -307,7 +320,7 @@ fun VillageScreen(deps: AppDeps, code: String, justEntered: Boolean, onLeave: ()
         if (session.needsUnlock) UnlockOverlay(session, onHome = onLeave)
         val activeDrawStep = drawStep
         if (activeDrawStep != null && scene != null) {
-            DrawFlow(deps, session, activeDrawStep, onClose = { drawStep = null })
+            DrawFlow(session, activeDrawStep, onClose = { drawStep = null })
         }
         gate?.let { (reason, run) ->
             GrownUpGate(reason, onCancel = { gate = null }, onPass = { gate = null; run() })
@@ -329,19 +342,13 @@ private fun DockButton(icon: String, label: String, bg: Brush, edge: Color, fg: 
 }
 
 @Composable
-private fun Hud(session: VillageSession, scene: VillageScene, onPanel: (Panel) -> Unit, onGate: (String, () -> Unit) -> Unit) {
+private fun Hud(session: VillageSession, scene: VillageScene, onPanel: (Panel) -> Unit) {
     val info = session.info
-    val clipboard = LocalClipboardManager.current
     Column(Modifier.fillMaxWidth().safeDrawingPadding().padding(horizontal = 10.dp, vertical = 10.dp), horizontalAlignment = Alignment.End) {
         Row(
             Modifier.fillMaxWidth().shadow(8.dp, RoundedCornerShape(999.dp)).clip(RoundedCornerShape(999.dp)).background(Sv.Frost)
                 .combinedClickable(
-                    onClick = {
-                        onGate("copy the village link") {
-                            clipboard.setText(AnnotatedString(session.deps.api.shareLink(session.code)))
-                            session.showToast("Link copied! Share it so others can visit.")
-                        }
-                    },
+                    onClick = { onPanel(Panel.Menu) },
                     onLongClick = { onPanel(Panel.Debug) },
                 )
                 .padding(start = 12.dp, end = 16.dp, top = 6.dp, bottom = 6.dp),
@@ -352,10 +359,7 @@ private fun Hud(session: VillageSession, scene: VillageScene, onPanel: (Panel) -
             Column {
                 Text(info?.name ?: session.code, style = svText(18, 700), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
-                    buildAnnotatedString {
-                        append(if (info?.locked == true) "🔒 village · " else "village · ")
-                        withStyle(SpanStyle(color = Sv.Pine, fontWeight = FontWeight(600))) { append(session.code) }
-                    },
+                    if (session.isOwner) "Village owner" else "Guest",
                     style = svText(12, 500, Sv.InkSoft), maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -440,10 +444,14 @@ private fun CharacterPanel(deps: AppDeps, scene: VillageScene, session: VillageS
 }
 
 @Composable
-private fun FriendsPanel(session: VillageSession, onVisit: (Creation) -> Unit, onRemove: (Creation) -> Unit) {
+private fun FriendsPanel(session: VillageSession, onArchive: () -> Unit, onVisit: (Creation) -> Unit, onRemove: (Creation) -> Unit) {
     val items = session.creations.sortedByDescending { it.createdAt }
     Text("Friends in this village (${items.size})", style = svText(22, 700, Sv.Berry))
     Spacer(Modifier.height(10.dp))
+    if (session.isOwner) {
+        GhostButton("🔒 Saved drawings", Modifier.fillMaxWidth(), onClick = onArchive)
+        Spacer(Modifier.height(10.dp))
+    }
     if (items.isEmpty()) {
         Text("No drawings yet. Tap 🖍️ Draw! to bring your first friend to life.", style = svText(16, 400, Sv.InkSoft))
         return
@@ -459,7 +467,7 @@ private fun FriendsPanel(session: VillageSession, onVisit: (Creation) -> Unit, o
                     }
                     Text("🧭 Go see!", style = svText(13, 600, Color.White), modifier = Modifier.clip(RoundedCornerShape(999.dp)).background(Sv.Pine).padding(horizontal = 10.dp, vertical = 6.dp))
                 }
-                Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (session.isOwner) Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("Grown-ups:", style = svText(12, 500, Sv.InkSoft), modifier = Modifier.weight(1f))
                     Text("Remove", style = svText(13, 600, Sv.Berry), modifier = Modifier.clip(RoundedCornerShape(999.dp)).clickable { onRemove(c) }.padding(horizontal = 10.dp, vertical = 4.dp))
                 }
@@ -498,20 +506,14 @@ private fun SettingsPanel(session: VillageSession, onDone: () -> Unit) {
     var name by remember { mutableStateOf(info?.name ?: "") }
     var preset by remember { mutableStateOf(info?.theme?.preset ?: "christmas") }
     var password by remember { mutableStateOf("") }
-    var remove by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Text("Village settings", style = svText(22, 700, Sv.Berry))
         Field("Village name") { SvInput(name, { name = it }, "Village name", capitalize = true) }
         Field("Theme") { ThemePicker(preset) { preset = it } }
-        Field(if (info?.locked == true) "Change password" else "Password") { SvInput(password, { password = it }, "Set a password", password = true) }
-        if (info?.locked == true) {
-            Row(Modifier.clickable { remove = !remove }, verticalAlignment = Alignment.CenterVertically) {
-                Text(if (remove) "☑" else "☐", style = svText(20))
-                Text(" Remove the password (anyone with the link can enter)", style = svText(14, 400))
-            }
-        }
+        Field("Guest password") { SvInput(password, { password = it }, "New password (8–128 characters)", password = true) }
+        Text("Changing the password signs out all guests.", style = svText(14, 500, Sv.InkSoft))
         BigButton(if (busy) "Saving…" else "Save changes", Modifier.fillMaxWidth(), fontSize = 16, enabled = !busy) {
             busy = true
             scope.launch {
@@ -520,7 +522,6 @@ private fun SettingsPanel(session: VillageSession, onDone: () -> Unit) {
                     clean.takeIf { it.isNotEmpty() && it != info?.name },
                     if (preset != info?.theme?.preset) ThemeSettings(preset) else null,
                     password.takeIf { it.isNotEmpty() },
-                    remove,
                 )
                 busy = false
                 if (ok) onDone()

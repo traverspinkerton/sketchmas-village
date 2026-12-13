@@ -131,7 +131,6 @@ struct SketchPad: View {
     @State private var friend: Newcomer?
     @State private var thumbnail: UIImage?
     @State private var name = ["Pogo", "Mochi", "Sprinkles", "Jellybean", "Waffles", "Noodle"].randomElement()!
-    @State private var artist = UserDefaults.standard.string(forKey: "artist") ?? ""
     @State private var eyes = false
     @State private var motion = SketchMotion.hopper
 
@@ -314,8 +313,8 @@ struct SketchPad: View {
                     }
                 }.pickerStyle(.segmented)
                 Toggle("Googly eyes", isOn: $eyes).tint(SV.pine)
-                TextField("Artist’s first name (optional)", text: $artist).textFieldStyle(.roundedBorder)
-                    .onChange(of: artist) { _, value in artist = String(value.prefix(24)) }
+                Text("Use a made-up name. Everyone in the village can see this friend.")
+                    .font(SV.font(14, .medium)).foregroundStyle(SV.inkSoft)
                 action("Bring to life!") { send(draft) }
             }
             .font(SV.font(17)).padding(.bottom, 12).frame(maxWidth: 460)
@@ -346,8 +345,6 @@ struct SketchPad: View {
         guard !busy else { return }
         var next = draft
         let chosen = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        next.artist = VillageCode.cleanName(artist, max: 24)
-        UserDefaults.standard.set(next.artist, forKey: "artist")
         next.identity = UploadIdentity(kind: "doodle", name: chosen.isEmpty ? "Pogo" : chosen, greeting: motion.greeting,
                                        behavior: motion.behavior, size: 1.7, alive: true, facing: "front", hasEyes: !eyes)
         if eyes { next.rig.eyes = []; next.rig.mouth = nil }

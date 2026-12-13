@@ -42,6 +42,7 @@ final class AppModel: ObservableObject {
     private var magicCancellable: AnyCancellable?
     private weak var view: GameUIView?
     private var live: LiveSocket?
+    private var receivedHello = false
     private var toastTask: Task<Void, Never>?
     private var homeTheme = ThemeAsset.load("christmas")
 
@@ -51,6 +52,12 @@ final class AppModel: ObservableObject {
     private var entranceTail: Task<Void, Never> = Task {}
 
     var theme: ThemeAsset { engine?.theme ?? homeTheme }
+
+    // UI hint only. The Worker verifies the signed role for each change.
+    var isVillageOwner: Bool {
+        guard let code = info?.id else { return false }
+        return API.shared.token(code)?.hasPrefix("owner-") == true
+    }
 
     // MARK: Engine
 
@@ -205,7 +212,6 @@ final class AppModel: ObservableObject {
         // Automation: `-sv.ingestPhoto <path>` feeds a local photo through the full capture/magic flow.
         if let path = UserDefaults.standard.string(forKey: "sv.ingestPhoto"), !path.isEmpty,
            let img = UIImage(contentsOfFile: path) {
-            let artist = UserDefaults.standard.string(forKey: "sv.ingestArtist") ?? ""
             Task { [weak self] in
                 try? await Task.sleep(nanoseconds: 1_200_000_000)
                 guard let self else { return }
@@ -213,7 +219,7 @@ final class AppModel: ObservableObject {
                 self.openDraw(camera: true)
                 guard let photo = await PackedPhoto.pack({ img }) else { return }
                 // `-sv.ingestCopies <n>` queues the same photo n times.
-                self.ingestPhotos(Array(repeating: photo, count: max(1, UserDefaults.standard.integer(forKey: "sv.ingestCopies"))), artist: artist)
+                self.ingestPhotos(Array(repeating: photo, count: max(1, UserDefaults.standard.integer(forKey: "sv.ingestCopies"))))
             }
         }
     }
@@ -221,6 +227,7 @@ final class AppModel: ObservableObject {
     private func startLive() {
         guard let code = info?.id else { return }
         live?.close()
+        receivedHello = false
         live = LiveSocket(world: code, onMessage: { [weak self] m in self?.handle(m) },
                           onAuthError: { [weak self] in self?.promptUnlock("The village password was updated. Enter the new password to continue.") })
     }
@@ -242,6 +249,11 @@ final class AppModel: ObservableObject {
                 flash("\(CharacterMeta.of(visitor.character).emoji) waved hello!", seconds: 1.5)
             }
         case .hello(_, _, let players):
+            // Reconnection only includes players. Catch up on missed archive swaps too.
+            if receivedHello, let code = info?.id {
+                Task { await refreshActiveDrawings(world: code) }
+            }
+            receivedHello = true
             engine.removeAllVisitors()
             meetInvitation = nil
             players.forEach { engine.upsertVisitor($0) }
@@ -345,10 +357,8 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func ingestPhotos(_ photos: [PackedPhoto], unreadable: Int = 0, artist rawArtist: String) {
+    func ingestPhotos(_ photos: [PackedPhoto], unreadable: Int = 0) {
         guard let queue = magicQueue else { return }
-        let artist = VillageCode.cleanName(rawArtist, max: 24)
-        UserDefaults.standard.set(artist, forKey: "artist")
         if unreadable > 0 {
             flash(photos.isEmpty ? "That photo wouldn’t open. Try another one!" : "One of those photos wouldn’t open, so I skipped it.")
         }
@@ -356,7 +366,7 @@ final class AppModel: ObservableObject {
         if !queue.busy { magicAdded = 0 }
         queue.tidy()
         magicAdded += photos.count
-        let jobs = photos.map { queue.add(photo: $0, artist: artist) }
+        let jobs = photos.map { queue.add(photo: $0, artist: "") }
         drawSelectedJobId = jobs.first?.id
         drawSheetStep = .magic
         drawSheetOpen = true
@@ -386,7 +396,7 @@ final class AppModel: ObservableObject {
         inFlightUploads += 1
         let creation: Creation
         do {
-            creation = try await API.shared.uploadCreation(code, .init(
+            let result = try await API.shared.uploadCreation(code, .init(
                 image: blobs.image,
                 preview: blobs.preview,
                 hint: "",
@@ -398,6 +408,12 @@ final class AppModel: ObservableObject {
                 identity: n.identity,
                 rig: n.rig
             ))
+            guard info?.id == code else { throw CancellationError() }
+            creation = result.creation
+            if let archived = result.archivedId {
+                remove(archived)
+                flash("A friend moved to Saved drawings to make room.")
+            }
             ownIds.insert(creation.id)
             inFlightUploads -= 1
         } catch {
@@ -444,13 +460,37 @@ final class AppModel: ObservableObject {
     }
 
     func remove(_ id: String) {
+        // If a previously uploaded friend is restored later, accept the socket event.
+        ownIds.remove(id)
         creations.removeAll { $0.id == id }
         engine?.creatures?.remove(id)
         if findFriendId == id { findFriendId = creations.first?.id }
     }
 
+    func refreshActiveDrawings(world: String) async {
+        guard info?.id == world else { return }
+        let previous = Set(creations.map(\.id))
+        guard let list = try? await API.shared.listCreations(world),
+              info?.id == world, !needsUnlock,
+              previous == Set(creations.map(\.id)) else { return }
+        let active = Set(list.map(\.id))
+        for id in previous.subtracting(active) { remove(id) }
+        for c in list where !previous.contains(c.id) { add(c, celebrate: false) }
+    }
+
+    /// Apply the REST result even when the WebSocket is offline. Both add and remove
+    /// are idempotent so a socket update arriving first is harmless.
+    func restoreSaved(_ c: Creation, world: String) async throws -> Bool {
+        guard isVillageOwner, info?.id == world else { throw CancellationError() }
+        let result = try await API.shared.restore(world, id: c.id)
+        guard info?.id == world else { throw CancellationError() }
+        if let archived = result.archivedId { remove(archived) }
+        add(result.creation, celebrate: false)
+        return result.archivedId != nil
+    }
+
     func delete(_ c: Creation) async {
-        guard let code = info?.id else { return }
+        guard isVillageOwner, let code = info?.id else { return }
         do {
             try await API.shared.deleteCreation(code, id: c.id)
             remove(c.id)
@@ -530,7 +570,15 @@ final class AppModel: ObservableObject {
     func unlock(password: String) async -> String? {
         guard let code = info?.id else { return "No village" }
         do {
-            info = try await API.shared.unlock(code, password: password)
+            let unlocked = try await API.shared.unlock(code, password: password)
+            // Before unlock the server only provides a generic theme and title.
+            if unlocked.theme.preset != info?.theme.preset, let engine {
+                try await engine.loadWorld(theme: ThemeAsset.load(unlocked.theme.preset))
+                engine.enterVillage(code)
+                creations = []
+            }
+            info = unlocked
+            RecentVillages.remember(unlocked)
             needsUnlock = false
             showWelcome = true
             syncInput()
@@ -543,11 +591,11 @@ final class AppModel: ObservableObject {
 
     // MARK: Settings
 
-    func saveSettings(name: String?, password: String??) async -> String? {
-        guard let code = info?.id else { return nil }
+    func saveSettings(name: String?, password: String?) async -> String? {
+        guard isVillageOwner, let code = info?.id else { return "Use the device that created this village." }
         do {
             info = try await API.shared.updateSettings(code, name: name, theme: nil, password: password)
-            if password != nil { live?.reconnect() }
+            // Only guest credentials change when the owner updates the password.
             flash("Village settings saved!")
             return nil
         } catch let e as APIError where e.isAuth {

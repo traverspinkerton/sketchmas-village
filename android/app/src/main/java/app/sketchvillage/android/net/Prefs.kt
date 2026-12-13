@@ -25,9 +25,10 @@ class Prefs(context: Context) {
         get() = sp.getString("scarf", null)
         set(v) = sp.edit().putString("scarf", v).apply()
 
-    var artist: String
-        get() = sp.getString("artist", "") ?: ""
-        set(v) = sp.edit().putString("artist", v).apply()
+    init {
+        // Earlier builds remembered an optional artist name across villages.
+        if (sp.contains("artist")) sp.edit().remove("artist").apply()
+    }
 
     var style: String?
         get() = sp.getString("graphics-style", null)

@@ -162,12 +162,14 @@ private fun HomeCard(deps: AppDeps, onEnter: (String, Boolean) -> Unit, initial:
 
         if (tab == "create") {
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Field("Village name") { SvInput(name, { name = it }, "e.g. Maya’s Village", capitalize = true) }
+                Field("Village name") { SvInput(name, { name = it }, "e.g. Maple Hollow", capitalize = true) }
                 Field("Theme") { ThemePicker(preset) { preset = it } }
-                Field("Password (optional)") { SvInput(password, { password = it }, "Leave blank so anyone with the link can enter", password = true) }
+                Text("Only this device can change village settings and remove drawings. The guest password lets others visit and draw.", style = svText(14, 500, Sv.InkSoft))
+                Field("Guest password (8–128 characters)") { SvInput(password, { password = it }, "Share only with invited guests", password = true) }
                 error?.let { Text(it, style = svText(14, 500, Sv.Berry)) }
                 BigButton(if (busy) "✨ Building village…" else "🚀 Make Village!", Modifier.fillMaxWidth(), fontSize = 22, enabled = !busy) {
                     val clean = Village.cleanName(name, Village.MAX_VILLAGE_NAME_LENGTH)
+                    if (password.trim().length < 8) { error = "Choose a guest password with at least 8 characters."; return@BigButton }
                     if (clean.isEmpty()) { error = "Please give your village a name."; return@BigButton }
                     busy = true; error = null
                     scope.launch {
@@ -175,7 +177,7 @@ private fun HomeCard(deps: AppDeps, onEnter: (String, Boolean) -> Unit, initial:
                             var created: WorldWithToken? = null
                             var newCode = ""
                             for (attempt in 0 until 3) {
-                                newCode = Village.makeVillageCode(clean)
+                                newCode = Village.makeVillageCode()
                                 try {
                                     created = deps.api.createWorld(newCode, clean, ThemeSettings(preset), password.ifEmpty { null })
                                     break

@@ -154,7 +154,6 @@ fun SketchPad(session: VillageSession, onDismiss: () -> Unit) {
     var issue by remember { mutableStateOf<String?>(null) }
     var draft by remember { mutableStateOf<SketchDraft?>(null) }
     var name by remember { mutableStateOf(listOf("Pogo", "Mochi", "Sprinkles", "Jellybean", "Waffles", "Noodle").random()) }
-    var artist by remember { mutableStateOf(session.deps.prefs.artist) }
     var eyes by remember { mutableStateOf<Boolean?>(null) }
     var motion by remember { mutableStateOf(Motion.Hop) }
 
@@ -197,8 +196,7 @@ fun SketchPad(session: VillageSession, onDismiss: () -> Unit) {
             motion.behavior, 1.7f, alive = true, facing = "front", hasEyes = eyes != true)
         val rig = friend.made.rig
         val chosen = if (eyes == true) rig.copy(eyes = emptyList(), mouth = null) else rig
-        session.deps.prefs.artist = artist.trim()
-        val newcomer = Newcomer(friend.made.cutout, chosen, identity, friend.paper, artist.trim(), false)
+        val newcomer = Newcomer(friend.made.cutout, chosen, identity, friend.paper, "", false)
         busy = true
         scope.launch {
             try {
@@ -261,7 +259,7 @@ fun SketchPad(session: VillageSession, onDismiss: () -> Unit) {
                             Text("Googly eyes", style = svText(17, 500), modifier = Modifier.weight(1f))
                             Switch(checked = eyes == true, onCheckedChange = { eyes = it })
                         }
-                        SvInput(artist, { artist = it.take(24) }, "Artist’s first name (optional)", capitalize = true)
+                        Text("Use a made-up name. Everyone in the village can see this friend.", style = svText(14, 500, Sv.InkSoft))
                         BigButton("Bring to life!", Modifier.fillMaxWidth(), enabled = !busy) { send(friend) }
                     }
                 }

@@ -7,7 +7,7 @@ struct HomeView: View {
     @State private var name = ""
     @State private var preset = "christmas"
     @State private var password = ""
-    @State private var showPassword = false
+    @State private var showPassword = true
     @State private var joinCode = ""
     @State private var busy = false
     @State private var error: String?
@@ -110,7 +110,7 @@ struct HomeView: View {
     private var createForm: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Village name").font(SV.font(14)).foregroundStyle(SV.inkSoft)
-            TextField("e.g. Maya’s Village", text: $name)
+            TextField("e.g. Maple Hollow", text: $name)
                 .font(SV.font(17, .medium))
                 .padding(12)
                 .background(.white, in: RoundedRectangle(cornerRadius: 16))
@@ -120,14 +120,16 @@ struct HomeView: View {
                 ForEach(ThemeAsset.ids, id: \.self) { id in themeCard(id) }
             }
             DisclosureGroup(isExpanded: $showPassword) {
-                SecureField("Password (optional)", text: $password)
+                SecureField("Guest password (8–128 characters)", text: $password)
                     .padding(12)
                     .background(.white, in: RoundedRectangle(cornerRadius: 14))
             } label: {
-                Text("🔒 Grown-ups: Add a password (optional)").font(SV.font(14)).foregroundStyle(SV.ink)
+                Text("🔒 Grown-ups: Private village").font(SV.font(14)).foregroundStyle(SV.ink)
             }
             .padding(12)
             .background(Color.white.opacity(0.7), in: RoundedRectangle(cornerRadius: 18))
+            Text("Only this device can change village settings and remove drawings. The guest password lets others visit and draw.")
+                .font(SV.font(14, .medium)).foregroundStyle(SV.ink)
             Button { create() } label: {
                 HStack { if busy { ProgressView().tint(.white) }; Text("✨ Create village!").font(SV.font(19, .heavy)) }
                     .frame(maxWidth: .infinity).padding(.vertical, 14)
@@ -211,6 +213,11 @@ struct HomeView: View {
     private func create() {
         let clean = VillageCode.cleanName(name, max: 40)
         guard !clean.isEmpty else { error = "Give your village a name first!"; return }
+        guard password.trimmingCharacters(in: .whitespacesAndNewlines).count >= 8 else {
+            showPassword = true
+            error = "Choose a guest password with at least 8 characters."
+            return
+        }
         busy = true
         error = nil
         Task {

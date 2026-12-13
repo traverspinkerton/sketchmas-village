@@ -6,7 +6,7 @@
 
 Hold a drawing up to your phone or laptop camera and it hops out of the page into a cozy 3D village you can walk around in, together with friends and family.
 
-**[▶ Try it live](https://sketchvillage.app)** · [How it works](#how-it-works) · [Run it locally](#run-it-locally) · [iOS](./ios) · [Android](./android)
+**[Website](https://sketchvillage.app)** · [How it works](#how-it-works) · [Run it locally](#run-it-locally) · [iOS](./ios) · [Android](./android)
 
 <img src="public/og-default.png" alt="A paper drawing of a star becoming a 3D character" width="720">
 
@@ -28,13 +28,19 @@ Sketch Village is a drawing toy for kids and the grown-ups around them. A child 
 
 - **Draw on real paper.** No drawing app needed: use crayons, markers, whatever is to hand. Drop in up to 60 photos at once.
 - **It really comes alive.** Each drawing gets a name, a greeting, a size and a way of moving (walker, hopper, flyer, vehicle or still). Friends drawn on the same sheet come along too.
-- **Shared villages.** Every village has its own link (like `/w/maple-street-a4k9`). Everyone who opens it sees new drawings and each other's characters live. Use **Invite** to scan a QR code: draw on a phone and watch it pop up on the laptop.
-- **Six seasons.** Christmas, Winter, Spring, Summer, Autumn and Halloween, with your own colours, weather and an optional password.
-- **Share the magic.** Make a share card or short video of any drawing for messages and social media, with no third-party scripts.
-- **Made for families.** Only first names are ever shown, password-protected villages stay private, and AI use has daily limits.
+- **Shared villages.** Guests need a village code or invitation link and a password. The creating device controls settings and deletion. Changing the password disconnects guests.
+- **Six seasons.** Christmas, Winter, Spring, Summer, Autumn and Halloween.
+- **Family postcards.** A grown-up can export a picture. Public sharing links are disabled.
+
 - **Web, iOS and Android.** All three use the same renderer and materials, so they look the same everywhere.
 
-### Playing on the web
+### Prelaunch builds
+
+The public build (`pnpm build`) contains the [landing page](launch.html). Run `pnpm dev` for the development game and visit `/launch.html` for the marketing preview. `pnpm build:game` creates a separate local game build in `dist-game`. Keep that build private until mobile-created accounts can authorize browser sessions. The Worker still serves native API requests.
+
+**Migration warning** — Review [the launch plan](docs/launch-plan.md) before merging to main or deploying. Existing villages have no owner credential and need a recovery plan. Clearing local data loses the new owner credential.
+
+### Playing on the web in development
 
 Choose **New Village**, **Join Village** or **Continue**. Explore as a penguin, bunny, bear, fox, cat or frog. Tap **Draw!** to sketch with a finger or pointer. Choose **Bring to life!** when you’re ready. For paper drawings, use **Camera**, **Pick photo** or drag and drop a photo.
 
@@ -121,6 +127,7 @@ pnpm typecheck
 pnpm test
 pnpm build
 pnpm exec playwright install chromium
+pnpm test:homepage
 pnpm test:village
 ```
 
@@ -161,7 +168,7 @@ docs/                Design notes: AI costs, renderer migration
 
 ### Sharing and privacy details
 
-Sharing a village or drawing uploads a share card, and the link (`/w/<village>` or `/s/<village>/<id>`) gets Open Graph tags so previews show the card. Only the drawing you chose becomes public, the artist's first name is left out unless you tick the box, and deleting a drawing removes its public card. Password-protected villages get a generic preview with no name or card. See [`worker/share.ts`](./worker/share.ts) and [`src/share.ts`](./src/share.ts).
+Invitation previews are generic. The API checks access to artwork and restricts settings and removal to the creator. A village displays up to 150 drawings. When another arrives, the longest-active drawing moves to **Friends → Saved drawings**. The owner can restore it or delete it after a grown-up check. Guests can see active drawings only. Review [the parent drafts](docs/parents/README.md) for remaining prelaunch work.
 
 ## Credits
 

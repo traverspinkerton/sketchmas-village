@@ -4,6 +4,11 @@ import SwiftUI
 struct SketchVillageApp: App {
     @StateObject private var model = AppModel()
 
+    init() {
+        // Earlier builds remembered an optional artist name across villages.
+        UserDefaults.standard.removeObject(forKey: "artist")
+    }
+
     var body: some Scene {
         WindowGroup {
             RootView()

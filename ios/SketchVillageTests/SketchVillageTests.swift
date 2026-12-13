@@ -171,10 +171,9 @@ final class VillageCodeTests: XCTestCase {
     }
 
     func testMake() {
-        let c = VillageCode.make(from: "Maya’s Village")
-        XCTAssertTrue(c.hasPrefix("maya-s-village-"))
+        let c = VillageCode.make()
+        XCTAssertEqual(c.count, 16)
         XCTAssertTrue(VillageCode.isValid(c))
-        XCTAssertTrue(VillageCode.make(from: "!").hasPrefix("village-"))
     }
 
     func testSpawnSpotIsInFront() {
@@ -552,5 +551,28 @@ final class AdventureTests: XCTestCase {
             XCTAssertTrue(restored.buddy)
             XCTAssertEqual(restored.best, 8.8, accuracy: 0.01)
         }
+    }
+}
+
+final class ArchiveTests: XCTestCase {
+    private let drawing = #"{"id":"friend","name":"Pogo","kind":"doodle","behavior":"hopper","facing":"front","size":1.7,"greeting":"Hi","x":0,"z":1,"aspect":1,"createdAt":123}"#
+
+    func testPagePreservesOpaqueCursorAndFinalPage() throws {
+        let data = Data(#"{"creations":[\#(drawing)],"next":"abc-5"}"#.utf8)
+        let page = try JSONDecoder().decode(API.ArchivePage.self, from: data)
+        XCTAssertEqual(page.creations.first?.name, "Pogo")
+        XCTAssertEqual(page.next, "abc-5")
+        let last = try JSONDecoder().decode(API.ArchivePage.self, from: Data(#"{"creations":[],"next":null}"#.utf8))
+        XCTAssertNil(last.next)
+        XCTAssertTrue(last.creations.isEmpty)
+    }
+
+    func testActivationWithAndWithoutDisplacement() throws {
+        let data = Data(#"{"creation":\#(drawing),"archivedId":"previous"}"#.utf8)
+        let swap = try JSONDecoder().decode(API.Activation.self, from: data)
+        XCTAssertEqual(swap.creation.id, "friend")
+        XCTAssertEqual(swap.archivedId, "previous")
+        let freeSpace = Data(#"{"creation":\#(drawing),"archivedId":null}"#.utf8)
+        XCTAssertNil(try JSONDecoder().decode(API.Activation.self, from: freeSpace).archivedId)
     }
 }

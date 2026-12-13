@@ -18,6 +18,7 @@ import { CREATION_ID_RE } from "../src/shareTypes.ts";
 import { hashPassword, randomTokenSecret, signAccessToken, verifyAccessToken, verifyPassword } from "./auth.ts";
 
 const SCARF_COLORS = ["#e63946", "#2a9d8f", "#f4a261", "#8e5cd9", "#3a86ff", "#ff70a6", "#06d6a0", "#ffbe0b"];
+const ARCHIVE_PAGE_SIZE = 24;
 const MAX_BACKOFF_MS = 300_000;
 
 interface MetaRow {
@@ -74,6 +75,16 @@ export class World extends DurableObject<Env> {
       created_at INTEGER NOT NULL
     )`);
     this.sql.exec("CREATE INDEX IF NOT EXISTS idx_creations_created_at ON creations (created_at)");
+    // Only the active set lives in creations. Keep the same image keys and JSON
+    // when moving drawings, including those created before the archive existed.
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS archive (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT,
+      id TEXT NOT NULL UNIQUE,
+      data TEXT NOT NULL
+    )`);
+    // Separate the creating device's capability from the rotating guest secret.
+    // Legacy villages without a verified creator cannot be claimed by a visitor.
+    this.sql.exec("CREATE TABLE IF NOT EXISTS owner (id INTEGER PRIMARY KEY CHECK (id = 1), secret TEXT NOT NULL)");
     this.sql.exec(`CREATE TABLE IF NOT EXISTS meta (
       id INTEGER PRIMARY KEY CHECK (id = 1),
       name TEXT NOT NULL,
@@ -96,8 +107,12 @@ export class World extends DurableObject<Env> {
     return this.metaCache;
   }
 
+  private ownerSecret(): string | undefined {
+    return this.sql.exec<{ secret: string }>("SELECT secret FROM owner WHERE id = 1").toArray()[0]?.secret;
+  }
+
   private hasCreations(): boolean {
-    return this.sql.exec("SELECT 1 FROM creations LIMIT 1").toArray().length > 0;
+    return this.sql.exec("SELECT 1 FROM creations UNION ALL SELECT 1 FROM archive LIMIT 1").toArray().length > 0;
   }
 
   private parseTheme(raw: string): ThemeSettings {
@@ -132,16 +147,21 @@ export class World extends DurableObject<Env> {
     return this.toWorldInfo(worldId, this.readMeta());
   }
 
-  async checkAccess(token: string | null): Promise<{ allowed: boolean; locked: boolean }> {
+  async checkAccess(token: string | null): Promise<{ allowed: boolean; locked: boolean; owner: boolean }> {
     const meta = this.readMeta();
-    if (!meta || !meta.password_hash) return { allowed: true, locked: false };
+    if (!meta || !meta.password_hash) return { allowed: false, locked: !!meta, owner: false };
+    if (token?.startsWith("owner-")) {
+      const secret = this.ownerSecret();
+      const owner = !!secret && await verifyAccessToken(token, secret);
+      return { allowed: owner, locked: true, owner };
+    }
     const allowed = await verifyAccessToken(token, meta.token_secret);
-    return { allowed, locked: true };
+    return { allowed: allowed && this.readMeta()?.token_secret === meta.token_secret, locked: true, owner: false };
   }
 
   async createWorld(
     worldId: string,
-    input: { name: string; theme: ThemeSettings; password?: string },
+    input: { name: string; theme: ThemeSettings; password: string },
   ): Promise<CreateWorldResult> {
     if (this.readMeta() || this.hasCreations()) {
       return { ok: false, status: 409, error: "A village with that code already exists." };
@@ -149,7 +169,8 @@ export class World extends DurableObject<Env> {
     const now = Date.now();
     const theme = sanitizeThemeSettings(input.theme);
     const tokenSecret = randomTokenSecret();
-    const hashed = input.password ? await hashPassword(input.password) : null;
+    const hashed = await hashPassword(input.password);
+    if (this.readMeta()) return { ok: false, status: 409, error: "Village already exists." };
 
     this.sql.exec(
       `INSERT INTO meta (
@@ -158,9 +179,9 @@ export class World extends DurableObject<Env> {
       ) VALUES (1, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
       input.name,
       JSON.stringify(theme),
-      hashed?.hash ?? null,
-      hashed?.salt ?? null,
-      hashed?.iters ?? null,
+      hashed.hash,
+      hashed.salt,
+      hashed.iters,
       tokenSecret,
       now,
       now,
@@ -168,17 +189,15 @@ export class World extends DurableObject<Env> {
     this.metaCache = undefined;
 
     const world = this.toWorldInfo(worldId, this.readMeta());
-    if (hashed) {
-      const token = await signAccessToken(tokenSecret);
-      return { ok: true, world, token };
-    }
-    return { ok: true, world };
+    const ownerSecret = randomTokenSecret();
+    this.sql.exec("INSERT INTO owner (id, secret) VALUES (1, ?)", ownerSecret);
+    return { ok: true, world, token: await signAccessToken(ownerSecret, "owner") };
   }
 
   async unlock(worldId: string, password: string): Promise<UnlockResult> {
     const meta = this.readMeta();
     if (!meta || !meta.password_hash || !meta.password_salt) {
-      return { ok: true, world: this.toWorldInfo(worldId, meta) };
+      return { ok: false, status: 403, error: "This village needs owner recovery." };
     }
 
     const now = Date.now();
@@ -198,6 +217,7 @@ export class World extends DurableObject<Env> {
       iters: meta.password_iters ?? 100_000,
     });
 
+    if (this.readMeta()?.token_secret !== meta.token_secret) return { ok: false, status: 401, error: "Password changed." };
     if (!valid) {
       const failed = meta.failed_attempts + 1;
       const backoffMs = failed >= 2 ? Math.min(MAX_BACKOFF_MS, 1000 * 2 ** (failed - 2)) : 0;
@@ -221,6 +241,8 @@ export class World extends DurableObject<Env> {
     input: { name?: string; theme?: ThemeSettings; password?: string | null },
   ): Promise<{ world: WorldInfo; token?: string }> {
     const existing = this.readMeta();
+    const ownerSecret = this.ownerSecret();
+    if (!existing || !ownerSecret) throw new Error("Owner recovery required");
     const now = Date.now();
     const oldTheme = existing ? this.parseTheme(existing.theme) : { ...DEFAULT_THEME_SETTINGS };
     const nextName = input.name !== undefined ? input.name : (existing?.name ?? worldId);
@@ -233,13 +255,7 @@ export class World extends DurableObject<Env> {
     let tokenSecret = existing?.token_secret ?? randomTokenSecret();
     let authChanged = false;
 
-    if (input.password === null || input.password === "") {
-      // Remove password protection; rotate secret for hygiene.
-      passwordHash = null;
-      passwordSalt = null;
-      passwordIters = null;
-      tokenSecret = randomTokenSecret();
-    } else if (typeof input.password === "string" && input.password.length > 0) {
+    if (input.password) {
       const hashed = await hashPassword(input.password);
       passwordHash = hashed.hash;
       passwordSalt = hashed.salt;
@@ -266,34 +282,20 @@ export class World extends DurableObject<Env> {
     this.metaCache = undefined;
 
     const world = this.toWorldInfo(worldId, this.readMeta());
-    this.broadcast({
-      t: "settings",
-      name: world.name,
-      theme: world.theme,
-      locked: world.locked,
-      themeChanged,
-      authChanged,
-    });
-
-    if (authChanged) {
-      // Force all existing WebSockets to re-authenticate with the new password.
-      for (const ws of this.ctx.getWebSockets()) {
-        try {
-          ws.close(4001, "Password changed");
-        } catch {}
+    for (const ws of this.ctx.getWebSockets()) {
+      const revoked = authChanged && !this.ctx.getTags(ws).includes("owner");
+      this.send(ws, { t: "settings", name: world.name, theme: world.theme,
+        locked: world.locked, themeChanged, authChanged: revoked });
+      if (revoked) {
+        try { ws.close(4001, "Password changed"); } catch {}
       }
     }
-
-    if (passwordHash) {
-      const token = await signAccessToken(tokenSecret);
-      return { world, token };
-    }
-    return { world };
+    return { world, token: await signAccessToken(ownerSecret, "owner") };
   }
 
   async list(): Promise<Creation[]> {
     return this.sql
-      .exec<{ data: string }>("SELECT data FROM creations ORDER BY created_at ASC")
+      .exec<{ data: string }>("SELECT data FROM creations ORDER BY created_at, id")
       .toArray()
       .map((row) => JSON.parse(row.data) as Creation);
   }
@@ -321,37 +323,77 @@ export class World extends DurableObject<Env> {
     return true;
   }
 
-  /** Adds a creation; returns ids of old creations evicted to stay under the cap. */
-  async add(creation: Creation): Promise<string[]> {
-    this.sql.exec(
-      "INSERT OR REPLACE INTO creations (id, data, created_at) VALUES (?, ?, ?)",
-      creation.id,
-      JSON.stringify(creation),
-      creation.createdAt,
-    );
-    const evicted = this.sql
-      .exec<{ id: string }>(
-        "SELECT id FROM creations ORDER BY created_at DESC LIMIT -1 OFFSET ?",
-        MAX_CREATIONS_PER_WORLD,
-      )
-      .toArray()
-      .map((r) => r.id);
-    if (evicted.length > 0) {
-      const placeholders = evicted.map(() => "?").join(",");
-      this.sql.exec(`DELETE FROM creations WHERE id IN (${placeholders})`, ...evicted);
-      for (const id of evicted) this.broadcast({ t: "removed", id });
-    }
-    this.broadcast({ t: "creation", creation });
-    return evicted;
+  async imageAccess(token: string | null, id: string): Promise<"locked" | "missing" | "ok"> {
+    const access = await this.checkAccess(token);
+    if (!access.allowed) return "locked";
+    if (this.sql.exec("SELECT 1 FROM creations WHERE id = ?", id).toArray().length) return "ok";
+    if (access.owner && this.sql.exec("SELECT 1 FROM archive WHERE id = ?", id).toArray().length) return "ok";
+    return "missing";
   }
 
-  async remove(id: string): Promise<boolean> {
-    const result = this.sql.exec("DELETE FROM creations WHERE id = ?", id);
-    if (result.rowsWritten > 0) {
-      this.broadcast({ t: "removed", id });
-      return true;
+  async listArchive(before: number): Promise<{ creations: Creation[]; next: string | null }> {
+    const rows = this.sql.exec<{ seq: number; data: string }>(
+      "SELECT seq, data FROM archive WHERE seq < ? ORDER BY seq DESC LIMIT ?", before, ARCHIVE_PAGE_SIZE + 1,
+    ).toArray();
+    const page = rows.slice(0, ARCHIVE_PAGE_SIZE);
+    return {
+      creations: page.map(row => JSON.parse(row.data) as Creation),
+      next: rows.length > page.length ? String(page.at(-1)!.seq) : null,
+    };
+  }
+
+  // Runs inside a transaction. created_at orders arrivals in the scene, while
+  // the JSON retains the original creation date through any number of restores.
+  private activate(creation: Creation): string | null {
+    const { total, newest } = this.sql.exec<{ total: number; newest: number | null }>(
+      "SELECT COUNT(*) AS total, MAX(created_at) AS newest FROM creations",
+    ).one();
+    let archivedId: string | null = null;
+    if (total >= MAX_CREATIONS_PER_WORLD) {
+      archivedId = this.sql.exec<{ id: string }>("SELECT id FROM creations ORDER BY created_at, id LIMIT 1").one().id;
+      this.sql.exec("INSERT INTO archive (id, data) SELECT id, data FROM creations WHERE id = ?", archivedId);
+      this.sql.exec("DELETE FROM creations WHERE id = ?", archivedId);
     }
-    return false;
+    this.sql.exec("INSERT INTO creations (id, data, created_at) VALUES (?, ?, ?)",
+      creation.id, JSON.stringify(creation), Math.max(Date.now(), (newest ?? 0) + 1));
+    return archivedId;
+  }
+
+  private announceArrival(creation: Creation, archivedId: string | null) {
+    if (archivedId) this.broadcast({ t: "removed", id: archivedId });
+    this.broadcast({ t: "creation", creation });
+  }
+
+  async add(creation: Creation): Promise<string | null> {
+    const archivedId = this.ctx.storage.transactionSync(() => this.activate(creation));
+    this.announceArrival(creation, archivedId);
+    return archivedId;
+  }
+
+  async restore(id: string): Promise<"missing" | "active" | { creation: Creation; archivedId: string | null }> {
+    const result = this.ctx.storage.transactionSync(() => {
+      const row = this.sql.exec<{ data: string }>("SELECT data FROM archive WHERE id = ?", id).toArray()[0];
+      if (!row) return this.sql.exec("SELECT 1 FROM creations WHERE id = ?", id).toArray().length ? "active" as const : "missing" as const;
+      const creation = JSON.parse(row.data) as Creation;
+      this.sql.exec("DELETE FROM archive WHERE id = ?", id);
+      return { creation, archivedId: this.activate(creation) };
+    });
+    if (typeof result !== "string") this.announceArrival(result.creation, result.archivedId);
+    return result;
+  }
+
+  async remove(id: string, archived: boolean): Promise<"removed" | "changed" | "missing"> {
+    const result = archived
+      ? this.sql.exec("DELETE FROM archive WHERE id = ?", id)
+      : this.sql.exec("DELETE FROM creations WHERE id = ?", id);
+    if (!result.rowsWritten) {
+      const other = archived
+        ? this.sql.exec("SELECT 1 FROM creations WHERE id = ?", id)
+        : this.sql.exec("SELECT 1 FROM archive WHERE id = ?", id);
+      return other.toArray().length ? "changed" : "missing";
+    }
+    if (!archived) this.broadcast({ t: "removed", id });
+    return "removed";
   }
 
   private getPlayer(ws: WebSocket): PlayerState | null {
@@ -379,7 +421,7 @@ export class World extends DurableObject<Env> {
     const id = crypto.randomUUID().slice(0, 8);
     const color = SCARF_COLORS[Math.floor(Math.random() * SCARF_COLORS.length)]!;
     const me: PlayerState = { id, color, character: DEFAULT_CHARACTER_ID, x: 0, z: 6, ry: 0, moving: false };
-    this.ctx.acceptWebSocket(server);
+    this.ctx.acceptWebSocket(server, [access.owner ? "owner" : "guest"]);
     server.serializeAttachment(me);
     this.players.set(server, me);
 

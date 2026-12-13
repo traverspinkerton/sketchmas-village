@@ -1,3 +1,4 @@
+import type { GrownUpGate } from "./kids.ts";
 import { setupSketchpad } from "./sketchpad.ts";
 import { oops, shutter, tap } from "./audio.ts";
 import { cutoutFromSketch } from "./lift.ts";
@@ -44,7 +45,7 @@ export class Capture {
   private shownState = "";
   private added = 0;
 
-  constructor(private queue: MagicQueue, private onToast: (html: string, ms?: number) => void) {
+  constructor(private queue: MagicQueue, private onToast: (html: string, ms?: number) => void, private gate: GrownUpGate) {
     this.video.playsInline = true;
     this.video.muted = true;
     // [mobile] Ensure inline playback on iOS Safari and pause/resume camera across backgrounding.
@@ -72,7 +73,7 @@ export class Capture {
         $("sketch-hint").hidden = false;
         return;
       }
-      const friend = makeFriend(cutout, paper, $<HTMLInputElement>("artist").value.trim());
+      const friend = makeFriend(cutout, paper, "");
       const send = () => {
         this.queue.tidy();
         this.added = this.queue.busy ? this.added + 1 : 1;
@@ -118,15 +119,7 @@ export class Capture {
       upload.value = "";
       if (files.length) void this.ingestFiles(files);
     };
-    const artist = $<HTMLInputElement>("artist");
-    try {
-      artist.value = localStorage.getItem("artist") ?? "";
-    } catch {}
-    artist.oninput = () => {
-      try {
-        localStorage.setItem("artist", artist.value.trim());
-      } catch {}
-    };
+    try { localStorage.removeItem("artist"); } catch {}
     this.setupDragAndDrop();
     window.addEventListener("keydown", (e) => {
       if (e.key === "Escape" && this.isOpen && !$<HTMLDialogElement>("friend-studio").open) this.close();
@@ -233,7 +226,7 @@ export class Capture {
     c.width = Math.round(v.w);
     c.height = Math.round(v.h);
     c.getContext("2d")!.drawImage(this.video, v.x, v.y, v.w, v.h, 0, 0, c.width, c.height);
-    this.start([c]);
+    this.review([c]);
   }
 
   async ingestFiles(raw: File[]) {
@@ -251,22 +244,38 @@ export class Capture {
       try {
         photos.push(await photoFromFile(file));
       } catch (err) {
-        console.warn("Unreadable photo", file.name, err);
+        console.warn("Unreadable photo");
       }
     }
     if (photos.length < files.length) {
       oops();
       this.onToast(photos.length ? "One of those photos wouldn’t open, so I skipped it." : "That photo wouldn’t open. Try another one!");
     }
-    if (photos.length) this.start(photos);
+    if (photos.length) this.review(photos);
+  }
+
+  private review(photos: HTMLCanvasElement[]) {
+    const review = $<HTMLDialogElement>("photo-review");
+    if (this.gate.isOpen || review.open || document.body.classList.contains("mode-locked")) return;
+    this.close();
+    this.gate.require("review a photo before sending it", () => {
+      const preview = $("photo-thumbnails");
+      preview.replaceChildren(...photos);
+      review.returnValue = "cancel";
+      review.onclose = () => {
+        preview.replaceChildren();
+        review.onclose = null;
+        if (review.returnValue === "send" && !document.body.classList.contains("mode-locked")) this.start(photos);
+      };
+      review.showModal();
+    });
   }
 
   private start(photos: HTMLCanvasElement[]) {
     if (!this.queue.busy) this.added = 0;
     this.queue.tidy();
     this.added += photos.length;
-    const artist = $<HTMLInputElement>("artist").value.trim();
-    const jobs = photos.map((p) => this.queue.add(p, artist));
+    const jobs = photos.map((p) => this.queue.add(p, ""));
     this.openMagic(jobs[0]);
   }
 
