@@ -73,6 +73,7 @@ test("sends OpenRouter Decisions request with google/gemini-decision-2, plain st
 
   const body = JSON.parse(seenInit.body);
   assert.equal(body.model, MODERATION_MODEL);
+  assert.deepEqual(body.provider, { sort: "latency" });
   assert.deepEqual(Object.keys(body.questions), Object.keys(MODERATION_QUESTIONS));
   for (const q of Object.values(body.questions)) {
     assert.equal(q.type, "noul");
@@ -84,11 +85,11 @@ test("sends OpenRouter Decisions request with google/gemini-decision-2, plain st
   assert.equal(body.state[2], "greeting: Hello friend!");
   assert.deepEqual(body.state[3], {
     type: "image_url",
-    image_url: { url: "data:image/jpeg;base64,/9j/4A==" },
+    image_url: { url: "data:image/jpeg;base64,/9j/4A==", detail: "low" },
   });
   assert.deepEqual(body.state[4], {
     type: "image_url",
-    image_url: { url: "data:image/png;base64,iVBORw==" },
+    image_url: { url: "data:image/png;base64,iVBORw==", detail: "low" },
   });
 });
 
@@ -176,6 +177,59 @@ test("fails closed with error status on HTTP failure, network error, or incomple
   );
   assert.equal(incomplete.status, "error");
   assert.equal(incomplete.allowed, false);
+});
+
+test("hedges slow requests and aborts the slower attempt when the backup finishes first", async () => {
+  let calls = 0;
+  let firstAborted = false;
+  const fetchImpl = async (_url, init) => {
+    const attempt = ++calls;
+    if (attempt === 1) {
+      return new Promise((_, reject) => {
+        init.signal.addEventListener("abort", () => {
+          firstAborted = true;
+          reject(new Error("aborted"));
+        });
+      });
+    }
+    return new Response(JSON.stringify({ answers: allSafeAnswers() }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  };
+
+  const result = await moderateContent(
+    "sk-or-test-key",
+    { context: "Drawing", images: [{ bytes: png, mimeType: "image/png" }] },
+    { fetchImpl, hedgeMs: 25, timeoutMs: 2000 },
+  );
+
+  assert.equal(result.status, "allowed");
+  assert.equal(calls, 2);
+  assert.equal(firstAborted, true);
+});
+
+test("retries once on transient 429 or network failure and succeeds when backup responds", async () => {
+  let calls = 0;
+  const fetchImpl = async () => {
+    calls++;
+    if (calls === 1) {
+      return new Response(JSON.stringify({ error: { message: "Resource exhausted" } }), { status: 429 });
+    }
+    return new Response(JSON.stringify({ answers: allSafeAnswers() }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  };
+
+  const result = await moderateContent(
+    "sk-or-test-key",
+    { context: "Drawing", images: [{ bytes: png, mimeType: "image/png" }] },
+    { fetchImpl, hedgeMs: 2500 },
+  );
+
+  assert.equal(result.status, "allowed");
+  assert.equal(calls, 2);
 });
 
 test("buildModerationState omits empty text fields and empty images", () => {

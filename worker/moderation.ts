@@ -3,7 +3,9 @@ import { toBase64 } from "./ai.ts";
 export const OPENROUTER_DECISIONS_URL = "https://openrouter.ai/api/v1/decisions";
 export const MODERATION_MODEL = "google/gemini-decision-2";
 
-const DEFAULT_TIMEOUT_MS = 10_000;
+const DEFAULT_TIMEOUT_MS = 15_000;
+/** If the first moderation request is slower than this, race a second one to clip tail spikes. */
+const DEFAULT_HEDGE_MS = 2_500;
 
 export type ModerationCategory =
   | "sexual_or_nudity"
@@ -72,9 +74,13 @@ export const MODERATION_THRESHOLDS: Record<ModerationCategory, number> = {
 
 const CATEGORIES = Object.keys(MODERATION_QUESTIONS) as ModerationCategory[];
 
+export type ImageDetail = "low" | "high";
+
 export interface ModerationImage {
   bytes: Uint8Array;
   mimeType: "image/jpeg" | "image/png" | "image/webp";
+  /** Resolution forwarded to Gemini Decision 2. Defaults to "low" for fast, accurate moderation. */
+  detail?: ImageDetail;
 }
 
 export interface ModerationInput {
@@ -101,10 +107,12 @@ export interface ModerationOptions {
   model?: string;
   endpoint?: string;
   timeoutMs?: number;
+  /** Milliseconds to wait before launching a hedged second request (0 disables hedging & retries). */
+  hedgeMs?: number;
   fetchImpl?: typeof fetch;
 }
 
-type StateItem = string | { type: "image_url"; image_url: { url: string } };
+type StateItem = string | { type: "image_url"; image_url: { url: string; detail?: ImageDetail } };
 
 interface DecisionAnswer {
   type?: string;
@@ -137,58 +145,43 @@ export function buildModerationState(input: ModerationInput): StateItem[] {
       if (img.bytes.length === 0) continue;
       state.push({
         type: "image_url",
-        image_url: { url: `data:${img.mimeType};base64,${toBase64(img.bytes)}` },
+        image_url: {
+          url: `data:${img.mimeType};base64,${toBase64(img.bytes)}`,
+          detail: img.detail ?? "low",
+        },
       });
     }
   }
   return state;
 }
 
-/**
- * Evaluates images and/or text with OpenRouter's Decisions API (`google/gemini-decision-2`)
- * to keep Sketch Village kid-friendly.
- *
- * - Returns `{ status: "skipped", allowed: true }` when `apiKey` is not configured (e.g. local dev).
- * - Blocks when any category probability reaches its threshold or the provider refuses an answer.
- * - Fails closed (`status: "error", allowed: false`) on network/API/schema failures when enabled.
- */
-export async function moderateContent(
-  apiKey: string | undefined,
-  input: ModerationInput,
-  opts: ModerationOptions = {},
-): Promise<ModerationResult> {
-  const key = apiKey?.trim();
-  if (!key) return { status: "skipped", allowed: true };
+interface AttemptOutcome {
+  result: ModerationResult;
+  retryable: boolean;
+}
 
-  const state = buildModerationState(input);
-  // Nothing beyond the context header to inspect.
-  if (state.length <= 1) return { status: "skipped", allowed: true };
-
-  const endpoint = opts.endpoint ?? OPENROUTER_DECISIONS_URL;
-  const model = opts.model ?? MODERATION_MODEL;
-  const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const fetchFn = opts.fetchImpl ?? fetch;
-
+async function runAttempt(
+  fetchFn: typeof fetch,
+  endpoint: string,
+  headers: Record<string, string>,
+  payload: string,
+  timeoutMs: number,
+  controller: AbortController,
+): Promise<AttemptOutcome> {
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   let res: Response;
   try {
     res = await fetchFn(endpoint, {
       method: "POST",
-      headers: {
-        Authorization: `Bearer ${key}`,
-        "Content-Type": "application/json",
-        "HTTP-Referer": "https://sketchvillage.app",
-        "X-Title": "Sketch Village",
-      },
-      body: JSON.stringify({
-        model,
-        state,
-        questions: MODERATION_QUESTIONS,
-      }),
-      signal: AbortSignal.timeout(timeoutMs),
+      headers,
+      body: payload,
+      signal: controller.signal,
     });
   } catch (err) {
-    console.warn("moderation request failed", String(err));
-    return { status: "error", allowed: false, detail: String(err) };
+    if (!controller.signal.aborted) console.warn("moderation request failed", String(err));
+    return { result: { status: "error", allowed: false, detail: String(err) }, retryable: true };
+  } finally {
+    clearTimeout(timer);
   }
 
   let body: DecisionsResponse | null = null;
@@ -201,13 +194,19 @@ export async function moderateContent(
   if (!res.ok) {
     const detail = body?.error?.message || `HTTP ${res.status}`;
     console.warn("moderation endpoint returned error", res.status, detail);
-    return { status: "error", allowed: false, detail };
+    return {
+      result: { status: "error", allowed: false, detail },
+      retryable: res.status === 429 || res.status >= 500,
+    };
   }
 
   const answers = body?.answers;
   if (!answers || typeof answers !== "object") {
     console.warn("moderation response missing answers");
-    return { status: "error", allowed: false, detail: "Missing answers in Decisions response" };
+    return {
+      result: { status: "error", allowed: false, detail: "Missing answers in Decisions response" },
+      retryable: false,
+    };
   }
 
   const scores: Partial<Record<ModerationCategory, number>> = {};
@@ -238,17 +237,119 @@ export async function moderateContent(
 
   // Always block if any category was flagged or refused, even if another answer was malformed.
   if (flagged.length > 0 || refused) {
-    return { status: "blocked", allowed: false, flagged, refused, scores };
+    return {
+      result: { status: "blocked", allowed: false, flagged, refused, scores },
+      retryable: false,
+    };
   }
 
   if (malformed) {
     console.warn("moderation response had malformed or missing category answers");
-    return { status: "error", allowed: false, detail: "Incomplete Decisions response" };
+    return {
+      result: { status: "error", allowed: false, detail: "Incomplete Decisions response" },
+      retryable: false,
+    };
   }
 
   return {
-    status: "allowed",
-    allowed: true,
-    scores: scores as Record<ModerationCategory, number>,
+    result: {
+      status: "allowed",
+      allowed: true,
+      scores: scores as Record<ModerationCategory, number>,
+    },
+    retryable: false,
   };
+}
+
+/**
+ * Evaluates images and/or text with OpenRouter's Decisions API (`google/gemini-decision-2`)
+ * to keep Sketch Village kid-friendly.
+ *
+ * - Routes to the lowest-latency provider (`provider.sort = "latency"`), uses `detail: "low"`
+ *   for images, and hedges slow or transiently failing requests after `hedgeMs`.
+ * - Returns `{ status: "skipped", allowed: true }` when `apiKey` is not configured (e.g. local dev).
+ * - Blocks when any category probability reaches its threshold or the provider refuses an answer.
+ * - Fails closed (`status: "error", allowed: false`) on network/API/schema failures when enabled.
+ */
+export async function moderateContent(
+  apiKey: string | undefined,
+  input: ModerationInput,
+  opts: ModerationOptions = {},
+): Promise<ModerationResult> {
+  const key = apiKey?.trim();
+  if (!key) return { status: "skipped", allowed: true };
+
+  const state = buildModerationState(input);
+  // Nothing beyond the context header to inspect.
+  if (state.length <= 1) return { status: "skipped", allowed: true };
+
+  const endpoint = opts.endpoint ?? OPENROUTER_DECISIONS_URL;
+  const model = opts.model ?? MODERATION_MODEL;
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const hedgeMs = opts.hedgeMs ?? DEFAULT_HEDGE_MS;
+  const fetchFn = opts.fetchImpl ?? fetch;
+
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${key}`,
+    "Content-Type": "application/json",
+    "HTTP-Referer": "https://sketchvillage.app",
+    "X-Title": "Sketch Village",
+  };
+  const payload = JSON.stringify({
+    model,
+    state,
+    questions: MODERATION_QUESTIONS,
+    provider: { sort: "latency" },
+  });
+
+  const c1 = new AbortController();
+  const first = runAttempt(fetchFn, endpoint, headers, payload, timeoutMs, c1);
+
+  if (hedgeMs <= 0) {
+    return (await first).result;
+  }
+
+  let hedgeTimer: ReturnType<typeof setTimeout>;
+  const slow = new Promise<null>((resolve) => {
+    hedgeTimer = setTimeout(() => resolve(null), hedgeMs);
+  });
+
+  const quick = await Promise.race([first, slow]).finally(() => clearTimeout(hedgeTimer));
+
+  // Fast valid verdict (or non-retryable failure like 400/401/malformed schema).
+  if (quick && (quick.result.status !== "error" || !quick.retryable)) {
+    return quick.result;
+  }
+
+  // Either the first call failed transiently or is taking longer than hedgeMs: launch a backup.
+  const c2 = new AbortController();
+  const second = runAttempt(fetchFn, endpoint, headers, payload, timeoutMs, c2);
+
+  if (quick) {
+    return (await second).result;
+  }
+
+  // Race both in-flight calls; the first valid verdict wins and aborts the slower one.
+  return new Promise<ModerationResult>((resolve) => {
+    let settled = false;
+    let remaining = 2;
+    let lastError: ModerationResult | null = null;
+    const onOutcome = (outcome: AttemptOutcome, other: AbortController) => {
+      remaining--;
+      if (settled) return;
+      if (outcome.result.status !== "error") {
+        settled = true;
+        other.abort();
+        resolve(outcome.result);
+        return;
+      }
+      lastError = outcome.result;
+      if (remaining === 0) {
+        settled = true;
+        resolve(lastError);
+      }
+    };
+    void first.then((o) => onOutcome(o, c2));
+    void second.then((o) => onOutcome(o, c1));
+  });
 }
