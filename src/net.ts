@@ -87,7 +87,7 @@ export async function getWorldInfo(world: string): Promise<WorldInfo> {
   const ctrl = new AbortController();
   const timer = window.setTimeout(() => ctrl.abort(), 15000);
   try {
-    const res = await fetch(`/api/worlds/${encodeURIComponent(world)}`, { signal: ctrl.signal });
+    const res = await fetch(`/api/worlds/${encodeURIComponent(world)}`, { headers: authHeaders(world), signal: ctrl.signal });
     if (!res.ok) throw await readError(res, `Failed to load village (${res.status})`);
     return (await res.json()) as WorldInfo;
   } finally {
@@ -143,11 +143,35 @@ export async function listCreations(world: string, key?: string | null): Promise
   return ((await res.json()) as { creations: Creation[] }).creations;
 }
 
+export interface Arrival {
+  creation: Creation;
+  archivedId: string | null;
+}
+
+export async function listArchive(world: string, before: string | null): Promise<{ creations: Creation[]; next: string | null }> {
+  const query = before === null ? "" : "?before=" + encodeURIComponent(before);
+  const res = await fetch(`/api/worlds/${encodeURIComponent(world)}/archive${query}`, {
+    headers: authHeaders(world),
+    cache: "no-store",
+  });
+  if (!res.ok) throw await readError(res, "Could not load saved drawings.");
+  return res.json();
+}
+
+export async function restoreCreation(world: string, id: string): Promise<Arrival> {
+  const res = await fetch(`/api/worlds/${encodeURIComponent(world)}/archive/${encodeURIComponent(id)}/restore`, {
+    method: "POST",
+    headers: authHeaders(world),
+  });
+  if (!res.ok) throw await readError(res, "Could not restore this drawing.");
+  return res.json();
+}
+
 export async function uploadCreation(
   world: string,
   body: { image: Blob; preview: Blob; hint: string; artist: string; holiday: string; x: number; z: number; aspect: number; identity?: object | null; rig?: Rig | null },
   key?: string | null,
-): Promise<Creation> {
+): Promise<Arrival> {
   const form = new FormData();
   form.set("image", body.image, "drawing.png");
   form.set("preview", body.preview, "preview.jpg");
@@ -165,7 +189,7 @@ export async function uploadCreation(
     body: form,
   });
   if (!res.ok) throw await readError(res, "Upload failed");
-  return ((await res.json()) as { creation: Creation }).creation;
+  return res.json();
 }
 
 /** Someone (or something) the server spotted in a photo of a drawing. */
@@ -223,12 +247,13 @@ export async function liftDrawing(world: string, body: { crop: Blob; aspect: num
   return (await askMagic<{ lifted: Lifted | null }>(world, "lift", form, 120_000)).lifted;
 }
 
-export async function deleteCreation(world: string, id: string, key?: string | null): Promise<void> {
-  const res = await fetch(`/api/worlds/${encodeURIComponent(world)}/creations/${id}`, {
+export async function deleteCreation(world: string, id: string, from: "active" | "archive" = "active"): Promise<void> {
+  const query = from === "archive" ? "?archived=1" : "";
+  const res = await fetch(`/api/worlds/${encodeURIComponent(world)}/creations/${encodeURIComponent(id)}${query}`, {
     method: "DELETE",
-    headers: authHeaders(world, key),
+    headers: authHeaders(world),
   });
-  if (!res.ok && res.status !== 404) throw await readError(res, "Delete failed");
+  if (!res.ok && (from === "archive" || res.status !== 404)) throw await readError(res, "Delete failed");
 }
 
 /** Live connection to the village: new drawings, settings updates, and visitors' penguins. Reconnects on its own. */

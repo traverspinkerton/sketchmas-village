@@ -89,12 +89,13 @@ function getHmacKey(secret: string): Promise<CryptoKey> | null {
   return cached;
 }
 
-export async function signAccessToken(secret: string): Promise<string> {
+export async function signAccessToken(secret: string, role: "owner" | "guest" = "guest"): Promise<string> {
   const keyPromise = getHmacKey(secret);
   if (!keyPromise) throw new Error("Invalid token secret");
   const nonceBytes = new Uint8Array(TOKEN_NONCE_BYTES);
   crypto.getRandomValues(nonceBytes);
-  const nonce = toBase64Url(nonceBytes);
+  // The role is signed. Legacy tokens have a 22-character nonce and remain guests.
+  const nonce = role === "owner" ? "owner-" + toBase64Url(nonceBytes) : toBase64Url(nonceBytes);
   const key = await keyPromise;
   const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(nonce)));
   return `${nonce}.${toBase64Url(sig)}`;

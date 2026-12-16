@@ -11,7 +11,6 @@ struct DrawSheet: View {
 
     @State private var pickerItems: [PhotosPickerItem] = []
     @State private var showCamera = false
-    @State private var artist = UserDefaults.standard.string(forKey: "artist") ?? ""
     @State private var lineIndex = 0
     @State private var loadingPicker = false
 
@@ -65,7 +64,7 @@ struct DrawSheet: View {
                     }
                 }
                 loadingPicker = false
-                model.ingestPhotos(photos, unreadable: picked.count - photos.count, artist: artist)
+                model.ingestPhotos(photos, unreadable: picked.count - photos.count)
             }
         }
         .fullScreenCover(isPresented: $showCamera) {
@@ -74,7 +73,7 @@ struct DrawSheet: View {
                 if let img {
                     Task {
                         let photo = await PackedPhoto.pack { img }
-                        model.ingestPhotos(photo.map { [$0] } ?? [], unreadable: photo == nil ? 1 : 0, artist: artist)
+                        model.ingestPhotos(photo.map { [$0] } ?? [], unreadable: photo == nil ? 1 : 0)
                     }
                 }
             }
@@ -103,6 +102,10 @@ struct DrawSheet: View {
 
     private var cameraStep: some View {
         VStack(spacing: 16) {
+            Text("Ask a grown-up first. Photos go to Cloudflare’s AI to turn drawings into characters. Everyone in the village can see the result. Keep faces, names and school details out of the picture.")
+                .font(SV.font(15, .medium))
+                .foregroundStyle(SV.ink)
+                .multilineTextAlignment(.center)
             if loadingPicker {
                 ProgressView("Opening photo…").padding(.vertical, 8)
             }
@@ -130,29 +133,6 @@ struct DrawSheet: View {
             }
             .buttonStyle(ChunkyButtonStyle(color: SV.pine, base: Color(hex: "#1f5e44"), radius: 22))
             .accessibilityIdentifier("btn-pick-photo")
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Who drew it?")
-                    .font(SV.font(14, .semibold))
-                    .foregroundStyle(SV.inkSoft)
-                TextField("First name (optional)", text: $artist)
-                    .font(SV.font(16, .medium))
-                    .padding(12)
-                    .background(.white, in: RoundedRectangle(cornerRadius: 14))
-                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(SV.ink.opacity(0.12), lineWidth: 1.5))
-                    .onChange(of: artist) { _, newValue in
-                        let trimmed = String(newValue.prefix(24))
-                        if trimmed != newValue { artist = trimmed }
-                        UserDefaults.standard.set(trimmed.trimmingCharacters(in: .whitespaces), forKey: "artist")
-                    }
-            }
-            .padding(.top, 4)
-
-            Text("Tape, shadows and messy tables are fine. Just get the whole drawing in.")
-                .font(SV.font(14, .medium))
-                .foregroundStyle(SV.inkSoft)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 8)
         }
     }
 

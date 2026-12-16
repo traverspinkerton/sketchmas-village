@@ -93,8 +93,8 @@ final class API {
         return data
     }
 
-    private func request(_ path: String, method: String = "GET", world: String? = nil, json: Any? = nil) -> URLRequest {
-        var r = URLRequest(url: url(path))
+    private func request(_ path: String, method: String = "GET", world: String? = nil, json: Any? = nil, query: [URLQueryItem] = []) -> URLRequest {
+        var r = URLRequest(url: url(path, query: query))
         r.httpMethod = method
         if let world, let t = token(world) { r.setValue("Bearer \(t)", forHTTPHeaderField: "Authorization") }
         if let json {
@@ -111,7 +111,7 @@ final class API {
     private struct WorldResponse: Decodable { var world: WorldInfo; var token: String? }
 
     func getWorldInfo(_ world: String) async throws -> WorldInfo {
-        try decode(WorldInfo.self, try await send(request("/api/worlds/\(world)"), fallback: "Failed to load village"))
+        try decode(WorldInfo.self, try await send(request("/api/worlds/\(world)", world: world), fallback: "Failed to load village"))
     }
 
     func createWorld(_ world: String, name: String, theme: ThemeSettings, password: String?) async throws -> (WorldInfo, String?) {
@@ -126,7 +126,7 @@ final class API {
     func createVillage(name: String, theme: ThemeSettings, password: String?) async throws -> WorldInfo {
         var lastError: Error = APIError.transport("Could not create village.")
         for _ in 0..<3 {
-            let code = VillageCode.make(from: name)
+            let code = VillageCode.make()
             do { return try await createWorld(code, name: name, theme: theme, password: password).0 } catch let e as APIError {
                 if case .http(409, _, _) = e { lastError = e; continue }
                 throw e
@@ -141,11 +141,11 @@ final class API {
         return r.world
     }
 
-    func updateSettings(_ world: String, name: String?, theme: ThemeSettings?, password: String??) async throws -> WorldInfo {
+    func updateSettings(_ world: String, name: String?, theme: ThemeSettings?, password: String?) async throws -> WorldInfo {
         var body: [String: Any] = [:]
         if let name { body["name"] = name }
         if let theme { body["theme"] = ["preset": theme.preset] }
-        if let password { body["password"] = password ?? NSNull() }
+        if let password { body["password"] = password }
         let r = try decode(WorldResponse.self, try await send(request("/api/worlds/\(world)/settings", method: "PATCH", world: world, json: body), fallback: "Could not save settings."))
         if let t = r.token { setToken(world, t) }
         return r.world
@@ -154,6 +154,27 @@ final class API {
     private struct CreationsResponse: Decodable { var creations: [Creation] }
     func listCreations(_ world: String) async throws -> [Creation] {
         try decode(CreationsResponse.self, try await send(request("/api/worlds/\(world)/creations", world: world), fallback: "Could not load drawings")).creations
+    }
+
+    struct ArchivePage: Decodable {
+        let creations: [Creation]
+        let next: String?
+    }
+
+    func listArchive(_ world: String, before: String? = nil) async throws -> ArchivePage {
+        let query = before.map { [URLQueryItem(name: "before", value: $0)] } ?? []
+        let req = request("/api/worlds/\(world)/archive", world: world, query: query)
+        return try decode(ArchivePage.self, try await send(req, fallback: "Could not open saved drawings."))
+    }
+
+    struct Activation: Decodable {
+        let creation: Creation
+        let archivedId: String?
+    }
+
+    func restore(_ world: String, id: String) async throws -> Activation {
+        let req = request("/api/worlds/\(world)/archive/\(id)/restore", method: "POST", world: world)
+        return try decode(Activation.self, try await send(req, fallback: "Could not restore this drawing."))
     }
 
     struct Upload {
@@ -169,8 +190,7 @@ final class API {
         var rig: Rig?
     }
 
-    private struct UploadResponse: Decodable { var creation: Creation }
-    func uploadCreation(_ world: String, _ u: Upload) async throws -> Creation {
+    func uploadCreation(_ world: String, _ u: Upload) async throws -> Activation {
         let boundary = "sv-\(UUID().uuidString)"
         var body = Data()
         func field(_ name: String, _ value: String) {
@@ -201,7 +221,7 @@ final class API {
         r.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "content-type")
         r.httpBody = body
         r.timeoutInterval = 90
-        return try decode(UploadResponse.self, try await send(r, fallback: "Upload failed")).creation
+        return try decode(Activation.self, try await send(r, fallback: "Upload failed"))
     }
 
     private struct LookResponse: Decodable { var subjects: [Subject]? }
@@ -283,8 +303,11 @@ final class API {
     }
     #endif
 
-    func deleteCreation(_ world: String, id: String) async throws {
-        do { _ = try await send(request("/api/worlds/\(world)/creations/\(id)", method: "DELETE", world: world), fallback: "Delete failed") }
+    func deleteCreation(_ world: String, id: String, archived: Bool = false) async throws {
+        // Never delete a restored drawing via a stale archive row.
+        let query = archived ? [URLQueryItem(name: "archived", value: "1")] : []
+        let req = request("/api/worlds/\(world)/creations/\(id)", method: "DELETE", world: world, query: query)
+        do { _ = try await send(req, fallback: "Delete failed") }
         catch APIError.http(404, _, _) {}
     }
 
@@ -356,7 +379,13 @@ final class LiveSocket: NSObject, URLSessionWebSocketDelegate {
                 case .data(let d): data = d
                 @unknown default: break
                 }
-                if let data, let m = ServerMessage.decode(data) { DispatchQueue.main.async { self.onMessage(m) } }
+                if let data, let m = ServerMessage.decode(data) {
+                    DispatchQueue.main.async {
+                        // A queued auth change from a previous visit must not clear the current token.
+                        guard self.task === t, !self.closed else { return }
+                        self.onMessage(m)
+                    }
+                }
                 self.receive(t)
             case .failure:
                 DispatchQueue.main.async { self.dropped(t, code: t.closeCode.rawValue) }
@@ -380,15 +409,6 @@ final class LiveSocket: NSObject, URLSessionWebSocketDelegate {
 
     func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {
         dropped(webSocketTask, code: closeCode.rawValue)
-    }
-
-    /// Reconnect with the current token (after unlocking or a password change).
-    func reconnect() {
-        let prev = task
-        task = nil
-        prev?.cancel(with: .normalClosure, reason: nil)
-        retry = 0.5
-        connect()
     }
 
     func send(_ obj: [String: Any]) {

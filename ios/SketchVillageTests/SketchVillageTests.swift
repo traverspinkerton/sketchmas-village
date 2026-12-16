@@ -171,10 +171,9 @@ final class VillageCodeTests: XCTestCase {
     }
 
     func testMake() {
-        let c = VillageCode.make(from: "Maya’s Village")
-        XCTAssertTrue(c.hasPrefix("maya-s-village-"))
+        let c = VillageCode.make()
+        XCTAssertEqual(c.count, 16)
         XCTAssertTrue(VillageCode.isValid(c))
-        XCTAssertTrue(VillageCode.make(from: "!").hasPrefix("village-"))
     }
 
     func testSpawnSpotIsInFront() {
@@ -502,5 +501,78 @@ final class PuppetBuildTests: XCTestCase {
         let h2 = Creatures.homeOf(c, colliders: [], crowd: 10)
         XCTAssertEqual(h1, h2)
         XCTAssertGreaterThan(simd_distance(SIMD2(h1.x, h1.z), SIMD2(0, 5)), 1.5)
+    }
+}
+
+final class AdventureTests: XCTestCase {
+    func testBlankPaperAndSingleDot() {
+        var paper = RGBAImage(width: 96, height: 96, fill: 255)
+        XCTAssertNil(Lift.cutoutFromSketch(paper))
+        paper.pixels[0] = 0
+        XCTAssertNotNil(Lift.cutoutFromSketch(paper))
+    }
+
+    func testEveryRouteAndTimedReplay() throws {
+        let suite = UUID().uuidString
+        let store = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        for theme in ThemeAsset.ids {
+            let props = ThemeAsset.load(theme).colliders
+            XCTAssertFalse(props.isEmpty)
+            let trail = StarTrail(world: theme, props: props, store: store)
+            let player = Player()
+            let controls = Controls()
+            player.routes = WalkRoutes(props: props)
+            for (i, stop) in trail.stops.enumerated() {
+                player.setWalkTarget(x: stop.point.x, z: stop.point.y)
+                for frame in 1...1200 {
+                    player.update(dt: 1 / 60, t: Float(frame) / 60, now: Double(frame) / 60,
+                                  controls: controls, colliders: props, allowInput: true)
+                    if trail.nearby(player.pos) == i { break }
+                }
+                XCTAssertEqual(trail.nearby(player.pos), i, theme)
+                if stop.action != .visit {
+                    XCTAssertNil(trail.collect(pos: player.pos, jumping: false, waving: false, now: 0))
+                }
+                XCTAssertNotNil(trail.collect(pos: player.pos, jumping: stop.action == .jump,
+                                              waving: stop.action == .wave, now: 0))
+            }
+            XCTAssertTrue(trail.buddy)
+            trail.toggleTrial(now: 0)
+            trail.toggleTrial(now: 1)
+            XCTAssertTrue(trail.complete)
+            for time in [8.8, 13.5] {
+                trail.toggleTrial(now: 0)
+                for s in trail.stops {
+                    _ = trail.collect(pos: SIMD3(s.point.x, 0, s.point.y), jumping: true, waving: true, now: time)
+                }
+            }
+            let restored = StarTrail(world: theme, props: props, store: store)
+            XCTAssertTrue(restored.buddy)
+            XCTAssertEqual(restored.best, 8.8, accuracy: 0.01)
+        }
+    }
+}
+
+final class ArchiveTests: XCTestCase {
+    private let drawing = #"{"id":"friend","name":"Pogo","kind":"doodle","behavior":"hopper","facing":"front","size":1.7,"greeting":"Hi","x":0,"z":1,"aspect":1,"createdAt":123}"#
+
+    func testPagePreservesOpaqueCursorAndFinalPage() throws {
+        let data = Data(#"{"creations":[\#(drawing)],"next":"abc-5"}"#.utf8)
+        let page = try JSONDecoder().decode(API.ArchivePage.self, from: data)
+        XCTAssertEqual(page.creations.first?.name, "Pogo")
+        XCTAssertEqual(page.next, "abc-5")
+        let last = try JSONDecoder().decode(API.ArchivePage.self, from: Data(#"{"creations":[],"next":null}"#.utf8))
+        XCTAssertNil(last.next)
+        XCTAssertTrue(last.creations.isEmpty)
+    }
+
+    func testActivationWithAndWithoutDisplacement() throws {
+        let data = Data(#"{"creation":\#(drawing),"archivedId":"previous"}"#.utf8)
+        let swap = try JSONDecoder().decode(API.Activation.self, from: data)
+        XCTAssertEqual(swap.creation.id, "friend")
+        XCTAssertEqual(swap.archivedId, "previous")
+        let freeSpace = Data(#"{"creation":\#(drawing),"archivedId":null}"#.utf8)
+        XCTAssertNil(try JSONDecoder().decode(API.Activation.self, from: freeSpace).archivedId)
     }
 }

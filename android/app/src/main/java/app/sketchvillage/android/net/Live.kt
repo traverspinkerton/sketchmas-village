@@ -16,7 +16,7 @@ import okhttp3.WebSocketListener
 class Live(
     private val api: Api,
     private val world: String,
-    private var key: String?,
+    private val key: String?,
     private val onMessage: (ServerMessage) -> Unit,
     private val onAuthError: () -> Unit,
 ) {
@@ -74,22 +74,16 @@ class Live(
         retry = minOf(10_000L, retry * 2)
     }
 
-    fun setKey(newKey: String?) {
-        key = newKey
-        main.removeCallbacks(reconnect)
-        retry = 500
-        val prev = ws
-        ws = null
-        prev?.close(1000, "reconnect")
-        if (!closed) connect()
-    }
-
     fun close() {
         closed = true
         main.removeCallbacks(reconnect)
         ws?.close(1000, "bye")
         ws = null
         connected = false
+    }
+
+    fun gesture(action: String, drawing: String? = null) {
+        if (connected) ws?.send(SvJson.encodeToString(GestureMessage.serializer(), GestureMessage(Gesture(action, drawing))))
     }
 
     fun send(msg: MoveMessage) {

@@ -88,7 +88,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
-import app.sketchvillage.android.AppDeps
 import app.sketchvillage.android.game.Cutout
 import app.sketchvillage.android.game.Images
 import app.sketchvillage.android.game.JobState
@@ -96,7 +95,6 @@ import app.sketchvillage.android.game.MagicJob
 import app.sketchvillage.android.game.MagicQueue
 import app.sketchvillage.android.game.PackedPhoto
 import app.sketchvillage.android.game.RgbaImage
-import app.sketchvillage.android.net.Village
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -230,7 +228,6 @@ private fun liftLines(job: MagicJob): List<String> {
  */
 @Composable
 fun DrawFlow(
-    deps: AppDeps,
     session: VillageSession,
     initialStep: DrawStep,
     onClose: () -> Unit,
@@ -240,7 +237,6 @@ fun DrawFlow(
     val queue = session.magicQueue
 
     var step by remember(initialStep) { mutableStateOf(initialStep) }
-    var artist by remember { mutableStateOf(deps.prefs.artist) }
     var loadingPhotos by remember { mutableStateOf(false) }
     var selectedJobId by remember { mutableStateOf<Int?>(null) }
 
@@ -254,9 +250,7 @@ fun DrawFlow(
 
     fun startPhotos(photos: List<PackedPhoto>) {
         if (photos.isEmpty()) return
-        val cleanArtist = artist.trim().take(Village.MAX_ARTIST_LENGTH)
-        deps.prefs.artist = cleanArtist
-        val created = queue.addAll(photos, cleanArtist)
+        val created = queue.addAll(photos, "")
         selectedJobId = created.firstOrNull()?.id
         step = DrawStep.Magic
     }
@@ -339,11 +333,6 @@ fun DrawFlow(
             when (step) {
                 DrawStep.Camera -> CameraStep(
                     loading = loadingPhotos,
-                    artist = artist,
-                    onArtistChange = { v ->
-                        artist = v.take(Village.MAX_ARTIST_LENGTH)
-                        deps.prefs.artist = artist.trim()
-                    },
                     onPhoto = { img -> scope.launch { startPhotos(listOf(withContext(Dispatchers.Default) { Codec.pack(img) })) } },
                     onPick = {
                         multiPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
@@ -373,8 +362,6 @@ fun DrawFlow(
 @Composable
 private fun CameraStep(
     loading: Boolean,
-    artist: String,
-    onArtistChange: (String) -> Unit,
     onPhoto: (RgbaImage) -> Unit,
     onPick: () -> Unit,
 ) {
@@ -395,6 +382,12 @@ private fun CameraStep(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text("📷 Show your drawing!", style = svText(24, 700, Sv.Berry))
+        Text(
+            "Ask a grown-up first. Photos go to Cloudflare’s AI to turn drawings into characters. Everyone in the village can see the result. Keep faces, names and school details out of the picture.",
+            style = svText(15, 500, Sv.InkSoft),
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(top = 10.dp),
+        )
         Spacer(Modifier.height(10.dp))
         Box(
             Modifier
@@ -479,23 +472,6 @@ private fun CameraStep(
             ) { Box(Modifier.size(52.dp).background(Sv.Berry, CircleShape)) }
             GhostButton("🔄 Flip") { back = !back }
         }
-        Spacer(Modifier.height(14.dp))
-        Row(
-            Modifier.widthIn(max = 360.dp).fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text("Who drew it?", style = svText(15, 500, Sv.InkSoft))
-            Box(Modifier.weight(1f)) {
-                SvInput(artist, onArtistChange, "First name (optional)", capitalize = true)
-            }
-        }
-        Text(
-            "Tape, shadows and messy tables are fine. Just get the whole drawing in.",
-            style = svText(13, 400, Sv.InkSoft),
-            textAlign = TextAlign.Center,
-            modifier = Modifier.padding(top = 10.dp),
-        )
     }
 }
 

@@ -17,7 +17,7 @@ import { clean, FESTIVE_NAMES, greetingFor, guessBehavior, identifyDrawing, pick
 import { COST, spend } from "./limits.ts";
 import { liftDrawing, lookAtPhoto } from "./magic.ts";
 import { extractToken } from "./world.ts";
-import { deleteShareCards, handleShare, uploadShareCard } from "./share.ts"; // [share]
+import { deleteShareCards, handleShare } from "./share.ts"; // [share]
 
 export { World } from "./world.ts";
 
@@ -105,7 +105,7 @@ function knownRig(form: FormData): Creation["rig"] {
   }
 }
 
-async function createCreation(request: Request, env: Env, ctx: ExecutionContext, world: string): Promise<Response> {
+async function createCreation(request: Request, env: Env, world: string): Promise<Response> {
   let form: FormData;
   try {
     form = await request.formData();
@@ -117,7 +117,7 @@ async function createCreation(request: Request, env: Env, ctx: ExecutionContext,
   if (!jpeg || !startsWith(jpeg, JPEG_MAGIC)) return error(400, "preview must be a JPEG under 1.5 MB.");
 
   const hint = String(form.get("hint") ?? "").slice(0, 60);
-  const artist = cleanName(form.get("artist"));
+  const artist = ""; // Ignore artist fields sent by prelaunch clients.
   // "auto" adds googly eyes only when the drawing has none of its own; "off" never adds them.
   const eyesChoice = form.get("eyes") === "off" ? "off" : "auto";
   const holiday = holidayOf(form);
@@ -128,7 +128,7 @@ async function createCreation(request: Request, env: Env, ctx: ExecutionContext,
   const [identity] = await Promise.all([
     known ?? nameDrawing(request, env, world, jpeg, { hint, holiday, artist }),
     env.DRAWINGS.put(`${world}/${id}.png`, png, {
-      httpMetadata: { contentType: "image/png", cacheControl: "public, max-age=31536000, immutable" },
+      httpMetadata: { contentType: "image/png", cacheControl: "private, no-store" },
     }),
   ]);
 
@@ -140,7 +140,6 @@ async function createCreation(request: Request, env: Env, ctx: ExecutionContext,
     facing: identity.facing,
     size: identity.size,
     greeting: identity.greeting,
-    ...(artist ? { artist } : {}),
     x: num(form.get("x"), -60, 60, 0),
     z: num(form.get("z"), -60, 60, 0),
     aspect: num(form.get("aspect"), 0.1, 10, 1),
@@ -151,16 +150,8 @@ async function createCreation(request: Request, env: Env, ctx: ExecutionContext,
   };
 
   const stub = env.WORLD.getByName(world);
-  const evicted = await stub.add(creation);
-  if (evicted.length > 0) {
-    ctx.waitUntil(
-      Promise.all([
-        env.DRAWINGS.delete(evicted.map((old) => `${world}/${old}.png`)),
-        deleteShareCards(env, world, evicted), // [share] evicted drawings stop being public
-      ]),
-    );
-  }
-  return json({ creation, ai: identity.source }, 201);
+  const archivedId = await stub.add(creation);
+  return json({ creation, archivedId, ai: identity.source }, 201);
 }
 
 /** Finds the drawing in a photo and works out who is in it. `subjects: null` means the models are unavailable. */
@@ -174,9 +165,8 @@ async function lookAtDrawing(request: Request, env: Env, world: string): Promise
   const jpeg = await fileBytes(form, "photo");
   if (!jpeg || !startsWith(jpeg, JPEG_MAGIC)) return error(400, "photo must be a JPEG under 1.5 MB.");
   if (!(await spend(env, request, world, COST.look))) return restingError();
-  const neighbours = await env.WORLD.getByName(world).list();
-  const taken = [...new Set(neighbours.slice(-40).map((c) => clean(c.name, 28)))];
-  return json({ subjects: await lookAtPhoto(env.AI, jpeg, { holiday: holidayOf(form), artist: cleanName(form.get("artist")), taken }) });
+  // Family names and earlier drawings are unnecessary for image recognition.
+  return json({ subjects: await lookAtPhoto(env.AI, jpeg, { holiday: holidayOf(form), artist: "", taken: [] }) });
 }
 
 /** Lifts one character off the paper. `lifted: null` means the client should use a plain cutout. */
@@ -233,20 +223,23 @@ export default {
     const path = url.pathname;
     const method = request.method;
 
-    // [share] public share routes (/api/share/*) and HTML pages with link-preview meta (/, /s/*, /w/*).
+    if (path.startsWith("/api/share/") || path.startsWith("/s/")) return error(404, "Sharing is disabled.");
+    // All invites use generic previews, including links from before private villages.
     const shared = await handleShare(request, env, url);
     if (shared) return shared;
 
     const m = path.match(/^\/api\/worlds\/([^/]+)(\/.*)?$/);
     if (!m) return error(404, "Not found");
-    const world = decodeURIComponent(m[1]!);
+    const world = m[1]!;
     const rest = m[2] ?? "";
     if (!WORLD_ID_RE.test(world)) return error(400, "Invalid village code.");
     const stub = env.WORLD.getByName(world);
 
     // Public village info
     if ((rest === "" || rest === "/") && method === "GET") {
-      return json(await stub.getInfo(world));
+      const info = await stub.getInfo(world);
+      if (!info.exists || (await stub.checkAccess(extractToken(request))).allowed) return json(info);
+      return json({ id: world, name: "Private village", theme: sanitizeThemeSettings({}), exists: true, locked: true });
     }
 
     // Create a new village
@@ -256,12 +249,9 @@ export default {
       const name = cleanName(body.name, MAX_VILLAGE_NAME_LENGTH);
       if (!name) return error(400, "Please give your village a name.");
       const theme = sanitizeThemeSettings(body.theme);
-      let password: string | undefined;
-      if (body.password !== undefined && body.password !== null && body.password !== "") {
-        if (typeof body.password !== "string" || body.password.length > MAX_PASSWORD_LENGTH) {
-          return error(400, `Password must be at most ${MAX_PASSWORD_LENGTH} characters.`);
-        }
-        password = body.password;
+      const password = body.password;
+      if (typeof password !== "string" || password.trim().length < 8 || password.length > MAX_PASSWORD_LENGTH) {
+        return error(400, "Choose a village password with 8 to 128 characters.");
       }
       const result = await stub.createWorld(world, { name, theme, password });
       if (!result.ok) return error(result.status, result.error);
@@ -294,15 +284,15 @@ export default {
     if (img && method === "GET") {
       const token = extractToken(request, url);
       const [access, object] = await Promise.all([
-        stub.checkAccess(token),
+        stub.imageAccess(token, img[1]!),
         env.DRAWINGS.get(`${world}/${img[1]}.png`, { onlyIf: request.headers }),
       ]);
-      if (!access.allowed) {
+      if (access !== "ok") {
         if (object && "body" in object) void object.body.cancel();
-        return lockedError();
+        return access === "locked" ? lockedError() : error(404, "No such image.");
       }
       if (!object) return error(404, "No such image.");
-      const cacheControl = access.locked ? "private, no-store" : "public, max-age=31536000, immutable";
+      const cacheControl = "private, no-store";
       if (!("body" in object)) {
         return new Response(null, { status: 304, headers: { "cache-control": cacheControl, etag: object.httpEtag } });
       }
@@ -320,6 +310,10 @@ export default {
     const access = await stub.checkAccess(token);
     if (!access.allowed) return lockedError();
 
+    if ((method === "PATCH" || method === "DELETE" || rest.startsWith("/archive")) && !access.owner) {
+      return error(403, "Only the device that created this village can make this change.");
+    }
+
     // Update village settings (name, theme, password)
     if (rest === "/settings" && method === "PATCH") {
       const body = await readJsonBody(request);
@@ -334,37 +328,49 @@ export default {
         patch.theme = sanitizeThemeSettings(body.theme);
       }
       if (body.password !== undefined) {
-        if (body.password === null || body.password === "") {
-          patch.password = null;
-        } else if (typeof body.password === "string") {
-          if (body.password.length > MAX_PASSWORD_LENGTH) {
-            return error(400, `Password must be at most ${MAX_PASSWORD_LENGTH} characters.`);
-          }
-          patch.password = body.password;
-        } else {
-          return error(400, "Invalid password value.");
+        if (typeof body.password !== "string" || body.password.trim().length < 8 || body.password.length > MAX_PASSWORD_LENGTH) {
+          return error(400, "Choose a village password with 8 to 128 characters.");
         }
+        patch.password = body.password;
       }
       const result = await stub.updateSettings(world, patch);
       return json({ world: result.world, ...(result.token ? { token: result.token } : {}) });
+    }
+
+    if (rest === "/archive" && method === "GET") {
+      const cursor = url.searchParams.get("before");
+      if (cursor !== null && (!/^[1-9]\d*$/.test(cursor) || !Number.isSafeInteger(Number(cursor)))) {
+        return error(400, "Invalid archive page.");
+      }
+      return json(await stub.listArchive(cursor === null ? Number.MAX_SAFE_INTEGER : Number(cursor)));
+    }
+    const restore = rest.match(/^\/archive\/([0-9a-f-]{36})\/restore$/);
+    if (restore && method === "POST") {
+      const result = await stub.restore(restore[1]!);
+      if (result === "missing") return error(404, "No such creation.");
+      if (result === "active") return error(409, "This friend is already in the village.");
+      return json(result);
     }
 
     if (rest === "/creations" && method === "GET") {
       return json({ creations: await stub.list() });
     }
     if (rest === "/creations" && method === "POST") {
-      return createCreation(request, env, ctx, world);
+      return createCreation(request, env, world);
     }
     if (rest === "/look" && method === "POST") return lookAtDrawing(request, env, world);
     if (rest === "/lift" && method === "POST") return liftCreation(request, env, world);
     if (rest === "/polish" && method === "POST") return polishCreation(request, env, world);
-    // [share] upload a share card; must sit behind the village's access check.
-    if (rest === "/share-cards" && method === "POST") return uploadShareCard(request, env, world);
+    // Private invitations do not authorize public publishing.
+    if (rest === "/share-cards") return error(403, "Public sharing is disabled.");
 
     const del = rest.match(/^\/creations\/([0-9a-f-]{36})$/);
     if (del && method === "DELETE") {
-      const removed = await stub.remove(del[1]!);
-      if (!removed) return error(404, "No such creation.");
+      const archived = url.searchParams.get("archived");
+      if (archived !== null && archived !== "1") return error(400, "Invalid archive selection.");
+      const removed = await stub.remove(del[1]!, archived === "1");
+      if (removed === "changed") return error(409, "This friend moved. Refresh the list and try again.");
+      if (removed === "missing") return error(404, "No such creation.");
       ctx.waitUntil(
         Promise.all([
           env.DRAWINGS.delete(`${world}/${del[1]}.png`),

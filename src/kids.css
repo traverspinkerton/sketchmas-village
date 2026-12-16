@@ -1089,3 +1089,27 @@ body.mode-locked .friend-finder {
     padding: 8px 16px;
   }
 }
+
+/* Saved drawings share the Friends panel and its scrolling surface. */
+#friends [hidden] { display: none; }
+.archive-tools { display: flex; justify-content: space-between; gap: 8px; }
+#btn-archive, .archive-tools button, #archive-more {
+  margin-top: 12px;
+  padding: 8px 16px;
+  min-height: 44px;
+  border-radius: 999px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--pine);
+  background: white;
+  box-shadow: inset 0 0 0 2px #deeae5;
+}
+#archive h4 { margin: 16px 0 4px; font-size: 18px; }
+#archive .tip, #archive-status { margin: 6px 0; font-size: 14px; }
+#archive-status { color: var(--pine); }
+#archive-more { width: 100%; }
+#archive .archive-preview { display: flex; align-items: center; gap: 12px; overflow-wrap: anywhere; }
+#archive .friend-grownup-row button { min-height: 44px; font-size: 14px; }
+#archive .archive-restore { background: var(--pine); color: white; }
+#archive .archive-delete { color: var(--berry-deep); }
+#archive button:disabled { opacity: .55; }

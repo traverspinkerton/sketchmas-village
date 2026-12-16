@@ -32,7 +32,10 @@ data class WorldWithToken(val world: WorldInfo, val token: String? = null)
 private data class CreationsBody(val creations: List<Creation>)
 
 @Serializable
-private data class CreationBody(val creation: Creation)
+data class CreationArrival(val creation: Creation, val archivedId: String? = null)
+
+@Serializable
+data class ArchivePage(val creations: List<Creation>, val next: String? = null)
 
 @Serializable
 private data class LookBody(val subjects: List<Subject>? = null)
@@ -121,7 +124,7 @@ class Api(baseUrl: String, private val tokens: (String) -> String?) {
     }
 
     suspend fun worldInfo(world: String): WorldInfo =
-        SvJson.decodeFromString(call(Request.Builder().url(worldUrl(world)).build(), "Failed to load village"))
+        SvJson.decodeFromString(call(Request.Builder().url(worldUrl(world)).auth(world, null).build(), "Failed to load village"))
 
     suspend fun createWorld(world: String, name: String, theme: ThemeSettings, password: String?): WorldWithToken {
         val body = buildJsonObject {
@@ -150,7 +153,21 @@ class Api(baseUrl: String, private val tokens: (String) -> String?) {
         return SvJson.decodeFromString<CreationsBody>(call(req, "list failed")).creations
     }
 
-    suspend fun uploadCreation(world: String, u: UploadRequest, key: String? = null): Creation {
+    suspend fun archive(world: String, before: String? = null): ArchivePage {
+        val url = worldUrl(world, "archive").newBuilder().apply {
+            if (before != null) addQueryParameter("before", before)
+        }.build()
+        val req = Request.Builder().url(url).auth(world, null).build()
+        return SvJson.decodeFromString(call(req, "Could not load saved drawings."))
+    }
+
+    suspend fun restoreCreation(world: String, id: String): CreationArrival {
+        val req = Request.Builder().url(worldUrl(world, "archive", id, "restore")).auth(world, null)
+            .post(ByteArray(0).toRequestBody()).build()
+        return SvJson.decodeFromString(call(req, "Could not restore drawing."))
+    }
+
+    suspend fun uploadCreation(world: String, u: UploadRequest, key: String? = null): CreationArrival {
         val form = MultipartBody.Builder().setType(MultipartBody.FORM)
             .addFormDataPart("image", "drawing.png", u.image.toRequestBody("image/png".toMediaType()))
             .addFormDataPart("preview", "preview.jpg", u.preview.toRequestBody("image/jpeg".toMediaType()))
@@ -170,7 +187,7 @@ class Api(baseUrl: String, private val tokens: (String) -> String?) {
             }
             .build()
         val req = Request.Builder().url(worldUrl(world, "creations")).auth(world, key).post(form).build()
-        return SvJson.decodeFromString<CreationBody>(call(req, "Upload failed")).creation
+        return SvJson.decodeFromString(call(req, "Upload failed"))
     }
 
     /** Who is in this photo? Empty when there is no drawing; null when the models are unavailable. */
@@ -197,10 +214,13 @@ class Api(baseUrl: String, private val tokens: (String) -> String?) {
         return SvJson.decodeFromString<LiftBody>(call(req, "The magic fizzled", liftHttp)).lifted
     }
 
-    suspend fun deleteCreation(world: String, id: String, key: String? = null) = withContext(Dispatchers.IO) {
-        val req = Request.Builder().url(worldUrl(world, "creations", id)).auth(world, key).delete().build()
+    suspend fun deleteCreation(world: String, id: String, key: String? = null, archived: Boolean = false) = withContext(Dispatchers.IO) {
+        val url = worldUrl(world, "creations", id).newBuilder().apply {
+            if (archived) addQueryParameter("archived", "1")
+        }.build()
+        val req = Request.Builder().url(url).auth(world, key).delete().build()
         http.newCall(req).execute().use { res ->
-            if (!res.isSuccessful && res.code != 404) throw readError(res, res.body.string(), "Delete failed")
+            if (!res.isSuccessful && (archived || res.code != 404)) throw readError(res, res.body.string(), "Delete failed")
         }
     }
 

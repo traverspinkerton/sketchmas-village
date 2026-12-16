@@ -261,12 +261,14 @@ async function pageMeta(env: Env, url: URL): Promise<PageMeta> {
 async function servePage(request: Request, env: ShareEnv, url: URL): Promise<Response> {
   const [asset, meta] = await Promise.all([
     env.ASSETS.fetch(new Request(new URL("/", url.origin), { headers: { accept: request.headers.get("accept") ?? "text/html" } })),
-    pageMeta(env, url),
+    pageMeta(env, new URL("/", url.origin)),
   ]);
   const type = asset.headers.get("content-type") ?? "";
   if (!asset.ok || !type.includes("text/html")) return asset;
   const headers = new Headers(asset.headers);
-  headers.set("cache-control", "no-cache");
+  headers.set("cache-control", "no-store");
+  headers.set("referrer-policy", "no-referrer");
+  if (url.pathname !== "/") headers.set("x-robots-tag", "noindex, nofollow");
   headers.delete("content-length");
   headers.delete("etag");
   const page = new Response(asset.body, { status: 200, headers });

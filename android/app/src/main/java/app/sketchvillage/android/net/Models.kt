@@ -20,7 +20,6 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.put
 import java.security.SecureRandom
-import java.text.Normalizer
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -272,6 +271,7 @@ data class PlayerState(
 @Serializable
 data class ServerMessage(
     val t: String,
+    val gesture: Gesture? = null,
     val you: String? = null,
     val color: String? = null,
     val players: List<PlayerState>? = null,
@@ -284,6 +284,12 @@ data class ServerMessage(
     val themeChanged: Boolean? = null,
     val authChanged: Boolean? = null,
 )
+
+@Serializable
+data class Gesture(val action: String, val drawing: String? = null)
+
+@Serializable
+data class GestureMessage(val gesture: Gesture, val t: String = "gesture")
 
 @Serializable
 data class MoveMessage(
@@ -320,17 +326,9 @@ object Village {
     fun cleanName(raw: String, max: Int = MAX_ARTIST_LENGTH): String =
         raw.replace(Regex("[\\u0000-\\u001f<>{}\"`\\\\]"), "").replace(Regex("\\s+"), " ").trim().take(max)
 
-    /** makeVillageCode(): slug of the name plus a 4-char random suffix. */
-    fun makeVillageCode(name: String, random: (Int) -> Int = { rng.nextInt(256) }): String {
-        val slug = Normalizer.normalize(name.lowercase(), Normalizer.Form.NFKD)
-            .replace(Regex("[\\u0300-\\u036f]"), "")
-            .replace(Regex("[^a-z0-9]+"), "-")
-            .replace(Regex("^-+|-+$"), "")
-            .take(28)
-            .replace(Regex("-+$"), "")
-        val base = if (slug.length >= 2) slug else "village"
-        val suffix = buildString { repeat(4) { append(CODE_CHARS[random(it) % CODE_CHARS.length]) } }
-        return "$base-$suffix"
+    /** Keep family names out of invitation URLs and request logs. */
+    fun makeVillageCode(): String = buildString {
+        repeat(16) { append(CODE_CHARS[rng.nextInt(CODE_CHARS.length)]) }
     }
 
     /** extractVillageCode(): accepts a bare code or any link containing /w/<code>. */

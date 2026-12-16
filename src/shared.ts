@@ -230,22 +230,10 @@ export function sanitizeThemeSettings(raw: unknown): ThemeSettings {
 
 const CODE_CHARS = "abcdefghjkmnpqrstuvwxyz23456789";
 
-/** Builds a URL-safe village code from a name plus a short random suffix. */
-export function makeVillageCode(name: string): string {
-  const slug = name
-    .toLowerCase()
-    .normalize("NFKD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 28)
-    .replace(/-+$/, "");
-  const base = slug.length >= 2 ? slug : "village";
-  const bytes = new Uint8Array(4);
-  crypto.getRandomValues(bytes);
-  let suffix = "";
-  for (const b of bytes) suffix += CODE_CHARS[b % CODE_CHARS.length];
-  return `${base}-${suffix}`;
+/** Keep family names out of invitation URLs and request logs. */
+export function makeVillageCode(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, b => CODE_CHARS[b % CODE_CHARS.length]).join("");
 }
 
 let imageKeyProvider: ((world: string) => string | null) | null = null;

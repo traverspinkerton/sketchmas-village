@@ -7,6 +7,9 @@ import app.sketchvillage.android.render.AssetInstance
 import app.sketchvillage.android.render.AssetPart
 import app.sketchvillage.android.render.GlbTextures
 import app.sketchvillage.android.render.SvRenderer
+import kotlin.math.cos
+import kotlin.math.atan
+import kotlin.math.atan2
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -22,6 +25,9 @@ class VillageWorld(private val renderer: SvRenderer, val theme: ThemeData, asset
     val instance = AssetInstance.create(renderer, asset, textures)
     val root = instance.root
 
+    private val sails = instance.node("Paintbox windmill sails")
+    private val glider = instance.node("Paper glider")
+    private val millYaw = atan2(19f, 29f)
     private val sky = instance.node("sky")
     private val treeStar = instance.node("treeStar")
     private val starGlow: AssetPart? = instance.part("treeStarGlow")
@@ -46,6 +52,22 @@ class VillageWorld(private val renderer: SvRenderer, val theme: ThemeData, asset
     }
 
     fun update(t: Float, focusX: Float, focusY: Float, focusZ: Float) {
+        sails?.setRotation(0f, millYaw, .38f - t * .43f - .16f * sin(t * .7f))
+        glider?.let {
+            val a = t * .32f - 2.4f
+            it.setPosition(cos(a) * 10, 6.4f + 1.55f * sin(3 * a), sin(a) * 10)
+            // Compose yaw, pitch, then bank in local space.
+            val pitch = -atan(.465f * cos(3 * a)) / 2
+            val bank = (-.34f + .15f * cos(2 * a)) / 2
+            val sx = sin(pitch); val cx = cos(pitch)
+            val sy = sin(-a / 2); val cy = cos(-a / 2)
+            val sz = sin(bank); val cz = cos(bank)
+            it.useEuler = false
+            it.quaternion[0] = sx * cy * cz + cx * sy * sz
+            it.quaternion[1] = cx * sy * cz - sx * cy * sz
+            it.quaternion[2] = cx * cy * sz - sx * sy * cz
+            it.quaternion[3] = cx * cy * cz + sx * sy * sz
+        }
         sky?.setPosition(focusX, focusY, focusZ)
         treeStar?.setRotation(0f, t * 0.8f, 0f)
         if (starGlow != null && starGlowTint != null) {

@@ -1,6 +1,6 @@
 # Sketch Village for iOS
 
-A native iOS app for Sketch Village, written in SwiftUI with Google Filament v1.81.1 on Metal. Kids draw on paper and photograph the drawing. The drawing is spotted, lifted off the paper, and steps out of its paper in the shared village as a soft puppet with moving parts (eyes, mouth, head, arms, legs, wings, tails, floppy bits). Older creations without a rig continue to render through the classic puffy plush path. The player walks around it as a penguin, bunny, bear, fox, cat or frog.
+A native iOS app for Sketch Village, written in SwiftUI with Google Filament v1.81.1 on Metal. Kids can draw with a finger or photograph a drawing on paper. The drawing is spotted, lifted off the paper, and steps out of its paper in the shared village as a soft puppet with moving parts (eyes, mouth, head, arms, legs, wings, tails, floppy bits). Older creations without a rig continue to render through the classic puffy plush path. The player walks around it as a penguin, bunny, bear, fox, cat or frog.
 
 The app talks to the same Worker API as the web app and draws the same scene with the same compiled materials. Those materials and the exported village and characters come from `../shared/`.
 
@@ -54,7 +54,7 @@ To build for a real device, open the project in Xcode, choose a signing team and
 | Release | the production Worker URL |
 
 The value comes from `SV_API_BASE_URL` in `project.yml` and is written into Info.plist. You can override it at runtime from the Debug menu:
-- Long-press the snow-globe icon on the home screen, or
+- Long-press the Sketch Village logo on the home screen, or
 - Open Settings, then "Debug menu…".
 
 ### Launch arguments for automation
@@ -70,7 +70,7 @@ Arguments go into the `NSUserDefaults` argument domain.
 | `-sv.simShadows YES` | Forces sun shadows on in the Simulator (see Known differences). |
 | `-sv.logStats YES` | Logs FPS, frame time, quality tier, and renderable count every second. |
 | `-sv.visit <id\|name\|index>` | Moves the player to visit a specific creation once loaded. |
-| `-sv.ingestPhoto <path>` | Feeds a local image file directly through the Draw/magic upload flow (`-sv.ingestArtist <name>` sets the optional artist, `-sv.ingestCopies <n>` queues it n times). |
+| `-sv.ingestPhoto <path>` | Feeds a local image file directly through the Draw/magic upload flow (`-sv.ingestCopies <n>` queues it n times). |
 | `-sv.saveMagicFixtures <dir>` | (Debug) Saves raw `/look` and `/lift` JSON responses to `<dir>`. |
 | `-sv.replayMagicFixtures <dir>` | (Debug) Replays saved `/look` and `/lift` JSON responses from `<dir>` without calling the AI endpoints. |
 
@@ -167,19 +167,24 @@ Material mapping for the native runtime objects (`Cartoon.swift`):
   - `move` messages are throttled to 100 ms, as on the web.
 
 **`UI/`** contains:
-- Home: continue the last village, create a village with a world picker and optional password, join by code or link, recent villages.
+- Home: continue the last village, create a village with a world picker and a required guest password, join by code or link and password, recent villages.
 - Village HUD:
   - Village card and buttons for character, friends, invite QR and settings.
   - Find Friend pill with a direction arrow, plus a floating magic-progress pill when jobs are running in the background.
   - Native speech bubbles while creations are talking, positioned by projecting 3D points.
-  - Floating joystick, Draw!, Wave! and Jump.
+  - Floating joystick, Draw!, Photo, Wave and Jump. Tap a walking or hopping drawing to invite it on a 15-second walk.
+  - Star Trail guides players to five stops, unlocks a star buddy and tracks timed replays. Progress is local to this device and village. Use the map to invite visitors to meet or walk to them.
+  - The camera icon captures a private postcard from the Metal scene without the HUD. Other visitors and drawings can appear. Export goes through a grown-up check and the system share sheet.
+  - Music and sound effects have separate switches in Settings.
   - Toasts, the "Meet …" celebration and the welcome card.
 - Sheets:
-  - Draw: two-step flow matching `index.html #capture` / `src/capture.ts` — camera or multi-photo picker (up to 60 photos) with optional "Who drew it?", followed by the magic progress view (tilted paper card, spotlight box, sweep shimmer, rotating lift lines, multi-photo thumbnail strip, "Keep playing while I work"). Auto-dismisses when a drawing steps out of its paper in the village.
+  - **Draw!** opens a finger sketchpad with adjustable brush size, fill, eraser and undo/redo. Customize a friend's movement, eyes and name. Sketches send a local cutout and rig directly to the village.
+  - **Photo** opens a two-step flow matching `index.html #capture` / `src/capture.ts` — camera or multi-photo picker (up to 60 photos) with a cloud AI disclosure, followed by the magic progress view (tilted paper card, spotlight box, sweep shimmer, rotating lift lines, multi-photo thumbnail strip, "Keep playing while I work"). Auto-dismisses when a drawing steps out of its paper in the village.
   - Character and scarf picker.
-  - Friends list with "Go see!" and swipe-to-remove.
-  - Invite: QR code and share link.
-  - Grown-up settings: rename, password, graphics style.
+  - Friends list with "Go see!" and owner-only swipe-to-remove. Up to 150 drawings can appear at once. Adding or restoring another friend moves the longest-active drawing to Saved drawings, preserving its original creation date.
+  - **Friends → Saved drawings** opens a grown-up check on the creator device. Browse 24 drawings at a time, pull down to refresh, restore a friend, or confirm permanent deletion. Archived deletion uses `?archived=1` to avoid accidentally deleting a friend restored in another session. Guest devices cannot open the archive.
+  - The creator device can show an invite QR code or share a link. Visitors need the guest password.
+  - Grown-up settings include local sound and graphics. Only the creator device can rename the village or change its guest password. A password change signs out guests and keeps the owner connected.
   - Unlock and Debug (style, tier, FPS, API URL).
 
 Touch controls match `Controls` in `player.ts`:
@@ -213,8 +218,7 @@ The simulator cannot inject touches from the command line, and it has no camera.
 ### Not done
 
 - The share card and the share landing page.
-- Audio and music.
-- Grown-up gate puzzles. Grown-up actions are simply placed in Settings or behind swipe actions.
+- Browser-style camera posing and zoom inside the postcard preview. Frame the scene before tapping the camera.
 - Village theme overrides (sky, ground, accent and particle colours from village settings). The exported world `.glb` is per preset, so overrides cannot be applied natively.
 
 ### Screenshots

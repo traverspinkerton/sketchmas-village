@@ -5,17 +5,29 @@ import SwiftUI
 /// name labels, joystick, Draw!/Wave!/Jump and the panels.
 struct VillageHUD: View {
     @EnvironmentObject var model: AppModel
-    enum Panel: String, Identifiable { case character, friends, invite, settings, debug; var id: String { rawValue } }
+    enum Panel: String, Identifiable { case character, friends, invite, settings, debug, trail, sketch; var id: String { rawValue } }
     @State private var panel: Panel?
     @State private var hintGone = false
+    @Environment(\.verticalSizeClass) private var verticalSize
+    private var compact: Bool { verticalSize == .compact }
 
     var body: some View {
         ZStack {
+            if !model.showWelcome && !model.needsUnlock && !model.sheetOpen && !model.drawSheetOpen,
+               let engine = model.engine, let trail = engine.trail {
+                TrailMarkers(engine: engine, trail: trail)
+            }
             LabelsLayer(labels: model.labels).allowsHitTesting(false)
             JoystickLayer().allowsHitTesting(false)
             VStack(spacing: 10) {
                 topBar
-                HStack { findFriend; Spacer() }
+                HStack {
+                    if !compact { findFriend }
+                    Spacer()
+                    if let engine = model.engine, let trail = engine.trail {
+                        TrailTip(engine: engine, trail: trail)
+                    }
+                }
                 Spacer()
                 batchPill
                 bottomBar
@@ -42,7 +54,13 @@ struct VillageHUD: View {
                 .transition(.scale.combined(with: .opacity))
                 .allowsHitTesting(false)
             }
-            if model.showWelcome && !model.needsUnlock { WelcomeCard() }
+            if model.showWelcome && !model.needsUnlock {
+                Color.black.opacity(0.24).ignoresSafeArea().onTapGesture {}
+                ViewThatFits(in: .vertical) {
+                    WelcomeCard().fixedSize(horizontal: false, vertical: true)
+                    ScrollView { WelcomeCard() }
+                }
+            }
         }
         .animation(.spring(response: 0.35, dampingFraction: 0.75), value: model.toast)
         .animation(.spring(response: 0.4, dampingFraction: 0.7), value: model.celebration?.id)
@@ -51,9 +69,14 @@ struct VillageHUD: View {
                 switch p {
                 case .character: CharacterSheet()
                 case .friends: FriendsSheet(onVisit: { panel = nil })
-                case .invite: InviteSheet()
-                case .settings: SettingsSheet()
+                case .invite: GrownUpSheet(reason: "invite a friend") { InviteSheet() }
+                case .settings: GrownUpSheet(reason: "open village settings") { SettingsSheet() }
                 case .debug: DebugMenu()
+                case .sketch: SketchPad(model: model)
+                case .trail:
+                    if let engine = model.engine, let trail = engine.trail {
+                        TrailMap(engine: engine, trail: trail)
+                    }
                 }
             }
             .environmentObject(model)
@@ -72,36 +95,45 @@ struct VillageHUD: View {
     }
 
     private var topBar: some View {
-        VStack(alignment: .trailing, spacing: 8) {
-            HStack(spacing: 10) {
+        let layout = compact ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(VStackLayout(spacing: 8))
+        return layout {
+            HStack(spacing: 5) {
                 Button { model.goHome() } label: {
-                    Text("⭐️").font(.system(size: 24)).frame(width: 40, height: 40)
+                    Image(systemName: "house.fill").font(.system(size: 20)).foregroundStyle(SV.pine)
+                        .frame(width: 44, height: 44)
                 }
                 .accessibilityLabel("Leave village")
                 VStack(alignment: .leading, spacing: 1) {
-                    HStack(spacing: 4) {
-                        Text(model.info?.name ?? "Village").font(SV.font(18, .heavy)).foregroundStyle(SV.ink).lineLimit(1)
-                        if model.info?.locked == true { Text("🔒").font(.system(size: 13)) }
-                    }
-                    (Text("village · ").foregroundStyle(SV.inkSoft) + Text(model.info?.id ?? "").foregroundStyle(SV.pine))
-                        .font(SV.font(13)).lineLimit(1)
+                    Text(model.info?.name ?? "Village").font(SV.font(17, .heavy)).foregroundStyle(SV.ink).lineLimit(1)
+                    Text(model.isVillageOwner ? "Village owner" : "Guest").foregroundStyle(SV.pine).font(SV.font(12)).lineLimit(1)
                 }
-                Spacer()
+                Spacer(minLength: 0)
+                PostcardButton(model: model)
+                roundButton("⚙️", "settings") { open(.settings) }
             }
-            .padding(.horizontal, 12).padding(.vertical, 8)
+            .padding(4)
             .frosted(26)
-            HStack(spacing: 8) {
-                Spacer()
+            HStack(spacing: 5) {
+                if let engine = model.engine, let trail = engine.trail {
+                    TrailButton(engine: engine, trail: trail) { open(.trail) }
+                }
+                if !compact { Spacer(minLength: 0) }
                 roundButton(CharacterMeta.of(model.character).emoji, "character") { open(.character) }
                 Button { open(.friends) } label: {
-                    HStack(spacing: 4) { Text("❤️"); Text("\(model.creations.count)").font(SV.font(16, .heavy)) }
-                        .padding(.horizontal, 12).frame(height: 44)
+                    HStack(spacing: 2) { Text("❤️"); Text("\(model.creations.count)").font(SV.font(14, .heavy)) }
+                        .padding(.horizontal, 6).frame(minWidth: 44, minHeight: 44)
                 }
                 .buttonStyle(PillButtonStyle())
-                Button { open(.invite) } label: { Image(systemName: "qrcode").font(.system(size: 19, weight: .bold)).frame(width: 44, height: 44) }
+                .accessibilityLabel("Drawings")
+                if model.isVillageOwner {
+                    Button { open(.invite) } label: { Image(systemName: "qrcode").font(.system(size: 20, weight: .bold)).frame(width: 44, height: 44) }
+                        .buttonStyle(PillButtonStyle())
+                        .accessibilityLabel("Invite")
+                }
+                Button { model.openDraw() } label: { Image(systemName: "photo.on.rectangle.angled").font(.system(size: 19)).frame(width: 44, height: 44) }
                     .buttonStyle(PillButtonStyle())
-                    .accessibilityLabel("Invite")
-                roundButton("⚙️", "settings") { open(.settings) }
+                    .accessibilityLabel("Photograph or choose a drawing")
+                    .accessibilityIdentifier("btn-camera")
             }
         }
     }
@@ -109,6 +141,7 @@ struct VillageHUD: View {
     private func roundButton(_ label: String, _ id: String, action: @escaping () -> Void) -> some View {
         Button(action: action) { Text(label).font(.system(size: 20)).frame(width: 44, height: 44) }
             .buttonStyle(PillButtonStyle())
+            .accessibilityLabel(id.capitalized)
             .accessibilityIdentifier("btn-\(id)")
     }
 
@@ -172,16 +205,16 @@ struct VillageHUD: View {
     private var bottomBar: some View {
         ZStack(alignment: .bottom) {
             VStack(spacing: 10) {
-                if !hintGone {
+                if !hintGone && !compact {
                     Text("👈 Drag left to walk • 👆 Tap a friend!")
                         .font(SV.font(13)).foregroundStyle(.white)
                         .padding(.horizontal, 14).padding(.vertical, 8)
                         .background(SV.ink.opacity(0.7), in: Capsule())
                         .task { try? await Task.sleep(nanoseconds: 9_000_000_000); withAnimation { hintGone = true } }
                 }
-                Button { model.openDraw() } label: {
-                    Label("Draw!", systemImage: "camera.fill").font(SV.font(24, .heavy))
-                        .padding(.horizontal, 34).padding(.vertical, 16)
+                Button { open(.sketch) } label: {
+                    Label("Draw!", systemImage: "pencil.tip").font(SV.font(24, .heavy))
+                        .padding(.horizontal, 20).padding(.vertical, 16)
                 }
                 .buttonStyle(ChunkyButtonStyle(color: SV.berry, base: Color(hex: "#a31f2c"), radius: 32))
                 .accessibilityIdentifier("btn-draw")
@@ -276,7 +309,7 @@ struct WelcomeCard: View {
             Text(model.info?.name ?? "Sketch Village").font(SV.font(26, .heavy)).foregroundStyle(SV.berry).multilineTextAlignment(.center)
             Text(model.theme.tagline).font(SV.font(15, .medium)).foregroundStyle(SV.ink).multilineTextAlignment(.center)
             Text("Pick your buddy").font(SV.font(13)).foregroundStyle(SV.inkSoft)
-            HStack(spacing: 6) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 6), spacing: 2) {
                 ForEach(CharacterMeta.all) { c in
                     Button { model.setCharacter(c.id) } label: {
                         Text(c.emoji).font(.system(size: 26)).frame(width: 44, height: 44)
@@ -284,6 +317,8 @@ struct WelcomeCard: View {
                             .overlay(Circle().stroke(model.character == c.id ? SV.pine : .clear, lineWidth: 3))
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(c.label)
+                    .accessibilityAddTraits(model.character == c.id ? .isSelected : [])
                 }
             }
             Button { model.startPlaying() } label: {
@@ -292,10 +327,10 @@ struct WelcomeCard: View {
             .buttonStyle(ChunkyButtonStyle(color: SV.pine, base: Color(hex: "#1f5e44"), radius: 22))
             .accessibilityIdentifier("btn-start")
         }
-        .padding(22)
+        .padding(14)
         .background(SV.cream.opacity(0.97), in: RoundedRectangle(cornerRadius: 28, style: .continuous))
         .shadow(color: SV.ink.opacity(0.25), radius: 20, y: 8)
-        .padding(.horizontal, 22)
+        .padding(.horizontal, 8)
         .frame(maxWidth: 460)
     }
 }
@@ -348,9 +383,15 @@ struct FriendsSheet: View {
     @EnvironmentObject var model: AppModel
     var onVisit: () -> Void
     @State private var confirm: Creation?
+    @State private var showSaved = false
     var body: some View {
         NavigationStack {
             List {
+                if model.isVillageOwner {
+                    Button { showSaved = true } label: {
+                        Label("Saved drawings", systemImage: "archivebox")
+                    }
+                }
                 if model.creations.isEmpty {
                     Text("No drawings yet. Tap Draw! to add the first friend.").font(SV.font(15, .medium)).foregroundStyle(SV.inkSoft)
                 }
@@ -368,16 +409,149 @@ struct FriendsSheet: View {
                                 .padding(.horizontal, 10).padding(.vertical, 6).background(SV.pine, in: Capsule())
                         }
                     }
-                    .swipeActions { Button("Remove", role: .destructive) { confirm = c } }
+                    .swipeActions {
+                        if model.isVillageOwner { Button("Remove", role: .destructive) { confirm = c } }
+                    }
                 }
             }
             .navigationTitle("Friends (\(model.creations.count))")
             .navigationBarTitleDisplayMode(.inline)
-            .confirmationDialog("Grown-ups: remove \(confirm?.name ?? "") from the village?", isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }), titleVisibility: .visible) {
-                Button("Remove", role: .destructive) { if let c = confirm { Task { await model.delete(c) } } }
+            .sheet(isPresented: $showSaved) {
+                if model.isVillageOwner, let world = model.info?.id {
+                    GrownUpSheet(reason: "manage saved drawings") {
+                        SavedDrawings(world: world)
+                    }
+                }
+            }
+            .sheet(item: $confirm) { drawing in
+                ScrollView {
+                    GrownUpCheck(reason: "remove \(drawing.name) from the village", cancel: { confirm = nil }) {
+                        confirm = nil
+                        Task { await model.delete(drawing) }
+                    }
+                }
             }
         }
         .presentationDetents([.medium, .large])
+    }
+}
+
+private struct SavedDrawings: View {
+    @EnvironmentObject private var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    let world: String
+    @State private var items: [Creation] = []
+    @State private var next: String?
+    @State private var pending: Creation?
+    @State private var busy = false
+    @State private var loaded = false
+    @State private var message: String?
+    @State private var issue: String?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Text("Up to 150 friends can play at once. When the village is full, adding or restoring a friend saves the one who has been playing longest here.")
+                    if let message { Text(message).foregroundStyle(SV.pine) }
+                    if let issue {
+                        Text(issue).foregroundStyle(SV.berry)
+                        Button("Refresh") { Task { await refresh() } }
+                    }
+                    if busy { ProgressView("Updating…") }
+                    if loaded && items.isEmpty && !busy && issue == nil {
+                        Text("No saved drawings yet.").foregroundStyle(.secondary)
+                    }
+                }
+                ForEach(items) { c in
+                    HStack {
+                        AsyncImage(url: API.shared.imageURL(world: world, id: c.id)) {
+                            $0.resizable().scaledToFit()
+                        } placeholder: { Image(systemName: "photo") }
+                        .frame(width: 52, height: 52)
+                        Text(c.name).font(SV.font(17, .heavy))
+                        Spacer()
+                        Button("Restore") { Task { await change(c, deleting: false) } }
+                            .buttonStyle(.bordered).tint(SV.pine)
+                        Button(role: .destructive) { pending = c } label: {
+                            Image(systemName: "trash").frame(width: 44, height: 44)
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Delete \(c.name)")
+                    }
+                }
+                if let next {
+                    Button("Load more") { Task { await refresh(before: next) } }
+                }
+            }
+            .disabled(busy)
+            .refreshable { await refresh() }
+            .navigationTitle("Saved drawings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            }
+            .alert("Delete this drawing?", isPresented: Binding(
+                get: { pending != nil }, set: { if !$0 { pending = nil } }
+            ), presenting: pending) { drawing in
+                Button("Delete", role: .destructive) { Task { await change(drawing, deleting: true) } }
+                Button("Cancel", role: .cancel) {}
+            } message: { drawing in
+                Text("This permanently deletes \(drawing.name). You can’t undo it.")
+            }
+            .task { await refresh() }
+            .onChange(of: model.creations.map(\.id)) { _, ids in
+                guard !busy else { return }
+                let active = Set(ids)
+                items.removeAll { active.contains($0.id) }
+                message = "The village changed. Pull down to refresh saved drawings."
+            }
+        }
+    }
+
+    private func refresh(before: String? = nil) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        message = nil
+        await load(before: before)
+        if before == nil { await model.refreshActiveDrawings(world: world) }
+    }
+
+    private func load(before: String? = nil) async {
+        issue = nil
+        do {
+            let page = try await API.shared.listArchive(world, before: before)
+            if before == nil { items = [] }
+            var seen = Set(items.map(\.id))
+            items.append(contentsOf: page.creations.filter { seen.insert($0.id).inserted })
+            next = page.next
+            loaded = true
+        } catch {
+            issue = "Couldn’t load saved drawings. Check your connection and refresh."
+        }
+    }
+
+    private func change(_ c: Creation, deleting: Bool) async {
+        guard !busy, model.isVillageOwner, model.info?.id == world else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            if deleting {
+                try await API.shared.deleteCreation(world, id: c.id, archived: true)
+                message = "Deleted \(c.name)."
+            } else {
+                let swapped = try await model.restoreSaved(c, world: world)
+                message = swapped ? "\(c.name) is back! Another friend moved here." : "\(c.name) is back in the village!"
+            }
+            items.removeAll { $0.id == c.id }
+        } catch {
+            message = "Couldn’t complete that change. Check the latest drawings before trying again."
+            await model.refreshActiveDrawings(world: world)
+        }
+        // A restore can put a different drawing at the front of the archive.
+        // Always refresh, including when server state changed under us.
+        await load()
     }
 }
 
@@ -397,7 +571,7 @@ struct InviteSheet: View {
                 .buttonStyle(.borderedProminent).tint(SV.pine)
         }
         .padding(24)
-        .presentationDetents([.medium])
+        .presentationDetents([.large])
     }
 
     private func qr(_ s: String) -> UIImage? {
@@ -415,16 +589,20 @@ struct SettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var password = ""
-    @State private var removePassword = false
     @State private var error: String?
     @State private var showDebug = false
     var body: some View {
         NavigationStack {
             Form {
-                Section("Village name") { TextField("Name", text: $name) }
-                Section("Password") {
-                    SecureField(model.info?.locked == true ? "New password" : "Add a password", text: $password)
-                    if model.info?.locked == true { Toggle("Remove password", isOn: $removePassword) }
+                Section("Sound") { AudioControls() }
+                if model.isVillageOwner {
+                    Section("Village name") { TextField("Name", text: $name) }
+                    Section("Guest password") {
+                        SecureField("New password (8–128 characters)", text: $password)
+                        Text("Changing the password signs out all guests.").font(.footnote)
+                    }
+                } else {
+                    Section("Guest access") { Text("You can visit and draw. Use the device that created this village to invite guests, change settings or remove drawings.") }
                 }
                 if let error { Text(error).foregroundStyle(SV.berry) }
                 Section("Graphics") {
@@ -439,9 +617,10 @@ struct SettingsSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
+                    Button(model.isVillageOwner ? "Save" : "Done") {
+                        guard model.isVillageOwner else { dismiss(); return }
                         Task {
-                            let pw: String?? = removePassword ? .some(nil) : (password.isEmpty ? nil : .some(password))
+                            let pw = password.isEmpty ? nil : password
                             let n = VillageCode.cleanName(name, max: 40)
                             error = await model.saveSettings(name: n.isEmpty || n == model.info?.name ? nil : n, password: pw)
                             if error == nil { dismiss() }

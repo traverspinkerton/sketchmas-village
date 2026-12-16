@@ -117,7 +117,7 @@ class VillageScene(
     val controls = Controls()
     val cam = CameraRig()
     val player = Player(theme.colliders)
-    var character: CharacterModel = makeCharacter(characterId, scarfHex)
+    var character by mutableStateOf(makeCharacter(characterId, scarfHex))
         private set
     val creatures = Creatures(renderer, shared, theme.colliders) { onGreet?.invoke(it) }
 
@@ -135,6 +135,10 @@ class VillageScene(
         private set
 
     var allowInput = false
+        set(value) {
+            if (!value && field) { controls.reset(); joyVisual = null }
+            field = value
+        }
     /** Home screen: orbit slowly, no input. */
     var orbitOnly = false
     var onGreet: ((Creation) -> Unit)? = null
@@ -147,9 +151,18 @@ class VillageScene(
     private var lastNanos = 0L
     private var viewW = 1f
     private var viewH = 1f
-    private var surfaceView: SurfaceView? = null
+    var surfaceView: SurfaceView? = null
+        private set
+    private var markers: TrailMarkers? = null
+    var onStarTap: ((StarStop) -> Unit)? = null
 
-    private class Visitor(var model: CharacterModel, var character: String, var color: String, var target: PlayerState, val pos: FloatArray, var heading: Float)
+    fun attachTrail(trail: StarTrail) {
+        markers?.destroy()
+        trail.configure(theme.colliders)
+        markers = TrailMarkers(renderer, shared, trail).also { sceneRoot.add(it.root) }
+    }
+
+    private class Visitor(var model: CharacterModel, var character: String, var color: String, var target: PlayerState, val pos: FloatArray, var heading: Float, var jump: Float = 0f)
     private val visitors = HashMap<String, Visitor>()
 
     init {
@@ -304,11 +317,12 @@ class VillageScene(
             val k = 1 - exp(-dt * 8)
             v.pos[0] += (v.target.x - v.pos[0]) * k
             v.pos[2] += (v.target.z - v.pos[2]) * k
-            v.pos[1] = Terrain.groundHeight(v.pos[0], v.pos[2])
+            v.jump = max(0f, v.jump - dt)
+            v.pos[1] = Terrain.groundHeight(v.pos[0], v.pos[2]) + 9f * v.jump * (0.72f - v.jump)
             v.heading = angleLerp(v.heading, v.target.ry, k)
             v.model.root.setPosition(v.pos[0], v.pos[1], v.pos[2])
             v.model.root.setRotation(0f, v.heading, 0f)
-            v.model.waddle(t, if (v.target.moving) 1f else 0f, false)
+            v.model.waddle(t, if (v.target.moving) 1f else 0f, v.jump > 0f)
         }
 
         val fdx = cam.target[0] - cam.position[0]
@@ -326,6 +340,7 @@ class VillageScene(
         )
         world.update(t, player.pos[0], player.pos[1], player.pos[2])
         onFrame?.invoke(dt, nowMs)
+        markers?.update(dt, t, player, controls.yaw)
 
         // Camera
         Mat4.lookAtCamera(cam.position[0], cam.position[1], cam.position[2], cam.target[0], cam.target[1], cam.target[2], camWorld)
@@ -400,10 +415,15 @@ class VillageScene(
     /** Tap: returns the tapped creature id, or walks to the tapped ground. */
     fun tap(xDp: Float, yDp: Float): String? {
         val ray = screenRay(xDp, yDp)
+        markers?.pick(ray)?.let {
+            onStarTap?.invoke(it)
+            return null
+        }
         val id = creatures.pick(ray[0], ray[1], ray[2], ray[3], ray[4], ray[5])
         if (id != null) {
             player.clearWalkTarget()
             creatures.react(id)
+            creatures.inviteAlong(id)
             return id
         }
         Terrain.raycastGround(ray[0], ray[1], ray[2], ray[3], ray[4], ray[5])?.let { player.setWalkTarget(it[0], it[1]) }
@@ -462,6 +482,7 @@ class VillageScene(
     /** main.ts visitCreation(): walk up to a drawing and say hello. */
     fun visit(id: String) {
         val c = creatures.list[id] ?: return
+        player.clearWalkTarget()
         val at = c.root.position
         val len = kotlin.math.hypot(at[0], at[2])
         val dx = if (len > 0.1f) at[0] / len else 0f
@@ -547,12 +568,22 @@ class VillageScene(
         v.model.destroy()
     }
 
+    fun gesture(id: String, action: String) {
+        val v = visitors[id] ?: return
+        when (action) {
+            "jump" -> v.jump = 0.72f
+            "star" -> creatures.burst(v.pos[0], v.pos[1] + 1.5f, v.pos[2], 30)
+            "wave", "rally" -> v.model.greet()
+        }
+    }
+
     val visitorCount: Int get() = visitors.size
 
     fun destroy() {
         stop()
         scope.cancel()
         for (id in visitors.keys.toList()) removeVisitor(id)
+        markers?.destroy()
         creatures.clear()
         character.destroy()
         world.destroy()

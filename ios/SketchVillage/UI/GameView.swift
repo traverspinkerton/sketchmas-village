@@ -71,6 +71,7 @@ final class GameUIView: UIView {
     }
 
     @objc private func step(_ l: CADisplayLink) {
+        guard engine?.mode == .village else { return }
         engine?.frame(now: CACurrentMediaTime())
     }
 
@@ -84,7 +85,7 @@ final class GameUIView: UIView {
 
     // MARK: Touches
 
-    private func resetTouches() {
+    func resetTouches() {
         touchInfo = [:]
         joyTouch = nil
         joyMoved = false

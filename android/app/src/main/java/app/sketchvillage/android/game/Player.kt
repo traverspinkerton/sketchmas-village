@@ -54,6 +54,7 @@ class Controls {
     }
 
     fun reset() {
+        jumpRequested = false
         touches.clear(); dragging = null; pinch = null; joyId = null; joyMoved = false
         joy.x = 0f; joy.y = 0f; joy.active = false; joy.knobX = 0f; joy.knobY = 0f
     }
@@ -123,8 +124,8 @@ class Controls {
             val curved = mag * (0.45f + 0.55f * mag)
             joy.x = nx * curved
             joy.y = ny * curved
-            joy.knobX = nx * clamped
-            joy.knobY = ny * clamped
+            joy.knobX = joy.originX + nx * clamped
+            joy.knobY = joy.originY + ny * clamped
             return
         }
         val d = dragging
@@ -195,10 +196,13 @@ class Player(private val colliders: List<Collider>, private val occluders: List<
     var airborne = false
         private set
 
-    private var walkTarget: FloatArray? = null
+    private val routes by lazy { WalkRoute(colliders) }
+    private var path = ArrayDeque<FloatArray>()
+    private val walkTarget get() = path.firstOrNull()
+    private var guided = false
     private var walkStuck = 0f
     /** Ground ring marker for tap-to-walk (null when hidden). */
-    val walkMarker: FloatArray? get() = walkTarget
+    val walkMarker: FloatArray? get() = path.lastOrNull()
     var walkPulse = 1f
         private set
 
@@ -209,19 +213,37 @@ class Player(private val colliders: List<Collider>, private val occluders: List<
     private var cachedOcc = 8f
     private val lastRay = FloatArray(6) { Float.NaN }
 
-    fun setWalkTarget(x0: Float, z0: Float) {
+    fun setWalkTarget(x0: Float, z0: Float, guide: Boolean = false) {
         var x = x0
         var z = z0
         val r = hypot(x, z)
         val maxR = Terrain.WORLD_RADIUS - 1
         if (r > maxR) { x = x / r * maxR; z = z / r * maxR }
-        walkTarget = floatArrayOf(x, Terrain.groundHeight(x, z), z)
+        showcase = null
+        guided = guide
+        path = routes.find(pos, floatArrayOf(x, Terrain.groundHeight(x, z), z))
         walkStuck = 0f
     }
 
     fun clearWalkTarget() {
-        walkTarget = null
+        path.clear()
         walkStuck = 0f
+    }
+
+    fun restart(controls: Controls) {
+        clearWalkTarget()
+        showcase = null
+        pos[0] = 0f
+        pos[1] = Terrain.groundHeight(0f, 11f)
+        pos[2] = 11f
+        vel.fill(0f)
+        speed = 0f
+        airborne = false
+        vy = 0f
+        controls.reset()
+        controls.yaw = 0.43f
+        controls.pitch = 0.2f
+        controls.distance = 7f
     }
 
     fun update(dt: Float, t: Float, nowMs: Long, controls: Controls, cam: CameraRig, allowInput: Boolean) {
@@ -231,7 +253,7 @@ class Player(private val colliders: List<Collider>, private val occluders: List<
             controls.intent(intent)
             ix = intent[0]; iy = intent[1]
             if (ix * ix + iy * iy > 0.0025f) clearWalkTarget()
-        } else if (walkTarget != null) clearWalkTarget()
+        } // Pause routes while sheets cover the game, including the frame that dismisses the map.
         val maxSpeed = 4.6f
         val sinY = sin(controls.yaw)
         val cosY = cos(controls.yaw)
@@ -247,7 +269,11 @@ class Player(private val colliders: List<Collider>, private val occluders: List<
             val dx = wt[0] - pos[0]
             val dz = wt[2] - pos[2]
             val dist = hypot(dx, dz)
-            if (dist < 0.65f) clearWalkTarget() else {
+            if (dist < if (path.size > 1) 0.32f else 0.65f) {
+                path.removeFirst()
+                walkStuck = 0f
+            } else {
+                if (guided && dist > 1.7f) controls.yaw = angleLerp(controls.yaw, atan2(-dx, -dz), 1 - exp(-dt * 3))
                 val sp = min(maxSpeed, max(2.2f, dist * 2.2f))
                 targetX = dx / dist * sp
                 targetZ = dz / dist * sp
@@ -273,7 +299,7 @@ class Player(private val colliders: List<Collider>, private val occluders: List<
             pos[0] *= s; pos[2] *= s
         }
 
-        if (walkTarget != null) {
+        if (allowInput && walkTarget != null) {
             val moved = hypot(pos[0] - prevX, pos[2] - prevZ)
             if (moved < dt * 0.6f) {
                 walkStuck += dt

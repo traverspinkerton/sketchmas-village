@@ -57,11 +57,9 @@ class GameMathTest {
 
     @Test
     fun villageCodes() {
-        val code = Village.makeVillageCode("Maya’s Village!") { 0 }
-        assertEquals("maya-s-village-aaaa", code)
-        assertEquals("village-aaaa", Village.makeVillageCode("☃") { 0 })
-        assertEquals("cafe-aaaa", Village.makeVillageCode("Café") { 0 })
-        assertTrue(Village.WORLD_ID_RE.matches(Village.makeVillageCode("A very very long village name that keeps going")))
+        val code = Village.makeVillageCode()
+        assertEquals(16, code.length)
+        assertTrue(Village.WORLD_ID_RE.matches(code))
         assertEquals("maple-street-a4k9", Village.extractVillageCode("https://example.dev/w/maple-street-a4k9"))
         assertEquals("maple-street-a4k9", Village.extractVillageCode("  Maple-Street-A4K9 "))
         assertNull(Village.extractVillageCode("no"))

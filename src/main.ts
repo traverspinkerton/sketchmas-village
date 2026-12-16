@@ -22,6 +22,7 @@ import type { Capture } from "./capture.ts";
 import type { Newcomer } from "./magic.ts";
 import { allocateSpawnSpots } from "./spawn.ts";
 import {
+  ApiError,
   AuthError,
   clearWorldToken,
   deleteCreation,
@@ -31,6 +32,7 @@ import {
   Live,
   uploadCreation,
 } from "./net.ts";
+import { setupArchive } from "./archive.ts";
 import { createTrail } from "./trail.ts";
 import { babble, boing, footfall, effectsOn, setEffects, setStride, pop, sparkle, startMusic, stopMusic, tap } from "./audio.ts";
 import {
@@ -328,7 +330,12 @@ async function bootVillage(world: string) {
   const { canvas, coarse, graphics, labels, scene, camera, env, controls, player, quality, runLoop } = createSceneBase(theme);
   void labels;
 
+  const isOwner = () => getWorldToken(world)?.startsWith("owner-") === true;
   function applyWorldInfo(info: WorldInfo) {
+    $("btn-archive").hidden = !isOwner();
+    $("btn-invite").hidden = !isOwner();
+    $("btn-settings").hidden = !isOwner();
+    $("guest-note").hidden = isOwner();
     worldInfo = info;
     document.title = info.name === "Sketch Village" ? "Sketch Village" : `${info.name} — Sketch Village`;
     $("title").textContent = info.name;
@@ -425,7 +432,7 @@ async function bootVillage(world: string) {
     }
   }
   function removeCreation(id: string) {
-    creationsById.delete(id);
+    if (!creationsById.delete(id)) return;
     creatures.remove(id);
     syncFriendFinder(); // [kids]
     markFriendsDirty();
@@ -436,7 +443,6 @@ async function bootVillage(world: string) {
 
   /** Uploads in flight, so the village's own "new drawing" message doesn't beat the big entrance. */
   let saving: Promise<unknown> = Promise.resolve();
-  const ownIds = new Set<string>();
   /** Newcomers take turns: everyone gets their moment. */
   let entrance: Promise<unknown> = Promise.resolve();
   const ENTRANCE_MS = 3600;
@@ -460,8 +466,13 @@ async function bootVillage(world: string) {
         image, preview, hint: "", artist: n.artist, holiday: theme.holiday, x: spot.x, z: spot.z,
         aspect: n.cutout.aspect, identity: n.identity, rig: n.rig,
       });
-      saving = Promise.allSettled([saving, upload.then((c) => ownIds.add(c.id))]);
-      const creation = await upload;
+      saving = Promise.allSettled([saving, upload]);
+      const { creation, archivedId } = await upload;
+      if (archivedId) {
+        removeCreation(archivedId);
+        archive.invalidate();
+        toast(isOwner() ? "A friend moved to Saved drawings. Find it under Friends." : "A friend moved to Saved drawings.");
+      }
       captureInstance?.reveal();
       addCreation(creation, true, { image: n.cutout.canvas, paper: n.paper });
       if (beside && player.showcase) {
@@ -491,7 +502,7 @@ async function bootVillage(world: string) {
   function ensureCapture(): Promise<Capture> {
     capturePromise ??= Promise.all([import("./capture.ts"), import("./magic.ts")]).then(([{ Capture }, { MagicQueue }]) => {
       const queue = new MagicQueue(world, () => theme.holiday, () => captureInstance?.refresh(), welcome);
-      captureInstance = new Capture(queue, (html, ms) => toast(html, ms));
+      captureInstance = new Capture(queue, (html, ms) => toast(html, ms), gate);
       enhanceMobileCamera(captureInstance); // [mobile]
       return captureInstance;
     });
@@ -636,7 +647,10 @@ async function bootVillage(world: string) {
         switch (m.t) {
           case "hello":
             clearVisitors();
-            if (reconnect) void loadCreations(true);
+            if (reconnect) {
+              void loadCreations(true);
+              archive.invalidate();
+            }
             reconnect = true;
             m.players.forEach(upsertVisitor);
             sendPosition(performance.now(), true);
@@ -659,8 +673,10 @@ async function bootVillage(world: string) {
             break;
           }
           case "creation":
+            // A restore into an open spot has no accompanying removal event.
+            archive.invalidate();
             void saving.then(() => {
-              if (ownIds.has(m.creation.id) || creationsById.has(m.creation.id)) return;
+              if (creationsById.has(m.creation.id)) return;
               addCreation(m.creation, true);
               if (!isCaptureOpen()) {
                 const from = m.creation.artist ? `, drawn by <b>${esc(m.creation.artist)}</b>` : "";
@@ -669,7 +685,9 @@ async function bootVillage(world: string) {
             });
             break;
           case "removed":
-            removeCreation(m.id);
+            // Keep removals in the same queue as arrivals, even during an upload.
+            void saving.then(() => removeCreation(m.id));
+            archive.invalidate();
             break;
           case "player":
             upsertVisitor(m.p);
@@ -810,7 +828,7 @@ async function bootVillage(world: string) {
     const c = creationsById.get(id);
     if (c && creatures.inviteAlong(id)) toast(`<b>${esc(c.name)}</b> is coming for a walk!`, 2400);
     else if (c) toast(`<b>${esc(c.name)}</b>: “${esc(c.greeting)}”`);
-    if (c) sharing.offer(c); // [share]
+
   });
   $("jump").addEventListener("pointerdown", (e) => {
     e.stopPropagation();
@@ -835,6 +853,11 @@ async function bootVillage(world: string) {
   // ---------------------------------------------------------------------------
   // Panels & character picker
 
+  const archive = setupArchive(world, gate, isOwner, ({ creation, archivedId }) => {
+    if (archivedId) removeCreation(archivedId);
+    addCreation(creation, true);
+  }, () => promptUnlock(), () => void loadCreations(true));
+
   const PANEL_IDS = ["character-panel", "friends", "invite", "settings"] as const;
   /** The HUD button that opens each panel; it shows a pressed state while its panel is open. */
   const PANEL_TRIGGERS: Record<(typeof PANEL_IDS)[number], string> = {
@@ -846,6 +869,7 @@ async function bootVillage(world: string) {
   function togglePanel(id: string, force?: boolean) {
     for (const p of PANEL_IDS) {
       const open = p === id ? $(p).classList.toggle("open", force) : ($(p).classList.remove("open"), false);
+      if (p === "friends" && !open) archive.close();
       $(PANEL_TRIGGERS[p]).classList.toggle("is-open", open);
     }
   }
@@ -994,11 +1018,11 @@ async function bootVillage(world: string) {
   const settingsPanel = setupSettingsPanel({
     world,
     initial: worldInfo,
-    onSaved: (next, { themeChanged, authChanged, token }) => {
+    onSaved: (next, { themeChanged }) => {
       ignoreAuthChangeUntil = Date.now() + 4000;
       applyWorldInfo(next);
       togglePanel("settings", false);
-      if (authChanged) live?.setKey(token ?? null);
+      // Changing the guest password leaves the owner socket connected.
       if (themeChanged) {
         toast("Theme updated! Reloading village…");
         markJustEntered(world);
@@ -1086,10 +1110,6 @@ async function bootVillage(world: string) {
     closePanels: () => void closePanels(),
     guardShare: (reason, proceed) => gate.require(reason, proceed), // [kids]
   });
-  $("btn-share").onclick = () => {
-    tap();
-    sharing.shareVillage();
-  };
   // [/share]
 
   /** Walk up to a drawing (♥ list "Go see!", Find friend pill, and arriving from a share link). */
@@ -1145,6 +1165,8 @@ async function bootVillage(world: string) {
           visitCreation(c.id);
         };
 
+        li.append(mainBtn);
+        if (!isOwner()) return li;
         const grownRow = document.createElement("div");
         grownRow.className = "friend-grownup-row";
         const grownLabel = document.createElement("span");
@@ -1164,12 +1186,15 @@ async function bootVillage(world: string) {
               toast(`Said goodbye to <b>${esc(c.name)}</b>.`);
             } catch (err) {
               if (err instanceof AuthError) promptUnlock("Please unlock this village to continue.");
-              else toast(friendlyError(err, "🐧 Couldn't remove that one. Try again?"));
+              else if (err instanceof ApiError && err.status === 409) {
+                toast("That drawing has moved. Check Saved drawings.");
+                void loadCreations(true);
+              } else toast(friendlyError(err, "🐧 Couldn't remove that one. Try again?"));
             }
           });
         };
-        grownRow.append(grownLabel, sharing.friendButton(c), del); // [share]
-        li.append(mainBtn, grownRow);
+        grownRow.append(grownLabel, del);
+        li.append(grownRow);
         return li;
       }),
     );

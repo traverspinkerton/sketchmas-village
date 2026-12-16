@@ -7,7 +7,7 @@ struct HomeView: View {
     @State private var name = ""
     @State private var preset = "christmas"
     @State private var password = ""
-    @State private var showPassword = false
+    @State private var showPassword = true
     @State private var joinCode = ""
     @State private var busy = false
     @State private var error: String?
@@ -16,11 +16,76 @@ struct HomeView: View {
 
     static let emoji = ["christmas": "🎄", "winter": "❄️", "spring": "🌸", "summer": "☀️", "autumn": "🍂", "halloween": "🎃"]
 
+    @State private var form = false
+    @State private var help = false
+
+    private static func illustration(_ name: String) -> Image {
+        guard let path = Bundle.main.path(forResource: name, ofType: "webp"),
+              let image = UIImage(contentsOfFile: path) else { return Image(systemName: "star.fill") }
+        return Image(uiImage: image)
+    }
+    private static let landscape = illustration("snow-day")
+    private static let portrait = illustration("snow-day-tall")
+    private static let logo = illustration("wordmark")
+
     var body: some View {
+        GeometryReader { geo in
+            let wide = geo.size.width > geo.size.height
+            let buttonHeight: CGFloat = wide ? 44 : 52
+            ZStack(alignment: .topTrailing) {
+                (wide ? Self.landscape : Self.portrait).resizable().ignoresSafeArea()
+                ScrollView {
+                    VStack(spacing: wide ? 5 : 22) {
+                        VStack(spacing: 3) {
+                            Self.logo.resizable().scaledToFit()
+                                .frame(width: min(420, geo.size.width * 0.74, geo.size.height * (wide ? 0.44 : 0.39)))
+                                .accessibilityLabel("Sketch Village")
+                                .onLongPressGesture(minimumDuration: 1.2) { showDebug = true }
+                            if !wide { Text("Bring your drawings to life!")
+                                .font(SV.font(20, .heavy)).foregroundStyle(Color(hex: "#103e78"))
+                                .multilineTextAlignment(.center) }
+                        }
+                        VStack(spacing: wide ? 10 : 14) {
+                            if let last = recent.first {
+                                Button { Task { await model.open(last.id) } } label: {
+                                    Text("▶  Continue · " + last.name).lineLimit(1).minimumScaleFactor(0.7)
+                                        .padding(.horizontal, 14).frame(maxWidth: .infinity, minHeight: buttonHeight)
+                                }
+                                .buttonStyle(ChunkyButtonStyle(color: SV.pine, base: Color(hex: "#1f5e44"), radius: 32))
+                                .accessibilityIdentifier("play-last")
+                            }
+                            Button { tab = 0; form = true } label: {
+                                Label("New Village", systemImage: "plus").frame(maxWidth: .infinity, minHeight: buttonHeight)
+                            }.buttonStyle(ChunkyButtonStyle(color: SV.berry, base: Color(hex: "#a41e3a"), radius: 32))
+                            Button { tab = 1; form = true } label: {
+                                Label("Join Village", systemImage: "person.2.fill").frame(maxWidth: .infinity, minHeight: buttonHeight)
+                            }.buttonStyle(ChunkyButtonStyle(color: Color(hex: "#2579d3"), base: Color(hex: "#154a99"), radius: 32))
+                        }.font(SV.font(20, .heavy)).frame(maxWidth: 320)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .top)
+                    .padding(.horizontal, 24).padding(.vertical, wide ? 4 : 40)
+                }
+                Button { help = true } label: {
+                    Image(systemName: "questionmark").font(SV.font(20)).foregroundStyle(SV.ink).frame(width: 44, height: 44)
+                }.buttonStyle(PillButtonStyle()).padding(10).accessibilityLabel("How to play")
+            }
+        }
+        .onAppear { recent = RecentVillages.all() }
+        .sheet(isPresented: $showDebug) { DebugMenu().environmentObject(model) }
+        .sheet(isPresented: $form, onDismiss: { error = nil }) { villageForm }
+        .alert("How to play", isPresented: $help) { Button("Got it") {} } message: {
+            Text("Choose a village, then tap Draw! to sketch or the photo button to bring in a paper drawing. Tap a friend to say hello. Find all five stars on the Star Trail to earn a buddy.")
+        }
+    }
+
+    private var villageForm: some View {
         ScrollView {
             VStack(spacing: 14) {
-                header
-                if let last = recent.first { lastVillage(last) }
+                HStack {
+                    Text("Sketch Village").font(SV.font(24, .heavy)).foregroundStyle(SV.berry)
+                    Spacer()
+                    Button("Back") { form = false }.disabled(busy).frame(minHeight: 44)
+                }
                 Picker("", selection: $tab) {
                     Text("✨ New Village").tag(0)
                     Text("🔑 Join").tag(1)
@@ -28,7 +93,7 @@ struct HomeView: View {
                 .pickerStyle(.segmented)
                 if tab == 0 { createForm } else { joinForm }
                 if let error { Text(error).font(SV.font(14, .semibold)).foregroundStyle(SV.berry).multilineTextAlignment(.center) }
-                if recent.count > 1 { recentList }
+                if tab == 1 && !recent.isEmpty { recentList }
             }
             .padding(20)
             .background(SV.cream.opacity(0.96), in: RoundedRectangle(cornerRadius: 30, style: .continuous))
@@ -39,47 +104,13 @@ struct HomeView: View {
             .frame(maxWidth: .infinity)
         }
         .scrollDismissesKeyboard(.interactively)
-        .onAppear { recent = RecentVillages.all() }
-        .sheet(isPresented: $showDebug) { DebugMenu().environmentObject(model) }
-    }
-
-    private var header: some View {
-        VStack(spacing: 6) {
-            ZStack {
-                Circle().fill(LinearGradient(colors: [Color(hex: "#dff1ff"), Color(hex: "#bfe0ff")], startPoint: .top, endPoint: .bottom))
-                    .frame(width: 66, height: 66)
-                    .overlay(Circle().stroke(.white, lineWidth: 3))
-                Text("🎄").font(.system(size: 34))
-            }
-            .onLongPressGesture(minimumDuration: 1.2) { showDebug = true }
-            Text("Sketch Village").font(SV.font(30, .heavy)).foregroundStyle(SV.berry)
-            Text("🖍️ Draw on paper • 📷 Snap a photo • 🐧 Play in 3D!")
-                .font(SV.font(15, .medium)).foregroundStyle(SV.ink).multilineTextAlignment(.center)
-        }
-    }
-
-    private func lastVillage(_ v: RecentVillages.Entry) -> some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("LAST VILLAGE").font(SV.font(12, .heavy)).foregroundStyle(SV.inkSoft)
-                Text(v.name).font(SV.font(17, .heavy)).foregroundStyle(SV.ink).lineLimit(1)
-            }
-            Spacer()
-            Button { Task { await model.open(v.id) } } label: {
-                Text("▶️ Play!").font(SV.font(18, .heavy)).padding(.horizontal, 22).padding(.vertical, 12)
-            }
-            .buttonStyle(ChunkyButtonStyle(color: SV.pine, base: Color(hex: "#1f5e44"), radius: 20))
-            .accessibilityIdentifier("play-last")
-        }
-        .padding(14)
-        .background(.white, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 20).stroke(SV.ink.opacity(0.1), lineWidth: 2))
+        .interactiveDismissDisabled(busy)
     }
 
     private var createForm: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Village name").font(SV.font(14)).foregroundStyle(SV.inkSoft)
-            TextField("e.g. Maya’s Village", text: $name)
+            TextField("e.g. Maple Hollow", text: $name)
                 .font(SV.font(17, .medium))
                 .padding(12)
                 .background(.white, in: RoundedRectangle(cornerRadius: 16))
@@ -89,14 +120,16 @@ struct HomeView: View {
                 ForEach(ThemeAsset.ids, id: \.self) { id in themeCard(id) }
             }
             DisclosureGroup(isExpanded: $showPassword) {
-                SecureField("Password (optional)", text: $password)
+                SecureField("Guest password (8–128 characters)", text: $password)
                     .padding(12)
                     .background(.white, in: RoundedRectangle(cornerRadius: 14))
             } label: {
-                Text("🔒 Grown-ups: Add a password (optional)").font(SV.font(14)).foregroundStyle(SV.ink)
+                Text("🔒 Grown-ups: Private village").font(SV.font(14)).foregroundStyle(SV.ink)
             }
             .padding(12)
             .background(Color.white.opacity(0.7), in: RoundedRectangle(cornerRadius: 18))
+            Text("Only this device can change village settings and remove drawings. The guest password lets others visit and draw.")
+                .font(SV.font(14, .medium)).foregroundStyle(SV.ink)
             Button { create() } label: {
                 HStack { if busy { ProgressView().tint(.white) }; Text("✨ Create village!").font(SV.font(19, .heavy)) }
                     .frame(maxWidth: .infinity).padding(.vertical, 14)
@@ -158,7 +191,7 @@ struct HomeView: View {
     private var recentList: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Recent villages").font(SV.font(14)).foregroundStyle(SV.inkSoft)
-            ForEach(recent.dropFirst()) { v in
+            ForEach(recent) { v in
                 Button { Task { await model.open(v.id) } } label: {
                     HStack {
                         Text(Self.emoji[v.preset] ?? "🏡")
@@ -180,6 +213,11 @@ struct HomeView: View {
     private func create() {
         let clean = VillageCode.cleanName(name, max: 40)
         guard !clean.isEmpty else { error = "Give your village a name first!"; return }
+        guard password.trimmingCharacters(in: .whitespacesAndNewlines).count >= 8 else {
+            showPassword = true
+            error = "Choose a guest password with at least 8 characters."
+            return
+        }
         busy = true
         error = nil
         Task {

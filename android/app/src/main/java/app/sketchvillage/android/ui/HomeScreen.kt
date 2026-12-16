@@ -1,5 +1,13 @@
 package app.sketchvillage.android.ui
 
+import androidx.activity.compose.BackHandler
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -54,31 +62,71 @@ val THEME_EMOJIS = mapOf("christmas" to "🎄", "winter" to "❄️", "spring" t
 
 fun hexColor(hex: String): Color = Color(android.graphics.Color.parseColor(hex))
 
-/** Home: an orbiting Christmas village behind the Create / Join card (village-ui.ts initHomeScreen). */
+/** Keep the renderer and its GPU textures out of the title screen. */
 @Composable
 fun HomeScreen(deps: AppDeps, onEnter: (String, Boolean) -> Unit) {
-    val scene = rememberVillageScene(deps, "christmas")
-    Box(Modifier.fillMaxSize().background(Color(0xFFF1DBE8))) {
-        if (scene != null) {
-            scene.orbitOnly = true
-            SceneHost(scene, interactive = false, onTapCreature = {})
+    val context = LocalContext.current
+    val last = remember { deps.prefs.recents().firstOrNull() }
+    var form by remember { mutableStateOf<String?>(null) }
+    var help by remember { mutableStateOf(false) }
+
+    BoxWithConstraints(Modifier.fillMaxSize().background(Color(0xFF69D6FF))) {
+        val wide = maxWidth > maxHeight
+        val art = remember(wide) {
+            context.assets.open(if (wide) "snow-day.webp" else "snow-day-tall.webp").use { BitmapFactory.decodeStream(it).asImageBitmap() }
         }
-        Box(Modifier.fillMaxSize().background(WelcomeScrim))
-        Column(
-            Modifier.fillMaxSize().safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-        ) {
-            Spacer(Modifier.height(40.dp))
-            HomeCard(deps, onEnter)
+        val logo = remember { context.assets.open("wordmark.webp").use { BitmapFactory.decodeStream(it).asImageBitmap() } }
+        Image(art, null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
+        val selected = form
+        if (selected != null) {
+            Column(Modifier.fillMaxSize().background(WelcomeScrim).safeDrawingPadding().imePadding()
+                .verticalScroll(rememberScrollState()).padding(16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                HomeCard(deps, onEnter, selected) { form = null }
+            }
+        } else {
+            val logoWidth = minOf(maxWidth * .74f, maxHeight * (if (wide) .44f else .39f), 420.dp)
+            val title: @Composable () -> Unit = {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Image(logo, "Sketch Village", Modifier.width(logoWidth))
+                    if (!wide) Text("Bring your drawings to life!", style = svText(20, 700, Color(0xFF103E78)),
+                        textAlign = TextAlign.Center)
+                }
+            }
+            val play: @Composable () -> Unit = {
+                Column(Modifier.widthIn(max = 320.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(if (wide) 8.dp else 12.dp)) {
+                    val button = Modifier.fillMaxWidth().border(3.dp, Color.White, CircleShape)
+                    val padding = PaddingValues(horizontal = 16.dp, vertical = if (wide) 9.dp else 16.dp)
+                    if (last != null) {
+                        val name = last.name.take(16) + if (last.name.length > 16) "…" else ""
+                        BigButton("▶  Continue · $name", button, fontSize = 18, padding = padding) { onEnter(last.code, false) }
+                    }
+                    BigButton("＋  New Village", button, Sv.Berry, Color(0xFFA41E3A), fontSize = 21, padding = padding) { form = "create" }
+                    BigButton("Join Village", button, Color(0xFF2579D3), Color(0xFF154A99), fontSize = 21, padding = padding) { form = "join" }
+                }
+            }
+            Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState())
+                .padding(horizontal = 28.dp, vertical = if (wide) 4.dp else 40.dp),
+                horizontalAlignment = Alignment.CenterHorizontally) {
+                title()
+                Spacer(Modifier.height(if (wide) 5.dp else this@BoxWithConstraints.maxHeight * .038f))
+                play()
+            }
+            Pill(Modifier.align(Alignment.TopEnd).safeDrawingPadding().padding(10.dp).size(48.dp), onClick = { help = true }) {
+                Text("?", style = svText(22, 700))
+            }
         }
     }
+    if (help) androidx.compose.material3.AlertDialog(onDismissRequest = { help = false },
+        title = { Text("How to play") },
+        text = { Text("Choose a village, then tap Draw! to sketch or Photo to bring in a paper drawing. Tap a friend to say hello. Open the star map to find five stars and earn a buddy.") },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = { help = false }) { Text("Got it") } })
 }
 
 @Composable
-private fun HomeCard(deps: AppDeps, onEnter: (String, Boolean) -> Unit) {
+private fun HomeCard(deps: AppDeps, onEnter: (String, Boolean) -> Unit, initial: String, close: () -> Unit) {
     val scope = rememberCoroutineScope()
-    var tab by remember { mutableStateOf("create") }
+    var tab by remember { mutableStateOf(initial) }
     var name by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var preset by remember { mutableStateOf("christmas") }
@@ -86,43 +134,17 @@ private fun HomeCard(deps: AppDeps, onEnter: (String, Boolean) -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     val recents = remember { deps.prefs.recents() }
+    BackHandler { if (!busy) close() }
 
     Column(
         Modifier.widthIn(max = 500.dp).fillMaxWidth().card().padding(horizontal = 22.dp, vertical = 22.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text("🔮", style = svText(64), modifier = Modifier.padding(bottom = 2.dp))
-        Text("Sketch Village", style = svText(30, 700, Sv.Berry))
-        Text("🖍️ Draw on paper • 📷 Snap a photo • 🐧 Play in 3D!", style = svText(15, 400, Sv.InkSoft), textAlign = TextAlign.Center, modifier = Modifier.padding(top = 4.dp, bottom = 16.dp))
-
-        val last = recents.firstOrNull()
-        if (last != null) {
-            Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Color.White).border(2.dp, Sv.Line, RoundedCornerShape(18.dp)).padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text("CONTINUE", style = svText(12, 600, Sv.InkSoft))
-                    Text("${THEME_EMOJIS[last.theme] ?: ""} ${last.name}", style = svText(16, 600), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                BigButton("▶️ Play!", fontSize = 16, padding = androidx.compose.foundation.layout.PaddingValues(horizontal = 22.dp, vertical = 10.dp)) { onEnter(last.code, false) }
-            }
-            if (recents.size > 1) {
-                Column(Modifier.fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    for (r in recents.drop(1).take(4)) {
-                        Row(
-                            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color.White).clickable { onEnter(r.code, false) }.padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text("${THEME_EMOJIS[r.theme] ?: ""} ${r.name}", style = svText(15, 500), modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(r.code, style = svText(12, 500, Sv.Pine))
-                        }
-                    }
-                }
-            }
-            Spacer(Modifier.height(14.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Sketch Village", style = svText(24, 700, Sv.Berry), modifier = Modifier.weight(1f))
+            androidx.compose.material3.TextButton(enabled = !busy, onClick = close) { Text("Back") }
         }
-
+        Spacer(Modifier.height(8.dp))
         // Mode tabs
         Row(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(999.dp)).background(Color.White).border(2.dp, Sv.Line, RoundedCornerShape(999.dp)).padding(4.dp),
@@ -140,12 +162,14 @@ private fun HomeCard(deps: AppDeps, onEnter: (String, Boolean) -> Unit) {
 
         if (tab == "create") {
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Field("Village name") { SvInput(name, { name = it }, "e.g. Maya’s Village", capitalize = true) }
+                Field("Village name") { SvInput(name, { name = it }, "e.g. Maple Hollow", capitalize = true) }
                 Field("Theme") { ThemePicker(preset) { preset = it } }
-                Field("Password (optional)") { SvInput(password, { password = it }, "Leave blank so anyone with the link can enter", password = true) }
+                Text("Only this device can change village settings and remove drawings. The guest password lets others visit and draw.", style = svText(14, 500, Sv.InkSoft))
+                Field("Guest password (8–128 characters)") { SvInput(password, { password = it }, "Share only with invited guests", password = true) }
                 error?.let { Text(it, style = svText(14, 500, Sv.Berry)) }
                 BigButton(if (busy) "✨ Building village…" else "🚀 Make Village!", Modifier.fillMaxWidth(), fontSize = 22, enabled = !busy) {
                     val clean = Village.cleanName(name, Village.MAX_VILLAGE_NAME_LENGTH)
+                    if (password.trim().length < 8) { error = "Choose a guest password with at least 8 characters."; return@BigButton }
                     if (clean.isEmpty()) { error = "Please give your village a name."; return@BigButton }
                     busy = true; error = null
                     scope.launch {
@@ -153,7 +177,7 @@ private fun HomeCard(deps: AppDeps, onEnter: (String, Boolean) -> Unit) {
                             var created: WorldWithToken? = null
                             var newCode = ""
                             for (attempt in 0 until 3) {
-                                newCode = Village.makeVillageCode(clean)
+                                newCode = Village.makeVillageCode()
                                 try {
                                     created = deps.api.createWorld(newCode, clean, ThemeSettings(preset), password.ifEmpty { null })
                                     break
@@ -183,6 +207,35 @@ private fun HomeCard(deps: AppDeps, onEnter: (String, Boolean) -> Unit) {
                 }
             }
         }
+        Spacer(Modifier.height(12.dp))
+        val last = recents.firstOrNull()
+        if (last != null && tab == "join") {
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Color.White).border(2.dp, Sv.Line, RoundedCornerShape(18.dp)).padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("CONTINUE", style = svText(12, 600, Sv.InkSoft))
+                    Text("${THEME_EMOJIS[last.theme] ?: ""} ${last.name}", style = svText(16, 600), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                BigButton("▶️ Play!", fontSize = 16, padding = androidx.compose.foundation.layout.PaddingValues(horizontal = 22.dp, vertical = 10.dp)) { onEnter(last.code, false) }
+            }
+            if (recents.size > 1) {
+                Column(Modifier.fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (r in recents.drop(1).take(4)) {
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color.White).clickable { onEnter(r.code, false) }.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("${THEME_EMOJIS[r.theme] ?: ""} ${r.name}", style = svText(15, 500), modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(r.code, style = svText(12, 500, Sv.Pine))
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+        }
+
     }
 }
 

@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, normalize, resolve } from "node:path";
 import { defineConfig, type Plugin } from "vite";
 
@@ -54,7 +54,19 @@ function threeCoreSplit(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [threeCoreSplit(), nativeAssetExport()],
+  plugins: [
+    threeCoreSplit(), nativeAssetExport(),
+    // Until mobile accounts can authorize browser sessions, ship only the public
+    // landing page. Never put the playable SPA in the public site's fallback.
+    {
+      name: "sv-prelaunch",
+      apply: (_config, env) => env.command === "build" && env.mode !== "game",
+      transformIndexHtml: {
+        order: "pre",
+        handler: () => readFileSync(resolve(import.meta.dirname, "launch.html"), "utf8"),
+      },
+    },
+  ],
   build: {
     target: "es2022",
     chunkSizeWarningLimit: 1200,

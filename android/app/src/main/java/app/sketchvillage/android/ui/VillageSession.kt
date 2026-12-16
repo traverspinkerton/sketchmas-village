@@ -1,6 +1,12 @@
 package app.sketchvillage.android.ui
 
+import android.os.SystemClock
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import app.sketchvillage.android.game.Challenge
+import app.sketchvillage.android.game.StarTrail
+import app.sketchvillage.android.net.PlayerState
+import kotlinx.coroutines.Job
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -9,6 +15,7 @@ import app.sketchvillage.android.game.MagicQueue
 import app.sketchvillage.android.game.Newcomer
 import app.sketchvillage.android.game.RgbaImage
 import app.sketchvillage.android.game.VillageScene
+import app.sketchvillage.android.net.ApiException
 import app.sketchvillage.android.net.AuthException
 import app.sketchvillage.android.net.Creation
 import app.sketchvillage.android.net.Live
@@ -18,6 +25,7 @@ import app.sketchvillage.android.net.ThemeSettings
 import app.sketchvillage.android.net.UploadRequest
 import app.sketchvillage.android.net.Village
 import app.sketchvillage.android.net.WorldInfo
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -48,6 +56,13 @@ class VillageSession(val deps: AppDeps, val code: String) {
     var themeReload by mutableStateOf(0)
         private set
     val creations = mutableStateListOf<Creation>()
+    var archiveRevision by mutableStateOf(0)
+        private set
+    var archiveBusy by mutableStateOf(false)
+        private set
+    var archiveMessage by mutableStateOf<String?>(null)
+    private var activeRevision = 0
+    private var refreshJob: Job? = null
 
     /** Called when a newcomer steps into the village so the capture sheet can close itself. */
     var onReveal: (() -> Unit)? = null
@@ -64,18 +79,93 @@ class VillageSession(val deps: AppDeps, val code: String) {
         onAuthError = { promptUnlock("Please unlock this village to continue.") },
     )
 
+    val trail = StarTrail(deps.prefs.trail(code)) { deps.prefs.saveTrail(code, it) }
+    val visitors = mutableStateMapOf<String, PlayerState>()
+    val online get() = live?.connected == true
+    var meetup by mutableStateOf<String?>(null)
+        private set
+    private var meetupExpiry: Job? = null
+
+    fun walkTo(id: String) {
+        val visitor = visitors[id] ?: return
+        scene?.player?.setWalkTarget(visitor.x, visitor.z, guide = true)
+        meetup = null
+    }
+
+    fun rally() {
+        if (!online || visitors.isEmpty()) return
+        scene?.character?.greet()
+        live?.gesture("rally")
+        showToast("👋 Your friends can walk over now!", 2200)
+    }
+
+    fun greetDrawing(id: String) {
+        live?.gesture("greet", id)
+    }
+
+    fun wave() {
+        val s = scene ?: return
+        s.character.greet()
+        live?.gesture("wave")
+        VillageAudio.cue("wave")
+        val n = s.wave()
+        if (trail.nearby == null) {
+            showToast(if (n > 0) "👋 Your friends waved back!" else characterMeta(s.character.character).danceToast, 1800)
+        }
+    }
+
+    fun jump() {
+        val s = scene ?: return
+        if (s.player.airborne || s.controls.jumpRequested) return
+        s.controls.jumpRequested = true
+        VillageAudio.cue("jump")
+        live?.gesture("jump")
+    }
+
+    fun challenge() {
+        when (trail.nearby?.challenge) {
+            Challenge.Wave -> wave()
+            Challenge.Jump -> jump()
+            else -> Unit
+        }
+    }
+
+    fun toggleTrial() {
+        trail.toggleTrial(SystemClock.elapsedRealtime())
+        val s = scene ?: return
+        if (trail.started != null) s.player.restart(s.controls) else s.player.clearWalkTarget()
+    }
+
+    private fun advanceTrail(s: VillageScene) {
+        val p = s.player
+        val message = trail.update(p.pos[0], p.pos[2], p.airborne, s.character.isWaving, SystemClock.elapsedRealtime()) ?: return
+        VillageAudio.cue("star")
+        live?.gesture("star")
+        s.creatures.burst(p.pos[0], p.pos[1] + 1.5f, p.pos[2])
+        showToast("⭐ $message", 2500)
+    }
+
     var scene: VillageScene? = null
         set(v) {
             field = v
             if (v != null) {
-                v.onGreet = { /* chime (audio not implemented) */ }
-                v.onFrame = { _, now -> sendPosition(now, false) }
+                v.attachTrail(trail)
+                v.onStarTap = { stop ->
+                    if (stop == trail.nearby) challenge()
+                    else v.player.setWalkTarget(stop.x, stop.z, guide = true)
+                }
+                v.onFrame = { _, now ->
+                    sendPosition(now, false)
+                    if (v.allowInput) advanceTrail(v)
+                }
+                for (visitor in visitors.values) v.upsertVisitor(visitor)
+                sendPosition(System.currentTimeMillis(), true)
                 for (c in creations) addToScene(c, false, null, null)
             }
         }
 
     private var live: Live? = null
-    private var ignoreAuthChangeUntil = 0L
+    private var savingSettings = false
 
     // Uploads in flight + entrance turn queue (main.ts saving / ownIds / entrance).
     private val ownIds = HashSet<String>()
@@ -95,6 +185,8 @@ class VillageSession(val deps: AppDeps, val code: String) {
     }
 
     val token: String? get() = deps.prefs.token(code)
+    // UI hint only. The Worker verifies the signed role for each change.
+    val isOwner: Boolean get() = token?.startsWith("owner-") == true
 
     fun loadInfo() {
         scope.launch {
@@ -117,9 +209,17 @@ class VillageSession(val deps: AppDeps, val code: String) {
     }
 
     private suspend fun loadCreations(): Boolean = try {
+        val revision = activeRevision
         val list = deps.api.listCreations(code)
-        for (c in list) addCreation(c, false)
+        // A socket message or upload received during this fetch is newer than its snapshot.
+        if (revision == activeRevision && savingCount == 0) {
+            val activeIds = list.mapTo(HashSet()) { it.id }
+            creations.filter { it.id !in activeIds }.forEach { removeCreation(it.id) }
+            for (c in list) addCreation(c, false)
+        }
         true
+    } catch (e: CancellationException) {
+        throw e
     } catch (e: AuthException) {
         promptUnlock(null)
         false
@@ -128,10 +228,19 @@ class VillageSession(val deps: AppDeps, val code: String) {
         true
     }
 
+    private fun refreshActive() {
+        refreshJob?.cancel()
+        refreshJob = scope.launch {
+            while (savingCount > 0) delay(150)
+            loadCreations()
+        }
+    }
+
     fun promptUnlock(message: String?) {
         deps.prefs.setToken(code, null)
         live?.close()
         live = null
+        clearVisitors()
         unlockMessage = message
         needsUnlock = true
     }
@@ -140,6 +249,7 @@ class VillageSession(val deps: AppDeps, val code: String) {
         val res = deps.api.unlock(code, password)
         deps.prefs.setToken(code, res.token)
         info = res.world
+        deps.prefs.remember(code, res.world.name, res.world.theme.preset)
         needsUnlock = false
         unlockMessage = null
         if (loadCreations()) startLive()
@@ -148,9 +258,7 @@ class VillageSession(val deps: AppDeps, val code: String) {
     private fun startLive() {
         live?.close()
         live = Live(deps.api, code, token, ::onMessage) {
-            if (System.currentTimeMillis() > ignoreAuthChangeUntil) {
-                promptUnlock("The village password was updated. Enter the new password to continue.")
-            }
+            promptUnlock("The village password was updated. Enter the new password to continue.")
         }
     }
 
@@ -166,10 +274,25 @@ class VillageSession(val deps: AppDeps, val code: String) {
         }
     }
 
+    private fun clearVisitors() {
+        visitors.keys.toList().forEach { scene?.removeVisitor(it) }
+        visitors.clear()
+        meetup = null
+    }
+
+    private fun visitor(p: PlayerState) {
+        visitors[p.id] = p
+        scene?.upsertVisitor(p)
+    }
+
     private fun onMessage(m: ServerMessage) {
         when (m.t) {
             "hello" -> {
-                m.players?.forEach { scene?.upsertVisitor(it) }
+                // Reconcile removals and restorations missed while the socket was offline.
+                archiveRevision++
+                refreshActive()
+                clearVisitors()
+                m.players?.forEach(::visitor)
                 sendPosition(System.currentTimeMillis(), true)
             }
             "creation" -> m.creation?.let { c ->
@@ -182,8 +305,27 @@ class VillageSession(val deps: AppDeps, val code: String) {
                 }
             }
             "removed" -> m.id?.let { removeCreation(it) }
-            "player" -> m.p?.let { scene?.upsertVisitor(it) }
-            "left" -> m.id?.let { scene?.removeVisitor(it) }
+            "player" -> m.p?.let(::visitor)
+            "left" -> m.id?.let {
+                visitors.remove(it)
+                if (meetup == it) meetup = null
+                scene?.removeVisitor(it)
+            }
+            "gesture" -> {
+                val id = m.id ?: return
+                val g = m.gesture ?: return
+                if (!visitors.containsKey(id)) return
+                if (g.action == "greet") g.drawing?.let { scene?.creatures?.react(it) }
+                else scene?.gesture(id, g.action)
+                if (g.action == "rally") {
+                    meetup = id
+                    meetupExpiry?.cancel()
+                    meetupExpiry = scope.launch {
+                        delay(8000)
+                        meetup = null
+                    }
+                }
+            }
             "settings" -> {
                 val prev = info
                 val next = (prev ?: WorldInfo(id = code)).copy(
@@ -193,15 +335,14 @@ class VillageSession(val deps: AppDeps, val code: String) {
                     exists = true,
                 )
                 info = next
-                val now = System.currentTimeMillis()
                 when {
-                    m.authChanged == true && now > ignoreAuthChangeUntil ->
+                    m.authChanged == true ->
                         promptUnlock("The village password was updated. Enter the new password to continue.")
-                    m.themeChanged == true && now > ignoreAuthChangeUntil -> {
+                    m.themeChanged == true && !savingSettings -> {
                         showToast("This village’s theme was updated! Reloading…")
                         themeReload++
                     }
-                    prev != null && next.name != prev.name && now > ignoreAuthChangeUntil -> showToast("Village renamed to ${next.name}!")
+                    prev != null && next.name != prev.name && !savingSettings -> showToast("Village renamed to ${next.name}!")
                 }
             }
         }
@@ -210,6 +351,8 @@ class VillageSession(val deps: AppDeps, val code: String) {
     fun addCreation(c: Creation, celebrate: Boolean, image: RgbaImage? = null, paper: RgbaImage? = null) {
         if (creations.any { it.id == c.id }) return
         creations.add(c)
+        activeRevision++
+        archiveRevision++
         addToScene(c, celebrate, image, paper)
         if (celebrate) {
             if (paper != null) {
@@ -229,11 +372,51 @@ class VillageSession(val deps: AppDeps, val code: String) {
     }
 
     fun removeCreation(id: String) {
-        creations.removeAll { it.id == id }
-        scene?.removeCreation(id)
+        // A later restore uses the same ID. Do not suppress it as an old upload echo.
+        ownIds.remove(id)
+        pendingWsCreations.removeAll { it.id == id }
+        activeRevision++
+        archiveRevision++
+        if (creations.removeAll { it.id == id }) scene?.removeCreation(id)
+    }
+
+    /** Finish confirmed changes even if the grown-up closes the sheet during the request. */
+    fun changeArchive(c: Creation, restore: Boolean) {
+        if (!isOwner || archiveBusy) return
+        archiveBusy = true
+        archiveMessage = null
+        scope.launch {
+            try {
+                if (restore) {
+                    val result = deps.api.restoreCreation(code, c.id)
+                    result.archivedId?.let(::removeCreation)
+                    addCreation(result.creation, false)
+                    archiveMessage = if (result.archivedId == null) "${c.name} is back in the village."
+                        else "${c.name} is back. The longest-active drawing is now saved here."
+                } else {
+                    deps.api.deleteCreation(code, c.id, archived = true)
+                    archiveMessage = "${c.name} was deleted."
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: AuthException) {
+                promptUnlock("Please unlock the village to continue.")
+            } catch (e: Exception) {
+                archiveMessage = when ((e as? ApiException)?.status) {
+                    404, 409 -> "That drawing changed on another device. Check the updated list."
+                    403 -> "Only the village owner can manage saved drawings."
+                    else -> "Couldn’t confirm the change. Check the list before trying again."
+                }
+            } finally {
+                archiveBusy = false
+                archiveRevision++
+                if (isOwner) refreshActive()
+            }
+        }
     }
 
     suspend fun deleteCreation(c: Creation) {
+        if (!isOwner) return
         try {
             deps.api.deleteCreation(code, c.id)
             removeCreation(c.id)
@@ -241,12 +424,16 @@ class VillageSession(val deps: AppDeps, val code: String) {
         } catch (e: AuthException) {
             promptUnlock("Please unlock this village to continue.")
         } catch (e: Exception) {
-            showToast(friendlyError(e, "🐧 Couldn't remove that one. Try again?"))
+            if (e is ApiException && e.status == 409) {
+                refreshActive()
+                archiveRevision++
+                showToast("That drawing moved. Check Friends or Saved drawings.")
+            } else showToast(friendlyError(e, "🐧 Couldn't remove that one. Try again?"))
         }
     }
 
     /** Saves a finished drawing from [MagicQueue] and lets it step out of its paper in front of you (main.ts welcome). */
-    private suspend fun welcome(n: Newcomer) {
+    suspend fun welcome(n: Newcomer) {
         val (png, jpg) = withContext(Dispatchers.Default) {
             Codec.encode(n.cutout.image, n.cutout.preview, Village.MAX_IMAGE_BYTES)
         }
@@ -272,7 +459,12 @@ class VillageSession(val deps: AppDeps, val code: String) {
             )
             savingCount++
             val creation = try {
-                deps.api.uploadCreation(code, req).also { ownIds.add(it.id) }
+                val result = deps.api.uploadCreation(code, req)
+                result.archivedId?.let {
+                    removeCreation(it)
+                    showToast("The village’s longest-active drawing moved to Saved drawings.")
+                }
+                result.creation.also { ownIds.add(it.id) }
             } finally {
                 savingCount--
                 flushWsCreations()
@@ -290,24 +482,21 @@ class VillageSession(val deps: AppDeps, val code: String) {
         }
     }
 
-    suspend fun saveSettings(name: String?, theme: ThemeSettings?, password: String?, removePassword: Boolean): Boolean {
+    suspend fun saveSettings(name: String?, theme: ThemeSettings?, password: String?): Boolean {
+        if (!isOwner) return false
         val body = kotlinx.serialization.json.buildJsonObject {
             if (name != null) put("name", kotlinx.serialization.json.JsonPrimitive(name))
             if (theme != null) put("theme", app.sketchvillage.android.net.SvJson.encodeToJsonElement(ThemeSettings.serializer(), theme))
-            if (removePassword) put("password", kotlinx.serialization.json.JsonNull)
-            else if (!password.isNullOrEmpty()) put("password", kotlinx.serialization.json.JsonPrimitive(password))
+            if (!password.isNullOrEmpty()) put("password", kotlinx.serialization.json.JsonPrimitive(password))
         }
         return try {
-            ignoreAuthChangeUntil = System.currentTimeMillis() + 4000
+            savingSettings = true
             val prevTheme = info?.theme?.preset
             val res = deps.api.updateSettings(code, body)
             info = res.world
             deps.prefs.remember(code, res.world.name, res.world.theme.preset)
-            val authChanged = removePassword || !password.isNullOrEmpty()
-            if (authChanged) {
-                deps.prefs.setToken(code, res.token)
-                live?.setKey(res.token)
-            }
+            // The owner's credential stays valid when the guest password changes.
+            res.token?.let { deps.prefs.setToken(code, it) }
             if (res.world.theme.preset != prevTheme) {
                 showToast("Theme updated! Reloading village…")
                 themeReload++
@@ -319,6 +508,8 @@ class VillageSession(val deps: AppDeps, val code: String) {
         } catch (e: Exception) {
             showToast(friendlyError(e, "Could not save settings."))
             false
+        } finally {
+            savingSettings = false
         }
     }
 

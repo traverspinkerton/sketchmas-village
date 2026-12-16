@@ -398,7 +398,14 @@ export function initHomeScreen(music: Parameters<typeof startMusic>[0]) {
     }
 
     const theme = picker.getValue();
-    const password = pwInput.value || undefined;
+    const password = pwInput.value;
+    if (password.trim().length < 8) {
+      createErr.textContent = "Choose a guest password with at least 8 characters.";
+      createErr.hidden = false;
+      ($("create-grownups") as HTMLDetailsElement).open = true;
+      pwInput.focus();
+      return;
+    }
 
     createSubmit.disabled = true;
     createSubmit.textContent = "✨ Building village…";
@@ -406,7 +413,7 @@ export function initHomeScreen(music: Parameters<typeof startMusic>[0]) {
       let created: { world: WorldInfo; token?: string } | null = null;
       let code = "";
       for (let attempt = 0; attempt < 3; attempt++) {
-        code = makeVillageCode(name);
+        code = makeVillageCode();
         try {
           created = await createWorld(code, { name, theme, password });
           break;
@@ -539,18 +546,11 @@ export function setupSettingsPanel(opts: {
   const form = $<HTMLFormElement>("settings-form");
   const nameInput = $<HTMLInputElement>("settings-name");
   const pwInput = $<HTMLInputElement>("settings-password");
-  const removeWrap = $("settings-remove-wrap");
-  const removeCb = $<HTMLInputElement>("settings-remove-pw");
   const statusEl = $("settings-lock-status");
   const errEl = $("settings-error");
   const saveBtn = $<HTMLButtonElement>("settings-save");
 
   const picker = mountThemePicker($("settings-theme-picker"), opts.initial.theme, { idPrefix: "settings" });
-
-  removeCb.onchange = () => {
-    pwInput.disabled = removeCb.checked;
-    if (removeCb.checked) pwInput.value = "";
-  };
 
   function sync(info: WorldInfo) {
     current = info;
@@ -558,8 +558,6 @@ export function setupSettingsPanel(opts: {
     picker.setValue(info.theme);
     pwInput.value = "";
     pwInput.disabled = false;
-    removeCb.checked = false;
-    removeWrap.hidden = !info.locked;
     statusEl.textContent = info.locked
       ? "🔒 Currently password-protected."
       : "Currently open — anyone with the link can visit.";
@@ -587,9 +585,7 @@ export function setupSettingsPanel(opts: {
     };
 
     let authChanged = false;
-    if (removeCb.checked && current.locked) {
-      patch.password = null;
-    } else if (pwInput.value.length > 0) {
+    if (pwInput.value.length > 0) {
       patch.password = pwInput.value;
       authChanged = true;
     }

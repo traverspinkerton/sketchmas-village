@@ -1,0 +1,53 @@
+@font-face { font-family: Fredoka; src: url(/fredoka.ttf); font-display: swap; }
+* { box-sizing: border-box; }
+body { margin: 0; background: #fff9ef; color: #203557; text-align: center; font: 450 1.18rem/1.5 Fredoka, system-ui, sans-serif; }
+a { color: inherit; text-underline-offset: .22em; }
+a:focus-visible, summary:focus-visible { outline: 4px solid #764ec7; outline-offset: 5px; }
+.hero {
+  background: url(/snow-day.webp) center bottom / cover no-repeat #8bdafa;
+  min-height: clamp(640px, 56.25vw, 1060px);
+  padding: 1.3rem 1rem 6rem;
+  position: relative;
+}
+.hero::after { content: ""; position: absolute; inset: auto 0 -1px; height: 28px; background: radial-gradient(ellipse 34px 26px at center bottom, #fff9ef 98%, transparent) 50% 0 / 54px 100%; }
+nav { display: inline-flex; gap: 1.6rem; background: #fffffff0; padding: .6em 1.4em; border-radius: 3em; font-size: 1rem; font-weight: 600; }
+nav a { text-decoration: none; }
+nav a:hover { text-decoration: underline; }
+.logo { display: block; width: clamp(270px, 28vw, 490px); margin: 2vw auto .4em; animation: bob 4s ease-in-out infinite; }
+@keyframes bob { 50% { transform: translateY(-6px) rotate(-1deg); } }
+h1, h2, h3, p { margin: 0; }
+h1, h2, h3 { font-weight: 700; line-height: 1.06; letter-spacing: -.025em; }
+h1 { font-size: clamp(2rem, 3.05vw, 3.75rem); text-shadow: 0 2px white; }
+.hero p, .release { margin: .75em auto; line-height: 1.25; font-weight: 550; text-shadow: 0 1px 4px #fff, 0 0 10px white; }
+.button { display: inline-block; margin: .4em auto; padding: .7em 1.5em; font-weight: 650; text-decoration: none; border-radius: 4em; color: white; background: #ce334c; box-shadow: 0 6px #96223d, 0 9px 18px #4e2c4730; }
+.button:hover { background: #b92640; }
+.release { font-size: 1rem; display: table; padding: .35em .8em; background: #fffc; border-radius: 2em; }
+#how, #parents { padding: 5rem 6vw; }
+.eyebrow { color: #aa304e; margin-bottom: .6em; font-weight: 600; }
+h2 { font-size: clamp(2.1rem, 4vw, 3.7rem); margin-bottom: 1em; }
+.steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1.5rem; max-width: 1120px; margin: auto; }
+article { border-radius: 2rem; padding: 2rem 1.6rem; background: #ffedb4; }
+article:nth-child(2) { background: #ffdcdc; }
+article:nth-child(3) { background: #c8efdf; }
+b { display: inline-grid; place-items: center; border-radius: 50%; background: white; font-size: 1.6rem; width: 2em; height: 2em; transform: rotate(-8deg); }
+h3 { margin: .65em auto .4em; font-size: 1.75rem; }
+#parents { background: #e1f4ff; }
+details { margin: .8rem auto; max-width: 740px; text-align: left; background: white; padding: 1.1em 1.4em; border-radius: 1.25rem; }
+summary { cursor: pointer; font-weight: 600; }
+details p { padding-top: .5em; }
+footer { padding: 2rem; font-weight: 600; }
+footer a { margin-left: 1em; font-size: 1rem; }
+@media (max-width: 940px) {
+  .hero { background-image: url(/snow-day-tall.webp); min-height: max(850px, 115vw); padding-bottom: 320px; }
+  .logo { margin-top: 2.2rem; width: min(74vw, 330px); }
+  .steps { grid-template-columns: 1fr; max-width: 480px; }
+  #how, #parents { padding: 3.5rem 5vw; }
+}
+@media (max-width: 480px) {
+  .hero { padding: 1.2rem .5rem 285px; min-height: 0; }
+  .hero p { font-size: 1.05rem; }
+  nav { gap: 1em; }
+  h1 { font-size: 8.5vw; }
+  .release { font-size: .9rem; }
+}
+@media (prefers-reduced-motion: reduce) { .logo { animation: none; } }
