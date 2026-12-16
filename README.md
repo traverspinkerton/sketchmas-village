@@ -136,7 +136,7 @@ pnpm deploy                                       # prints your URL
 pnpm destroy                                      # tear it all down
 ```
 
-To deploy from GitHub Actions instead, [`.github/workflows/deploy.yml`](./.github/workflows/deploy.yml) deploys every push to `main`. Add two repository secrets: `CLOUDFLARE_API_TOKEN` (with Workers Scripts, Workers R2 Storage, Workers AI and Secrets Store edit permissions, plus Zone Read, DNS Edit, Workers Routes Edit and Dynamic Redirect Edit if you use a custom domain) and `CLOUDFLARE_ACCOUNT_ID`. Deploy state is stored in your Cloudflare account, so CI and laptops share one deployment.
+To deploy from GitHub Actions instead, [`.github/workflows/deploy.yml`](./.github/workflows/deploy.yml) deploys every push to `main`. Add three repository secrets: `CLOUDFLARE_API_TOKEN` (with Workers Scripts, Workers R2 Storage, Workers AI and Secrets Store edit permissions, plus Zone Read, DNS Edit, Workers Routes Edit and Dynamic Redirect Edit if you use a custom domain), `CLOUDFLARE_ACCOUNT_ID`, and `OPENROUTER_API_KEY` (optional, enables kid-friendly content moderation for uploaded photos, drawings, and names via OpenRouter `google/gemini-decision-2`; put it in `.env` for local dev). Deploy state is stored in your Cloudflare account, so CI and laptops share one deployment.
 
 ## Project layout
 

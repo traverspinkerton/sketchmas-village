@@ -22,6 +22,7 @@ import java.util.concurrent.TimeUnit
 
 open class ApiException(message: String, val status: Int, val code: String? = null, val retryAfterSeconds: Int? = null) : Exception(message) {
     val isResting: Boolean get() = status == 429
+    val isBlocked: Boolean get() = status == 422 && code == "MODERATION_BLOCKED"
 }
 class AuthException(message: String = "This village is password-protected.") : ApiException(message, 401, "LOCKED")
 

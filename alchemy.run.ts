@@ -1,5 +1,6 @@
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Alchemy from "alchemy";
+import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import type { World } from "./worker/world.ts";
 
@@ -9,9 +10,10 @@ export const Drawings = Cloudflare.R2.Bucket("Drawings", { forceDestroy: true })
 /**
  * One Worker serves the Vite-built Three.js client as static assets and
  * runs `worker/index.ts` for `/api/*` (and the HTML pages that need link-preview meta):
- *  - WORLD:    SQLite Durable Object per world code (creations + live WebSocket presence)
- *  - DRAWINGS: R2 bucket of cutout PNGs
- *  - AI:       Workers AI vision model that names each drawing and picks how it moves
+ *  - WORLD:              SQLite Durable Object per world code (creations + live WebSocket presence)
+ *  - DRAWINGS:           R2 bucket of cutout PNGs
+ *  - AI:                 Workers AI vision model that names each drawing and picks how it moves
+ *  - OPENROUTER_API_KEY: Secret key for OpenRouter Decisions content moderation (`google/gemini-decision-2`)
  */
 export class Website extends Cloudflare.Website.Vite<Website>()("Website", {
   main: "./worker/index.ts",
@@ -30,6 +32,7 @@ export class Website extends Cloudflare.Website.Vite<Website>()("Website", {
     DRAWINGS: Drawings,
     WORLD: Cloudflare.DurableObject<World>("World"),
     AI: Cloudflare.Workers.AI(),
+    OPENROUTER_API_KEY: Config.String("OPENROUTER_API_KEY").pipe(Config.withDefault("")),
   },
 }) {}
 

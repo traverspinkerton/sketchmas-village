@@ -105,8 +105,9 @@ export class Capture {
     });
     click("magic-play", () => this.close());
     click("magic-again", () => {
+      const wasSketch = Boolean(this.current?.prepared);
       if (this.current) this.queue.remove(this.current);
-      this.open(true);
+      this.open(!wasSketch);
     });
     click("magic-retry", () => this.current && this.queue.retry(this.current));
     click("batch-pill", () => this.openMagic());
@@ -324,7 +325,7 @@ export class Capture {
         ...this.queue.jobs.map((j) => {
           const b = document.createElement("button");
           b.type = "button";
-          b.className = `magic-thumb is-${j.state}`;
+          b.className = `magic-thumb is-${j.state}${j.blocked ? " is-blocked" : ""}`;
           b.setAttribute("aria-label", j.star?.name ?? "Drawing");
           b.setAttribute("aria-pressed", String(j === job));
           const c = document.createElement("canvas");
@@ -353,7 +354,8 @@ export class Capture {
 
     const spot = $("magic-spot");
     const box = job.star?.box;
-    spot.hidden = !box || job.state === "nothing";
+    const blocked = job.state === "failed" && !!job.blocked;
+    spot.hidden = !box || job.state === "nothing" || blocked;
     if (box) {
       spot.style.left = `${box[0] / 10 - 2}%`;
       spot.style.top = `${box[1] / 10 - 2}%`;
@@ -362,9 +364,12 @@ export class Capture {
     }
     const working = job.state === "waiting" || job.state === "looking" || job.state === "lifting";
     $("magic-stage").classList.toggle("is-working", working);
-    $("magic-again").hidden = job.state !== "nothing";
-    $("magic-retry").hidden = job.state !== "failed" || !!job.resting;
-    $("magic-original").hidden = job.state !== "nothing" && !job.resting;
+    $("magic-stage").classList.toggle("is-blocked", blocked);
+    const againBtn = $("magic-again");
+    againBtn.hidden = job.state !== "nothing" && !blocked;
+    againBtn.textContent = job.prepared ? "✏️ Try another drawing" : "📷 Try another photo";
+    $("magic-retry").hidden = job.state !== "failed" || !!job.resting || blocked;
+    $("magic-original").hidden = (job.state !== "nothing" && !job.resting) || blocked;
     $("magic-play").textContent = working || this.queue.busy ? "Keep playing while I work" : "Back to the village";
 
     const title = $("magic-title"), line = $("magic-line");
@@ -403,8 +408,16 @@ export class Capture {
         break;
       case "failed":
         oops();
-        title.textContent = job.resting ? "The magic is resting" : "The magic fizzled";
-        line.textContent = job.resting ? "You can still use your original drawing. Preview the cutout first." : "Your drawing is safe. Check the internet and try again.";
+        if (blocked) {
+          title.textContent = "Let’s try a different one!";
+          line.textContent =
+            job.blockedMessage || "Let’s keep our village friendly for kids! Please try a different drawing.";
+        } else {
+          title.textContent = job.resting ? "The magic is resting" : "The magic fizzled";
+          line.textContent = job.resting
+            ? "You can still use your original drawing. Preview the cutout first."
+            : "Your drawing is safe. Check the internet and try again.";
+        }
         break;
     }
   }

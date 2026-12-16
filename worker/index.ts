@@ -16,6 +16,7 @@ import {
 import { clean, FESTIVE_NAMES, greetingFor, guessBehavior, identifyDrawing, pick, polishDrawing, quickKind, SIZES, type Identity } from "./ai.ts";
 import { COST, spend } from "./limits.ts";
 import { liftDrawing, lookAtPhoto } from "./magic.ts";
+import { moderateContent, type ModerationInput } from "./moderation.ts";
 import { extractToken } from "./world.ts";
 import { deleteShareCards, handleShare, uploadShareCard } from "./share.ts"; // [share]
 
@@ -33,6 +34,41 @@ const error = (status: number, message: string, extra?: Record<string, unknown>,
 const lockedError = () => error(401, "This village is password-protected.", { code: "LOCKED" });
 
 const restingError = () => error(429, "The magic is resting. Try again tomorrow!", { code: "RESTING" });
+
+async function enforceModeration(
+  env: Env,
+  input: ModerationInput,
+  subject: "drawing" | "village_name",
+): Promise<Response | null> {
+  const verdict = await moderateContent(env.OPENROUTER_API_KEY, input);
+  if (verdict.allowed) return null;
+  if (verdict.status === "blocked") {
+    console.warn("moderation blocked", { context: input.context, flagged: verdict.flagged, refused: verdict.refused });
+    const message =
+      subject === "village_name"
+        ? "Let’s keep village names friendly for kids! Please choose a different name."
+        : "Let’s keep our village friendly for kids! Please try a different drawing.";
+    return error(422, message, { code: "MODERATION_BLOCKED" });
+  }
+  return error(503, "Our safety helper is taking a quick nap. Please try again in a moment!", {
+    code: "MODERATION_UNAVAILABLE",
+  });
+}
+
+/**
+ * Runs moderation in parallel with an async AI step. Fails fast if moderation
+ * blocks or errors, and never exposes the work's result until moderation allows it.
+ */
+async function runWithModeration<T>(
+  moderation: Promise<Response | null>,
+  work: () => Promise<T>,
+): Promise<{ blocked: Response } | { blocked: null; value: T }> {
+  const workPromise = work();
+  workPromise.catch(() => {});
+  const blocked = await moderation;
+  if (blocked) return { blocked };
+  return { blocked: null, value: await workPromise };
+}
 
 const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47];
 const JPEG_MAGIC = [0xff, 0xd8, 0xff];
@@ -125,12 +161,39 @@ async function createCreation(request: Request, env: Env, ctx: ExecutionContext,
   const known = knownIdentity(form, artist);
   const rig = knownRig(form);
 
-  const [identity] = await Promise.all([
-    known ?? nameDrawing(request, env, world, jpeg, { hint, holiday, artist }),
-    env.DRAWINGS.put(`${world}/${id}.png`, png, {
-      httpMetadata: { contentType: "image/png", cacheControl: "public, max-age=31536000, immutable" },
-    }),
-  ]);
+  // Moderate the exact PNG cutout that will be stored in R2 (plus user-supplied text).
+  const moderation = enforceModeration(
+    env,
+    {
+      context: "Child's drawing cutout and name being added to a village",
+      images: [{ bytes: png, mimeType: "image/png" }],
+      texts: {
+        hint,
+        artist,
+        name: known?.name,
+        kind: known?.kind,
+        greeting: known?.greeting,
+      },
+    },
+    "drawing",
+  );
+
+  let identity: Identity;
+  if (known) {
+    const blocked = await moderation;
+    if (blocked) return blocked;
+    identity = known;
+  } else {
+    const outcome = await runWithModeration(moderation, () =>
+      nameDrawing(request, env, world, jpeg, { hint, holiday, artist }),
+    );
+    if (outcome.blocked) return outcome.blocked;
+    identity = outcome.value;
+  }
+
+  await env.DRAWINGS.put(`${world}/${id}.png`, png, {
+    httpMetadata: { contentType: "image/png", cacheControl: "public, max-age=31536000, immutable" },
+  });
 
   const creation: Creation = {
     id,
@@ -173,10 +236,25 @@ async function lookAtDrawing(request: Request, env: Env, world: string): Promise
   }
   const jpeg = await fileBytes(form, "photo");
   if (!jpeg || !startsWith(jpeg, JPEG_MAGIC)) return error(400, "photo must be a JPEG under 1.5 MB.");
+  const artist = cleanName(form.get("artist"));
+  const holiday = holidayOf(form);
   if (!(await spend(env, request, world, COST.look))) return restingError();
-  const neighbours = await env.WORLD.getByName(world).list();
-  const taken = [...new Set(neighbours.slice(-40).map((c) => clean(c.name, 28)))];
-  return json({ subjects: await lookAtPhoto(env.AI, jpeg, { holiday: holidayOf(form), artist: cleanName(form.get("artist")), taken }) });
+  const moderation = enforceModeration(
+    env,
+    {
+      context: "Uploaded photo of a child's drawing",
+      images: [{ bytes: jpeg, mimeType: "image/jpeg" }],
+      texts: { artist },
+    },
+    "drawing",
+  );
+  const outcome = await runWithModeration(moderation, async () => {
+    const neighbours = await env.WORLD.getByName(world).list();
+    const taken = [...new Set(neighbours.slice(-40).map((c) => clean(c.name, 28)))];
+    return lookAtPhoto(env.AI, jpeg, { holiday, artist, taken });
+  });
+  if (outcome.blocked) return outcome.blocked;
+  return json({ subjects: outcome.value });
 }
 
 /** Lifts one character off the paper. `lifted: null` means the client should use a plain cutout. */
@@ -190,14 +268,28 @@ async function liftCreation(request: Request, env: Env, world: string): Promise<
   const crop = await fileBytes(form, "crop");
   if (!crop || !startsWith(crop, JPEG_MAGIC)) return error(400, "crop must be a JPEG under 1.5 MB.");
   const kind = clean(form.get("kind"), 40) || "doodle";
+  const look = clean(form.get("look"), 900) || kind;
+  const hidden = clean(form.get("hidden"), 160);
   if (!(await spend(env, request, world, COST.lift))) return restingError();
-  const lifted = await liftDrawing(env.AI, crop, {
-    kind,
-    look: clean(form.get("look"), 900) || kind,
-    hidden: clean(form.get("hidden"), 160),
-    aspect: num(form.get("aspect"), 0.1, 10, 1),
-  });
-  return json({ lifted });
+  const moderation = enforceModeration(
+    env,
+    {
+      context: "Cropped photo of a child's drawing being turned into a character",
+      images: [{ bytes: crop, mimeType: "image/jpeg" }],
+      texts: { kind, look, hidden },
+    },
+    "drawing",
+  );
+  const outcome = await runWithModeration(moderation, () =>
+    liftDrawing(env.AI, crop, {
+      kind,
+      look,
+      hidden,
+      aspect: num(form.get("aspect"), 0.1, 10, 1),
+    }),
+  );
+  if (outcome.blocked) return outcome.blocked;
+  return json({ lifted: outcome.value });
 }
 
 /**
@@ -219,10 +311,24 @@ async function polishCreation(request: Request, env: Env, world: string): Promis
   const holiday = holidayOf(form);
   const aspect = num(form.get("aspect"), 0.1, 10, 1);
   if (!(await spend(env, request, world, COST.polish))) return json({ image: null, kind: hint || "doodle" });
-  const kind = hint || (await quickKind(env.AI, jpeg));
   const seedRaw = form.get("seed");
   const seed = seedRaw === null ? undefined : Math.floor(num(seedRaw, 0, 2 ** 31 - 1, 0));
-  const polished = await polishDrawing(env.AI, jpeg, { kind, holiday, aspect, seed });
+  const moderation = enforceModeration(
+    env,
+    {
+      context: "Drawing submitted for picture-book polish",
+      images: [{ bytes: jpeg, mimeType: "image/jpeg" }],
+      texts: { hint },
+    },
+    "drawing",
+  );
+  const outcome = await runWithModeration(moderation, async () => {
+    const kind = hint || (await quickKind(env.AI, jpeg));
+    const polished = await polishDrawing(env.AI, jpeg, { kind, holiday, aspect, seed });
+    return { kind, polished };
+  });
+  if (outcome.blocked) return outcome.blocked;
+  const { kind, polished } = outcome.value;
   if (!polished) return json({ image: null, kind });
   return json({ image: `data:image/jpeg;base64,${polished}`, kind });
 }
@@ -263,6 +369,12 @@ export default {
         }
         password = body.password;
       }
+      const moderated = await enforceModeration(
+        env,
+        { context: "New village name", texts: { "Village name": name } },
+        "village_name",
+      );
+      if (moderated) return moderated;
       const result = await stub.createWorld(world, { name, theme, password });
       if (!result.ok) return error(result.status, result.error);
       return json({ world: result.world, ...(result.token ? { token: result.token } : {}) }, 201);
@@ -344,6 +456,14 @@ export default {
         } else {
           return error(400, "Invalid password value.");
         }
+      }
+      if (patch.name !== undefined) {
+        const moderated = await enforceModeration(
+          env,
+          { context: "Updated village name", texts: { "Village name": patch.name } },
+          "village_name",
+        );
+        if (moderated) return moderated;
       }
       const result = await stub.updateSettings(world, patch);
       return json({ world: result.world, ...(result.token ? { token: result.token } : {}) });

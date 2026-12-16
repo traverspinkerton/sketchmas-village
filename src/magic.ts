@@ -38,11 +38,16 @@ export interface Job {
   friends: number;
   /** Failed because today's AI allowance is used up. */
   resting?: boolean;
+  /** Blocked by kid-friendly content moderation. */
+  blocked?: boolean;
+  /** User-facing message explaining why the drawing was blocked. */
+  blockedMessage?: string;
   /** Ready to publish, without another model pass on upload retry. */
   prepared?: Friend;
 }
 
 const isResting = (err: unknown) => err instanceof ApiError && err.status === 429;
+const isBlocked = (err: unknown) => err instanceof ApiError && err.code === "MODERATION_BLOCKED";
 
 function draw(src: CanvasImageSource, sx: number, sy: number, sw: number, sh: number, max: number): HTMLCanvasElement {
   const s = Math.min(1, max / Math.max(sw, sh));
@@ -125,7 +130,7 @@ async function wakeUp(world: string, job: Job, s: Subject): Promise<Newcomer | n
   let facing: Facing = "front";
   if (!s.scribble) {
     const lifted = await liftDrawing(world, { crop: await jpeg(crop, 0.92), aspect: crop.width / crop.height, subject: s }).catch((err) => {
-      if (isResting(err)) throw err;
+      if (isResting(err) || isBlocked(err)) throw err;
       console.warn("Lift failed", err);
       return null;
     });
@@ -192,9 +197,12 @@ export class MagicQueue {
   }
 
   retry(job: Job, prepared?: Friend) {
+    if (job.blocked) return;
     if (job.state !== "failed" && !(job.state === "nothing" && prepared)) return;
     if (prepared) job.prepared = prepared;
     job.resting = false;
+    job.blocked = false;
+    job.blockedMessage = undefined;
     job.state = "waiting";
     this.pump();
   }
@@ -206,7 +214,7 @@ export class MagicQueue {
 
   /** Forgets finished photos. */
   tidy() {
-    this.jobs = this.jobs.filter((j) => j.state !== "done" && j.state !== "nothing");
+    this.jobs = this.jobs.filter((j) => j.state !== "done" && j.state !== "nothing" && !j.blocked);
   }
 
   private set(job: Job, state: JobState) {
@@ -236,7 +244,7 @@ export class MagicQueue {
       }
       const photo = draw(job.photo, 0, 0, job.photo.width, job.photo.height, SEND_SIZE);
       const subjects = await lookAtPhoto(this.world, { photo: await jpeg(photo, 0.88), holiday: this.holiday(), artist: job.artist }).catch((err) => {
-        if (isResting(err)) throw err;
+        if (isResting(err) || isBlocked(err)) throw err;
         console.warn("Look failed", err);
         return null;
       });
@@ -273,6 +281,8 @@ export class MagicQueue {
     } catch (err) {
       console.warn("Magic failed", err);
       job.resting = isResting(err);
+      job.blocked = isBlocked(err);
+      job.blockedMessage = job.blocked && err instanceof ApiError ? err.message : undefined;
       this.set(job, "failed");
     }
   }

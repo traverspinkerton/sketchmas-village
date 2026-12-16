@@ -53,6 +53,9 @@ final class MagicJob: Identifiable {
     var friends: Int = 0
     /// Failed because today's AI allowance is used up (HTTP 429).
     var resting: Bool = false
+    /// Blocked by kid-friendly content moderation (HTTP 422).
+    var blocked: Bool = false
+    var blockedMessage: String? = nil
 
     init(id: Int, photo: PackedPhoto, artist: String) {
         self.id = id
@@ -216,8 +219,10 @@ final class MagicQueue: ObservableObject {
     }
 
     func retry(_ job: MagicJob) {
-        guard job.state == .failed else { return }
+        guard job.state == .failed && !job.blocked else { return }
         job.resting = false
+        job.blocked = false
+        job.blockedMessage = nil
         job.state = .waiting
         pump()
     }
@@ -229,7 +234,7 @@ final class MagicQueue: ObservableObject {
 
     /// Forgets finished photos.
     func tidy() {
-        jobs.removeAll { $0.state == .done || $0.state == .nothing }
+        jobs.removeAll { $0.state == .done || $0.state == .nothing || $0.blocked }
         notify()
     }
 
@@ -267,6 +272,10 @@ final class MagicQueue: ObservableObject {
         (err as? APIError)?.isResting == true
     }
 
+    private static func isBlocked(_ err: Error) -> Bool {
+        (err as? APIError)?.isBlocked == true
+    }
+
     private func wakeUp(job: MagicJob, photo: RGBAImage, subject s: Subject) async throws -> Newcomer? {
         let crop = await Task.detached(priority: .userInitiated) {
             MagicHelpers.cropSubject(photo, s, room: 0.1, maxSide: MagicHelpers.sendSize)
@@ -281,7 +290,7 @@ final class MagicQueue: ObservableObject {
                 do {
                     lifted = try await API.shared.liftDrawing(world, crop: cropJpeg, aspect: Float(crop.width) / Float(crop.height), subject: s)
                 } catch {
-                    if Self.isResting(error) { throw error }
+                    if Self.isResting(error) || Self.isBlocked(error) { throw error }
                     NSLog("SV Magic: lift failed: %@", error.localizedDescription)
                     lifted = nil
                 }
@@ -349,7 +358,7 @@ final class MagicQueue: ObservableObject {
             do {
                 subjects = try await API.shared.lookAtPhoto(world, photo: photoJpeg, holiday: holiday(), artist: job.artist)
             } catch {
-                if Self.isResting(error) { throw error }
+                if Self.isResting(error) || Self.isBlocked(error) { throw error }
                 NSLog("SV Magic: look failed: %@", error.localizedDescription)
                 subjects = nil
             }
@@ -393,6 +402,8 @@ final class MagicQueue: ObservableObject {
         } catch {
             NSLog("SV Magic: failed: %@", error.localizedDescription)
             job.resting = Self.isResting(error)
+            job.blocked = Self.isBlocked(error)
+            job.blockedMessage = job.blocked ? error.localizedDescription : nil
             set(job, .failed)
         }
     }

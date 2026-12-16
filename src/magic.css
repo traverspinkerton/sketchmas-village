@@ -46,6 +46,8 @@
   display: grid; place-items: center; background: var(--pine); color: white; font-size: 12px; font-weight: 700;
 }
 .magic-thumb.is-nothing::after, .magic-thumb.is-failed::after { content: "?"; background: var(--berry); }
+.magic-thumb.is-blocked::after { content: "!"; background: var(--berry); }
+.is-blocked .magic-paper canvas, .magic-thumb.is-blocked canvas { filter: blur(18px); opacity: 0.3; }
 
 @media (max-height: 480px) and (orientation: landscape) {
   .sheet[data-step="magic"] .step-magic { display: grid; grid-template-columns: auto 1fr; column-gap: 18px; align-items: center; text-align: left; }
