@@ -225,7 +225,7 @@ struct DrawSheet: View {
             }
 
             VStack(spacing: 10) {
-                if job.state == .nothing {
+                if job.state == .nothing || job.blocked {
                     Button {
                         model.magicQueue?.remove(job)
                         model.drawSheetStep = .camera
@@ -238,7 +238,7 @@ struct DrawSheet: View {
                     .buttonStyle(ChunkyButtonStyle(color: SV.berry, base: Color(hex: "#a31f2c"), radius: 22))
                 }
 
-                if job.state == .failed {
+                if job.state == .failed && !job.resting && !job.blocked {
                     Button {
                         model.magicQueue?.retry(job)
                     } label: {
@@ -295,6 +295,7 @@ struct DrawSheet: View {
         case .nothing:
             return "I couldn’t find a drawing"
         case .failed:
+            if job.blocked { return "Let’s try a different one!" }
             return job.resting ? "The magic is resting" : "The magic fizzled"
         }
     }
@@ -311,6 +312,9 @@ struct DrawSheet: View {
         case .nothing:
             return "Get a little closer so the drawing fills the picture."
         case .failed:
+            if job.blocked {
+                return job.blockedMessage ?? "Let’s keep our village friendly for kids! Please try a different drawing."
+            }
             return job.resting
                 ? "So many drawings today! Come back tomorrow for more."
                 : "Your drawing is safe. Check the internet and try again."

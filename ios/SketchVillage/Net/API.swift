@@ -15,6 +15,7 @@ enum APIError: LocalizedError {
     }
     var isAuth: Bool { if case .locked = self { return true } else { return false } }
     var isResting: Bool { if case .http(429, _, _) = self { return true } else { return false } }
+    var isBlocked: Bool { if case .http(422, _, let code) = self, code == "MODERATION_BLOCKED" { return true } else { return false } }
 }
 
 final class API {

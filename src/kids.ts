@@ -528,7 +528,11 @@ export class FriendFinder {
 
 export function friendlyError(err: unknown, fallback = "🐧 Oops! The penguin tripped over a snowball. Let's try again!"): string {
   if (!(err instanceof Error)) return fallback;
+  const code = "code" in err ? (err as { code?: unknown }).code : undefined;
   const msg = err.message || "";
+  if (code === "MODERATION_BLOCKED" || code === "MODERATION_UNAVAILABLE") {
+    return msg ? `🐧 ${msg}` : fallback;
+  }
   if (/password/i.test(msg)) return "🔒 Hmm, that password didn't match. Ask a grown-up to check it!";
   if (/network|failed to fetch|load failed|timeout/i.test(msg)) {
     return "🐧 Oops! The village is playing hide-and-seek. Let's tap Try again!";

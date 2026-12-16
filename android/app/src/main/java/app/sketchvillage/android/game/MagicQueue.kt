@@ -60,6 +60,9 @@ class MagicJob(
     var friends by mutableIntStateOf(0)
     /** Failed because today's AI allowance is used up (HTTP 429). */
     var resting by mutableStateOf(false)
+    /** Blocked by kid-friendly content moderation (HTTP 422). */
+    var blocked by mutableStateOf(false)
+    var blockedMessage by mutableStateOf<String?>(null)
 }
 
 class MagicQueue(
@@ -184,8 +187,10 @@ class MagicQueue(
     }
 
     fun retry(job: MagicJob) {
-        if (job.state != JobState.FAILED) return
+        if (job.state != JobState.FAILED || job.blocked) return
         job.resting = false
+        job.blocked = false
+        job.blockedMessage = null
         job.state = JobState.WAITING
         pump()
     }
@@ -196,7 +201,7 @@ class MagicQueue(
 
     /** Forgets finished photos. */
     fun tidy() {
-        jobs.removeAll { it.state == JobState.DONE || it.state == JobState.NOTHING }
+        jobs.removeAll { it.state == JobState.DONE || it.state == JobState.NOTHING || it.blocked }
     }
 
     private fun pump() {
@@ -232,7 +237,7 @@ class MagicQueue(
             } catch (err: AuthException) {
                 throw err
             } catch (err: ApiException) {
-                if (err.isResting) throw err
+                if (err.isResting || err.isBlocked) throw err
                 Log.w(TAG, "Lift failed", err)
                 null
             } catch (err: Throwable) {
@@ -309,7 +314,7 @@ class MagicQueue(
             } catch (err: AuthException) {
                 throw err
             } catch (err: ApiException) {
-                if (err.isResting) throw err
+                if (err.isResting || err.isBlocked) throw err
                 Log.w(TAG, "Look failed", err)
                 null
             } catch (err: Throwable) {
@@ -375,7 +380,10 @@ class MagicQueue(
             onAuthError()
         } catch (err: Throwable) {
             Log.w(TAG, "Magic failed", err)
-            job.resting = err is ApiException && err.isResting
+            val apiErr = err as? ApiException
+            job.resting = apiErr?.isResting == true
+            job.blocked = apiErr?.isBlocked == true
+            job.blockedMessage = if (job.blocked) apiErr?.message else null
             job.state = JobState.FAILED
         }
     }

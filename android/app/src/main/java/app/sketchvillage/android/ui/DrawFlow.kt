@@ -568,9 +568,16 @@ private fun MagicStep(
             line = "Get a little closer so the drawing fills the picture."
         }
         JobState.FAILED -> {
-            title = if (job.resting) "The magic is resting" else "The magic fizzled"
-            line = if (job.resting) "So many drawings today! Come back tomorrow for more."
-            else "Your drawing is safe. Check the internet and try again."
+            title = when {
+                job.blocked -> "Let’s try a different one!"
+                job.resting -> "The magic is resting"
+                else -> "The magic fizzled"
+            }
+            line = when {
+                job.blocked -> job.blockedMessage ?: "Let’s keep our village friendly for kids! Please try a different drawing."
+                job.resting -> "So many drawings today! Come back tomorrow for more."
+                else -> "Your drawing is safe. Check the internet and try again."
+            }
         }
     }
 
@@ -702,7 +709,7 @@ private fun MagicStep(
             horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (job.state == JobState.NOTHING) {
+            if (job.state == JobState.NOTHING || job.blocked) {
                 BigButton(
                     "📷 Try another photo",
                     fontSize = 16,
@@ -710,7 +717,7 @@ private fun MagicStep(
                     onClick = onTryAnother,
                 )
             }
-            if (job.state == JobState.FAILED) {
+            if (job.state == JobState.FAILED && !job.resting && !job.blocked) {
                 GhostButton("🔄 Try again", onClick = onRetry)
             }
             GhostButton(
